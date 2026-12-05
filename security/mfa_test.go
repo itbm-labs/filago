@@ -1,0 +1,84 @@
+package security_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/itbm-labs/filago/security"
+)
+
+func TestTOTPRFC6238AndSkew(t *testing.T) {
+	t.Parallel()
+
+	// RFC 6238 SHA-1 test secret "12345678901234567890" base32-encoded:
+	const rfcSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	ts := time.Unix(59, 0).UTC()
+
+	code, err := security.GenerateTOTP(rfcSecret, ts, security.TOTPConfig{
+		Digits: 8,
+		Period: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("GenerateTOTP: %v", err)
+	}
+	if code != "94287082" {
+		t.Fatalf("RFC 6238 vector mismatch: want 94287082, got %s", code)
+	}
+
+	// Verify 6-digit flow with clock skew tolerance (+/- 1 step = 30s).
+	secret, err := security.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatalf("GenerateTOTPSecret: %v", err)
+	}
+
+	cfg := security.TOTPConfig{Issuer: "Acme Ops", Digits: 6, Period: 30 * time.Second, Skew: 1}
+	uri := security.TOTPProvisioningURI(secret, "alex@acme.test", cfg)
+	if !strings.HasPrefix(uri, "otpauth://totp/") || !strings.Contains(uri, "secret="+secret) {
+		t.Fatalf("unexpected provisioning URI: %s", uri)
+	}
+
+	now := time.Date(2026, 12, 4, 15, 0, 15, 0, time.UTC)
+	validCode, err := security.GenerateTOTP(secret, now, cfg)
+	if err != nil {
+		t.Fatalf("GenerateTOTP: %v", err)
+	}
+
+	if !security.VerifyTOTP(secret, validCode, now, cfg) {
+		t.Fatalf("expected valid code to verify at current time")
+	}
+	if !security.VerifyTOTP(secret, validCode, now.Add(30*time.Second), cfg) {
+		t.Fatalf("expected valid code to verify within +1 skew window")
+	}
+	if security.VerifyTOTP(secret, validCode, now.Add(90*time.Second), cfg) {
+		t.Fatalf("expected code outside skew window to be rejected")
+	}
+}
+
+func TestEmailOTPAndRecoveryCodes(t *testing.T) {
+	t.Parallel()
+
+	otp, err := security.GenerateNumericOTP(6)
+	if err != nil {
+		t.Fatalf("GenerateNumericOTP: %v", err)
+	}
+	if len(otp) != 6 {
+		t.Fatalf("expected 6-digit OTP, got %q", otp)
+	}
+
+	codes, hashes, err := security.GenerateRecoveryCodes(8)
+	if err != nil {
+		t.Fatalf("GenerateRecoveryCodes: %v", err)
+	}
+	if len(codes) != 8 || len(hashes) != 8 {
+		t.Fatalf("expected 8 codes and 8 hashes")
+	}
+
+	idx := security.VerifyRecoveryCode(strings.ToLower(codes[3]), hashes)
+	if idx != 3 {
+		t.Fatalf("expected recovery code index 3, got %d", idx)
+	}
+	if bad := security.VerifyRecoveryCode("0000-0000-0000", hashes); bad != -1 {
+		t.Fatalf("expected invalid recovery code to return -1, got %d", bad)
+	}
+}
