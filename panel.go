@@ -1,0 +1,396 @@
+package filago
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+
+	"github.com/itbm-labs/filago/notify"
+	"github.com/itbm-labs/filago/schema"
+	"github.com/itbm-labs/filago/security"
+	"github.com/itbm-labs/filago/widget"
+	"github.com/itbm-labs/filago/wire"
+)
+
+var (
+	// ErrPanelAlreadyBooted is panicked if application code attempts to mutate a Panel after Boot().
+	ErrPanelAlreadyBooted = errors.New("filago: cannot mutate panel after Boot()")
+	// ErrDuplicateSlug is returned by Boot() if two resources or pages share the same slug.
+	ErrDuplicateSlug = errors.New("filago: duplicate resource or page slug")
+)
+
+// Panel is an immutable-after-Boot() administration panel configuration and router host.
+type Panel struct {
+	id                   string
+	path                 string
+	domain               string
+	brandName            string
+	brandLogo            string
+	favicon              string
+	viteTheme            string
+	locale               string
+	dir                  string
+	darkMode             string
+	colors               wire.ColorPalette
+	layout               wire.LayoutConfig
+	unsavedChangesAlerts bool
+	databaseTransactions bool
+	loginOn              bool
+	registrationOn       bool
+	passwordResetOn      bool
+	emailVerificationOn  bool
+	profileOn            bool
+	mfaOn                bool
+	searchOn             bool
+
+	userResolver UserResolver
+	tenant       TenantProvider
+	signer       ContextSigner
+	uploadStager schema.TempUploadStager
+	broadcaster  notify.Broadcaster
+	middleware   []Middleware
+
+	clusters      []Cluster
+	clusterMap    map[string]Cluster
+	resources     []RegisteredResource
+	resourceMap   map[string]RegisteredResource
+	pages         []Page
+	pageMap       map[string]Page
+	widgets       []widget.Widget
+	userMenuItems []wire.UserMenuItem
+	plugins       []Plugin
+	renderHooks   map[string][]RenderHookFunc
+
+	booted atomic.Bool
+}
+
+// NewPanel creates a Panel builder with Filament-inspired defaults.
+func NewPanel(id string) *Panel {
+	return &Panel{
+		id:        id,
+		path:      "/" + strings.Trim(id, "/"),
+		brandName: "Filago",
+		locale:    "en",
+		dir:       "ltr",
+		darkMode:  "system",
+		searchOn:  true,
+		colors: wire.ColorPalette{
+			Primary: "amber",
+			Danger:  "rose",
+			Success: "emerald",
+			Warning: "amber",
+			Info:    "sky",
+			Gray:    "zinc",
+		},
+		layout: wire.LayoutConfig{
+			SidebarCollapsible: true,
+			SPAPrefetch:        true,
+		},
+		broadcaster: notify.NewLaravelBroadcaster(),
+		clusterMap:  make(map[string]Cluster),
+		resourceMap: make(map[string]RegisteredResource),
+		pageMap:     make(map[string]Page),
+		renderHooks: make(map[string][]RenderHookFunc),
+	}
+}
+
+func (p *Panel) assertMutable() {
+	if p.booted.Load() {
+		panic(ErrPanelAlreadyBooted)
+	}
+}
+
+// Read-only accessors (safe after Boot()).
+func (p *Panel) ID() string                          { return p.id }
+func (p *Panel) Path() string                        { return p.path }
+func (p *Panel) Domain() string                      { return p.domain }
+func (p *Panel) DatabaseTransactionsEnabled() bool   { return p.databaseTransactions }
+func (p *Panel) Signer() ContextSigner               { return p.signer }
+func (p *Panel) UploadStager() schema.TempUploadStager { return p.uploadStager }
+func (p *Panel) Broadcaster() notify.Broadcaster     { return p.broadcaster }
+func (p *Panel) TenantProvider() TenantProvider      { return p.tenant }
+func (p *Panel) WidgetsList() []widget.Widget        { return p.widgets }
+func (p *Panel) IsBooted() bool                      { return p.booted.Load() }
+
+// ResourceBySlug looks up a registered resource after Boot().
+func (p *Panel) ResourceBySlug(slug string) (RegisteredResource, bool) {
+	r, ok := p.resourceMap[strings.Trim(slug, "/")]
+	return r, ok
+}
+
+// Fluent configuration methods (must be called before Boot()).
+
+func (p *Panel) SetPath(path string) *Panel {
+	p.assertMutable()
+	p.path = "/" + strings.Trim(path, "/")
+	return p
+}
+
+func (p *Panel) SetDomain(domain string) *Panel {
+	p.assertMutable()
+	p.domain = domain
+	return p
+}
+
+func (p *Panel) BrandName(name string) *Panel {
+	p.assertMutable()
+	p.brandName = name
+	return p
+}
+
+func (p *Panel) BrandLogo(url string) *Panel {
+	p.assertMutable()
+	p.brandLogo = url
+	return p
+}
+
+func (p *Panel) Favicon(url string) *Panel {
+	p.assertMutable()
+	p.favicon = url
+	return p
+}
+
+func (p *Panel) ViteTheme(entry string) *Panel {
+	p.assertMutable()
+	p.viteTheme = entry
+	return p
+}
+
+func (p *Panel) DarkMode(mode string) *Panel {
+	p.assertMutable()
+	p.darkMode = mode
+	return p
+}
+
+func (p *Panel) Colors(palette wire.ColorPalette) *Panel {
+	p.assertMutable()
+	p.colors = palette
+	return p
+}
+
+func (p *Panel) Locale(locale, dir string) *Panel {
+	p.assertMutable()
+	p.locale = locale
+	if dir != "rtl" {
+		dir = "ltr"
+	}
+	p.dir = dir
+	return p
+}
+
+func (p *Panel) TopNavigation(enabled bool) *Panel {
+	p.assertMutable()
+	p.layout.TopNavigation = enabled
+	return p
+}
+
+func (p *Panel) SidebarCollapsible(enabled bool) *Panel {
+	p.assertMutable()
+	p.layout.SidebarCollapsible = enabled
+	return p
+}
+
+func (p *Panel) SPA(enabled ...bool) *Panel {
+	p.assertMutable()
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	p.layout.SPAPrefetch = v
+	return p
+}
+
+func (p *Panel) UnsavedChangesAlerts(enabled ...bool) *Panel {
+	p.assertMutable()
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	p.unsavedChangesAlerts = v
+	return p
+}
+
+func (p *Panel) DatabaseTransactions(enabled ...bool) *Panel {
+	p.assertMutable()
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	p.databaseTransactions = v
+	return p
+}
+
+func (p *Panel) GlobalSearch(enabled bool) *Panel {
+	p.assertMutable()
+	p.searchOn = enabled
+	return p
+}
+
+func (p *Panel) Login() *Panel {
+	p.assertMutable()
+	p.loginOn = true
+	return p
+}
+
+func (p *Panel) Registration() *Panel {
+	p.assertMutable()
+	p.registrationOn = true
+	return p
+}
+
+func (p *Panel) PasswordReset() *Panel {
+	p.assertMutable()
+	p.passwordResetOn = true
+	return p
+}
+
+func (p *Panel) EmailVerification() *Panel {
+	p.assertMutable()
+	p.emailVerificationOn = true
+	return p
+}
+
+func (p *Panel) Profile() *Panel {
+	p.assertMutable()
+	p.profileOn = true
+	return p
+}
+
+func (p *Panel) MFA() *Panel {
+	p.assertMutable()
+	p.mfaOn = true
+	return p
+}
+
+func (p *Panel) UserResolver(fn UserResolver) *Panel {
+	p.assertMutable()
+	p.userResolver = fn
+	return p
+}
+
+func (p *Panel) Tenant(provider TenantProvider) *Panel {
+	p.assertMutable()
+	p.tenant = provider
+	return p
+}
+
+func (p *Panel) ContextSigner(signer ContextSigner) *Panel {
+	p.assertMutable()
+	p.signer = signer
+	return p
+}
+
+func (p *Panel) WithUploadStager(stager schema.TempUploadStager) *Panel {
+	p.assertMutable()
+	p.uploadStager = stager
+	return p
+}
+
+func (p *Panel) WithBroadcaster(b notify.Broadcaster) *Panel {
+	p.assertMutable()
+	p.broadcaster = b
+	return p
+}
+
+func (p *Panel) Middleware(mw ...Middleware) *Panel {
+	p.assertMutable()
+	p.middleware = append(p.middleware, mw...)
+	return p
+}
+
+func (p *Panel) Clusters(clusters ...Cluster) *Panel {
+	p.assertMutable()
+	p.clusters = append(p.clusters, clusters...)
+	return p
+}
+
+func (p *Panel) Resources(res ...RegisteredResource) *Panel {
+	p.assertMutable()
+	p.resources = append(p.resources, res...)
+	return p
+}
+
+func (p *Panel) Pages(pages ...Page) *Panel {
+	p.assertMutable()
+	p.pages = append(p.pages, pages...)
+	return p
+}
+
+func (p *Panel) Widgets(widgets ...widget.Widget) *Panel {
+	p.assertMutable()
+	p.widgets = append(p.widgets, widgets...)
+	return p
+}
+
+func (p *Panel) UserMenuItems(items ...wire.UserMenuItem) *Panel {
+	p.assertMutable()
+	p.userMenuItems = append(p.userMenuItems, items...)
+	return p
+}
+
+func (p *Panel) Plugins(plugins ...Plugin) *Panel {
+	p.assertMutable()
+	p.plugins = append(p.plugins, plugins...)
+	return p
+}
+
+func (p *Panel) RenderHook(slot string, fn RenderHookFunc) *Panel {
+	p.assertMutable()
+	p.renderHooks[slot] = append(p.renderHooks[slot], fn)
+	return p
+}
+
+// Boot runs all plugin Register hooks, validates slug uniqueness, ensures default
+// HMAC ContextSigner, freezes Panel permanently, and invokes plugin Boot hooks.
+func (p *Panel) Boot() error {
+	if p.booted.Load() {
+		return nil
+	}
+
+	for _, plugin := range p.plugins {
+		if err := plugin.Register(p); err != nil {
+			return fmt.Errorf("filago: plugin %q register failed: %w", plugin.ID(), err)
+		}
+	}
+
+	if p.signer == nil {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return fmt.Errorf("filago: generate default signing key: %w", err)
+		}
+		p.signer = security.MustHMACSigner(secret)
+	}
+
+	for _, c := range p.clusters {
+		slug := strings.Trim(c.Slug, "/")
+		p.clusterMap[slug] = c
+	}
+
+	for _, res := range p.resources {
+		slug := strings.Trim(res.Slug(), "/")
+		if _, exists := p.resourceMap[slug]; exists {
+			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
+		}
+		p.resourceMap[slug] = res
+	}
+
+	for _, page := range p.pages {
+		slug := strings.Trim(page.Slug(), "/")
+		if _, exists := p.pageMap[slug]; exists {
+			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
+		}
+		p.pageMap[slug] = page
+	}
+
+	p.booted.Store(true)
+
+	for _, plugin := range p.plugins {
+		if err := plugin.Boot(p); err != nil {
+			return fmt.Errorf("filago: plugin %q boot failed: %w", plugin.ID(), err)
+		}
+	}
+
+	return nil
+}
