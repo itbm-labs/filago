@@ -1,0 +1,23 @@
+# Go build & test outputs
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Node / Frontend
+node_modules/
+packages/*/dist/
+*.tsbuildinfo
+
+# Local env & editors
+.env
+.env.local
+.DS_Store
+.idea/
+.vscode/
+*.swp

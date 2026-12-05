@@ -1,0 +1,16 @@
+{
+  "name": "filago-monorepo",
+  "private": true,
+  "description": "Filago — Admin Panels, Schemas, Tables, Actions & Widgets for Official Laravel Go",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
