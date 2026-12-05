@@ -1,0 +1,304 @@
+// Package filagotest provides an ergonomic in-memory testing DSL built on
+// go.laravel.com/laraveltest for verifying Filago Panels, Resources, Schemas,
+// Tables, Actions, Widgets, Uploads, and Notifications under `go test -race`.
+package filagotest
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/inertia"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
+
+	"github.com/itbm-labs/filago"
+	"github.com/itbm-labs/filago/wire"
+)
+
+// Harness drives a booted Filago Panel inside an isolated in-memory Laravel Go app.
+type Harness struct {
+	t      testing.TB
+	panel  *filago.Panel
+	client *laraveltest.Client
+
+	mu       sync.RWMutex
+	user     filago.PanelUser
+	tenant   string
+	basePath string
+}
+
+// Option customizes a filagotest Harness.
+type Option func(*harnessConfig)
+
+type harnessConfig struct {
+	laravelOpts []laraveltest.Option
+	migrations  bool
+}
+
+// WithLaravelOptions forwards options such as laraveltest.RefreshDatabase or laraveltest.FakeDisk.
+func WithLaravelOptions(opts ...laraveltest.Option) Option {
+	return func(c *harnessConfig) {
+		c.laravelOpts = append(c.laravelOpts, opts...)
+	}
+}
+
+// WithMigrations enables Filago's built-in database migrations inside the test app.
+func WithMigrations() Option {
+	return func(c *harnessConfig) {
+		c.migrations = true
+	}
+}
+
+// New boots panel inside an isolated in-memory Laravel Go test application.
+// If panel has no UserResolver, Harness automatically injects a thread-safe ActingAs resolver.
+func New(t testing.TB, panel *filago.Panel, opts ...Option) *Harness {
+	t.Helper()
+
+	cfg := &harnessConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	h := &Harness{
+		t:        t,
+		panel:    panel,
+		basePath: strings.TrimSuffix(panel.Path(), "/"),
+	}
+
+	if !panel.IsBooted() {
+		panel.UserResolver(func(_ *web.Request) (filago.PanelUser, bool) {
+			h.mu.RLock()
+			defer h.mu.RUnlock()
+			return h.user, h.user != nil
+		})
+	}
+
+	pkg := filago.Package(panel)
+	if !cfg.migrations {
+		pkg = pkg.WithoutMigrations()
+	}
+
+	appOpts := laravel.Options{
+		Config:   laraveltest.Config(),
+		Packages: []laravel.Package{pkg},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(inertia.Middleware{})
+		},
+	}
+
+	h.client = laraveltest.New(t, appOpts, cfg.laravelOpts...)
+	return h
+}
+
+// Client exposes the underlying *laraveltest.Client for custom assertions or clock travel.
+func (h *Harness) Client() *laraveltest.Client { return h.client }
+
+// ActingAs authenticates subsequent test requests as user.
+func (h *Harness) ActingAs(user filago.PanelUser) *Harness {
+	h.mu.Lock()
+	h.user = user
+	h.mu.Unlock()
+	return h
+}
+
+// Guest clears the authenticated user for subsequent requests.
+func (h *Harness) Guest() *Harness {
+	h.mu.Lock()
+	h.user = nil
+	h.mu.Unlock()
+	return h
+}
+
+// Tenant sets the active tenant URL slug prefix for multi-tenant panels.
+func (h *Harness) Tenant(slug string) *Harness {
+	h.mu.Lock()
+	h.tenant = strings.Trim(slug, "/")
+	h.mu.Unlock()
+	return h
+}
+
+func (h *Harness) prefix() string {
+	h.mu.RLock()
+	tenant := h.tenant
+	h.mu.RUnlock()
+	if tenant != "" {
+		return h.basePath + "/" + tenant
+	}
+	return h.basePath
+}
+
+func (h *Harness) inertiaClient() *laraveltest.Client {
+	return h.client.WithHeader("X-Inertia", "true")
+}
+
+// Visit performs an Inertia GET request to a path relative to the panel (+ tenant) root.
+func (h *Harness) Visit(relPath string) *webtest.Response {
+	h.t.Helper()
+	p := h.prefix()
+	if relPath != "" {
+		p += "/" + strings.TrimPrefix(relPath, "/")
+	}
+	return h.inertiaClient().Get(p)
+}
+
+// VisitResource visits a Resource's Index page.
+func (h *Harness) VisitResource(slug string) *webtest.Response {
+	h.t.Helper()
+	return h.Visit(slug)
+}
+
+// VisitCreate visits a Resource's Create page.
+func (h *Harness) VisitCreate(slug string) *webtest.Response {
+	h.t.Helper()
+	return h.Visit(slug + "/create")
+}
+
+// VisitView visits a Resource's View (Infolist) page.
+func (h *Harness) VisitView(slug, recordKey string) *webtest.Response {
+	h.t.Helper()
+	return h.Visit(slug + "/" + recordKey)
+}
+
+// VisitEdit visits a Resource's Edit page.
+func (h *Harness) VisitEdit(slug, recordKey string) *webtest.Response {
+	h.t.Helper()
+	return h.Visit(slug + "/" + recordKey + "/edit")
+}
+
+// StoreResource submits a JSON state payload to POST /{panel}/{slug}.
+func (h *Harness) StoreResource(slug string, state map[string]any) *webtest.Response {
+	h.t.Helper()
+	return h.client.PostJSON(h.prefix()+"/"+strings.Trim(slug, "/"), map[string]any{"state": state})
+}
+
+// UpdateResource submits a JSON state payload to PUT /{panel}/{slug}/{recordKey}.
+func (h *Harness) UpdateResource(slug, recordKey string, state map[string]any) *webtest.Response {
+	h.t.Helper()
+	return h.client.PutJSON(h.prefix()+"/"+strings.Trim(slug, "/")+"/"+recordKey, map[string]any{"state": state})
+}
+
+// DeleteResource sends DELETE /{panel}/{slug}/{recordKey}.
+func (h *Harness) DeleteResource(slug, recordKey string) *webtest.Response {
+	h.t.Helper()
+	return h.client.DeleteJSON(h.prefix() + "/" + strings.Trim(slug, "/") + "/" + recordKey)
+}
+
+// GlobalSearch calls GET /{panel}/_search?q=...
+func (h *Harness) GlobalSearch(query string) *webtest.Response {
+	h.t.Helper()
+	return h.client.GetJSON(h.prefix() + "/_search?q=" + query)
+}
+
+// EvaluateSchema dispatches POST /{panel}/_schema/evaluate.
+func (h *Harness) EvaluateSchema(req wire.SchemaEvalRequest) *webtest.Response {
+	h.t.Helper()
+	if req.WireVersion == "" {
+		req.WireVersion = wire.Version
+	}
+	return h.client.PostJSON(h.prefix()+"/_schema/evaluate", req)
+}
+
+// MutateCell dispatches PATCH /{panel}/_table/cell.
+func (h *Harness) MutateCell(req wire.TableCellMutationRequest) *webtest.Response {
+	h.t.Helper()
+	if req.WireVersion == "" {
+		req.WireVersion = wire.Version
+	}
+	return h.client.PatchJSON(h.prefix()+"/_table/cell", req)
+}
+
+// MountAction dispatches POST /{panel}/_action/mount.
+func (h *Harness) MountAction(req wire.ActionMountRequest) *webtest.Response {
+	h.t.Helper()
+	if req.WireVersion == "" {
+		req.WireVersion = wire.Version
+	}
+	return h.client.PostJSON(h.prefix()+"/_action/mount", req)
+}
+
+// SubmitAction dispatches POST /{panel}/_action/submit.
+func (h *Harness) SubmitAction(req wire.ActionSubmitRequest) *webtest.Response {
+	h.t.Helper()
+	if req.WireVersion == "" {
+		req.WireVersion = wire.Version
+	}
+	return h.client.PostJSON(h.prefix()+"/_action/submit", req)
+}
+
+// StageUpload uploads a file to POST /{panel}/_uploads/stage.
+func (h *Harness) StageUpload(filename string, content []byte) *webtest.Response {
+	h.t.Helper()
+	return h.client.Upload(h.prefix()+"/_uploads/stage", nil, webtest.File{
+		Field:   "file",
+		Name:    filename,
+		Content: content,
+	})
+}
+
+// --- Domain Assertion Helpers ---
+
+// AssertTableTotal asserts the TablePayload pagination total on a ResourceIndex response.
+func AssertTableTotal(t testing.TB, res *webtest.Response, want int64) {
+	t.Helper()
+	res.AssertOK()
+	tbl := res.Prop[wire.TablePayload]("table")
+	if tbl.Pagination.Total != want {
+		t.Fatalf("filagotest: table total = %d, want %d", tbl.Pagination.Total, want)
+	}
+}
+
+// AssertValidationError asserts a 422 response containing an error message for fieldPath.
+func AssertValidationError(t testing.TB, res *webtest.Response, fieldPath string) {
+	t.Helper()
+	if res.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("filagotest: expected 422 Unprocessable Entity, got %d (%s)", res.Status, res.Body)
+	}
+	body := res.JSON[map[string]any]()
+	errs, ok := body["errors"].(map[string]any)
+	if !ok {
+		t.Fatalf("filagotest: expected errors map in response: %s", res.Body)
+	}
+	if _, has := errs[fieldPath]; !has {
+		t.Fatalf("filagotest: expected validation error on %q, got %v", fieldPath, errs)
+	}
+}
+
+// AssertActionOutcome asserts a 200 ActionSubmitResponse with the expected outcome type.
+func AssertActionOutcome(t testing.TB, res *webtest.Response, wantType string) wire.ActionSubmitResponse {
+	t.Helper()
+	res.AssertOK()
+	out := res.JSON[wire.ActionSubmitResponse]()
+	if out.Outcome.Type != wantType {
+		t.Fatalf("filagotest: action outcome = %q, want %q", out.Outcome.Type, wantType)
+	}
+	return out
+}
+
+// AssertNotificationTitle asserts that an ActionSubmitResponse emitted a notification with title.
+func AssertNotificationTitle(t testing.TB, resp wire.ActionSubmitResponse, wantTitle string) {
+	t.Helper()
+	for _, n := range resp.Outcome.Notifications {
+		if n.Title == wantTitle {
+			return
+		}
+	}
+	t.Fatalf("filagotest: expected notification title %q, got %+v", wantTitle, resp.Outcome.Notifications)
+}
+
+// TableToken extracts table.context_token from an Inertia ResourceIndex response.
+func TableToken(t testing.TB, res *webtest.Response) string {
+	t.Helper()
+	return fmt.Sprint(res.Prop[string]("table.context_token"))
+}
+
+// SchemaToken extracts schema.context_token from an Inertia ResourceForm response.
+func SchemaToken(t testing.TB, res *webtest.Response) string {
+	t.Helper()
+	return fmt.Sprint(res.Prop[string]("schema.context_token"))
+}
