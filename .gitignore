@@ -12,6 +12,7 @@ coverage.html
 # Node / Frontend
 node_modules/
 packages/*/dist/
+packages/*/dist-test/
 *.tsbuildinfo
 
 # Local env & editors

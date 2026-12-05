@@ -1,0 +1,41 @@
+{
+  "name": "@filago/react",
+  "version": "0.1.0",
+  "description": "Filago React + Inertia v3 + Tailwind CSS v4 Admin Panel UI Runtime",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./styles/filago.css"
+  },
+  "files": [
+    "dist",
+    "styles",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/react.test.js"
+  },
+  "dependencies": {
+    "@filago/core": "0.1.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0 || ^18.3.0",
+    "react-dom": "^19.0.0 || ^18.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.8.0"
+  }
+}
