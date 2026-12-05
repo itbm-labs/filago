@@ -12,9 +12,9 @@ import (
 
 type demoAdmin struct{}
 
-func (demoAdmin) FilagoID() string                         { return "usr_admin" }
-func (demoAdmin) FilagoName() string                       { return "Alex Rivera" }
-func (demoAdmin) FilagoAvatarURL() *string                 { return nil }
+func (demoAdmin) FilagoID() string                            { return "usr_admin" }
+func (demoAdmin) FilagoName() string                          { return "Alex Rivera" }
+func (demoAdmin) FilagoAvatarURL() *string                    { return nil }
 func (demoAdmin) CanAccessPanel(context.Context, string) bool { return true }
 
 func TestCommerceExampleEndToEnd(t *testing.T) {

@@ -115,14 +115,14 @@ type ResourcePolicy[T any] interface {
 // AllowAllPolicy is the default permissive ResourcePolicy[T] embedded by BaseResource[T].
 type AllowAllPolicy[T any] struct{}
 
-func (AllowAllPolicy[T]) ViewAny(context.Context, PanelUser) bool      { return true }
-func (AllowAllPolicy[T]) View(context.Context, PanelUser, T) bool      { return true }
-func (AllowAllPolicy[T]) Create(context.Context, PanelUser) bool       { return true }
-func (AllowAllPolicy[T]) Update(context.Context, PanelUser, T) bool    { return true }
-func (AllowAllPolicy[T]) Delete(context.Context, PanelUser, T) bool    { return true }
-func (AllowAllPolicy[T]) Restore(context.Context, PanelUser, T) bool   { return true }
+func (AllowAllPolicy[T]) ViewAny(context.Context, PanelUser) bool        { return true }
+func (AllowAllPolicy[T]) View(context.Context, PanelUser, T) bool        { return true }
+func (AllowAllPolicy[T]) Create(context.Context, PanelUser) bool         { return true }
+func (AllowAllPolicy[T]) Update(context.Context, PanelUser, T) bool      { return true }
+func (AllowAllPolicy[T]) Delete(context.Context, PanelUser, T) bool      { return true }
+func (AllowAllPolicy[T]) Restore(context.Context, PanelUser, T) bool     { return true }
 func (AllowAllPolicy[T]) ForceDelete(context.Context, PanelUser, T) bool { return true }
-func (AllowAllPolicy[T]) Reorder(context.Context, PanelUser) bool      { return true }
+func (AllowAllPolicy[T]) Reorder(context.Context, PanelUser) bool        { return true }
 
 // AbilityPolicy bridges Laravel Go's go.laravel.com/auth.Ability[U] functions to ResourcePolicy[T].
 type AbilityPolicy[U any, T any] struct {
@@ -204,16 +204,16 @@ func (p AbilityPolicy[U, T]) Reorder(ctx context.Context, u PanelUser) bool {
 // BaseResource[T] provides sensible defaults so concrete resources only override what they need.
 type BaseResource[T any] struct{}
 
-func (BaseResource[T]) Form(*schema.Builder[T]) *schema.Blueprint            { return schema.NewBlueprint() }
-func (BaseResource[T]) Infolist(*schema.Builder[T]) *schema.Blueprint        { return nil }
-func (BaseResource[T]) Table(b *table.Builder[T]) *table.Blueprint           { return b.Build() }
-func (BaseResource[T]) IsScopedToTenant() bool                               { return true }
-func (BaseResource[T]) Tabs() []table.Tab[T]                                 { return nil }
-func (BaseResource[T]) RelationManagers() []RegisteredRelationManager        { return nil }
-func (BaseResource[T]) HeaderWidgets(string) []widget.Widget                 { return nil }
-func (BaseResource[T]) FooterWidgets(string) []widget.Widget                 { return nil }
-func (BaseResource[T]) Hooks() LifecycleHooks[T]                             { return LifecycleHooks[T]{} }
-func (BaseResource[T]) Policy() ResourcePolicy[T]                            { return AllowAllPolicy[T]{} }
+func (BaseResource[T]) Form(*schema.Builder[T]) *schema.Blueprint     { return schema.NewBlueprint() }
+func (BaseResource[T]) Infolist(*schema.Builder[T]) *schema.Blueprint { return nil }
+func (BaseResource[T]) Table(b *table.Builder[T]) *table.Blueprint    { return b.Build() }
+func (BaseResource[T]) IsScopedToTenant() bool                        { return true }
+func (BaseResource[T]) Tabs() []table.Tab[T]                          { return nil }
+func (BaseResource[T]) RelationManagers() []RegisteredRelationManager { return nil }
+func (BaseResource[T]) HeaderWidgets(string) []widget.Widget          { return nil }
+func (BaseResource[T]) FooterWidgets(string) []widget.Widget          { return nil }
+func (BaseResource[T]) Hooks() LifecycleHooks[T]                      { return LifecycleHooks[T]{} }
+func (BaseResource[T]) Policy() ResourcePolicy[T]                     { return AllowAllPolicy[T]{} }
 
 // boundResource is the type-erased immutable runtime adapter created by BindResource[T].
 type boundResource[T any] struct {
@@ -1184,7 +1184,9 @@ func (r *parentScopedRepo[T]) Create(ctx context.Context, rec *T) error {
 	_ = data.WritePath(rec, r.foreignKey, r.parentKey)
 	return r.inner.Create(ctx, rec)
 }
-func (r *parentScopedRepo[T]) Update(ctx context.Context, rec *T) error { return r.inner.Update(ctx, rec) }
+func (r *parentScopedRepo[T]) Update(ctx context.Context, rec *T) error {
+	return r.inner.Update(ctx, rec)
+}
 func (r *parentScopedRepo[T]) Delete(ctx context.Context, key, tid string) error {
 	return r.inner.Delete(ctx, key, tid)
 }

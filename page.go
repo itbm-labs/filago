@@ -53,8 +53,8 @@ func (p *CustomPageBuilder) Props(fn func(r *web.Request) (inertia.Props, error)
 	return p
 }
 
-func (p *CustomPageBuilder) Slug() string                 { return p.slug }
-func (p *CustomPageBuilder) Cluster() string              { return p.cluster }
+func (p *CustomPageBuilder) Slug() string                   { return p.slug }
+func (p *CustomPageBuilder) Cluster() string                { return p.cluster }
 func (p *CustomPageBuilder) Title(_ context.Context) string { return p.title }
 
 func (p *CustomPageBuilder) Navigation(_ context.Context, basePath string) wire.NavItem {

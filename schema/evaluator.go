@@ -24,7 +24,9 @@ func Evaluate(bp *Blueprint, ec *EvalContext, contextToken string, revision int6
 
 	// Populate missing field defaults into state before evaluating visual nodes.
 	for _, rn := range bp.ReactiveNodes() {
-		if df, ok := rn.(interface{ DefaultValue(*EvalContext) (any, bool) }); ok {
+		if df, ok := rn.(interface {
+			DefaultValue(*EvalContext) (any, bool)
+		}); ok {
 			if rn.Path() != "" && ec.Get(rn.Path()) == nil {
 				if v, has := df.DefaultValue(ec); has {
 					ec.Set(rn.Path(), v)

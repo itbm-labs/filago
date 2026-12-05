@@ -23,7 +23,7 @@ type productResource struct {
 	repo data.Repository[product]
 }
 
-func (r *productResource) Slug() string                    { return "products" }
+func (r *productResource) Slug() string                         { return "products" }
 func (r *productResource) Repository() data.Repository[product] { return r.repo }
 func (r *productResource) Form(b *schema.Builder[product]) *schema.Blueprint {
 	return b.Components(
@@ -40,9 +40,9 @@ func (r *productResource) Table(b *table.Builder[product]) *table.Blueprint {
 
 type mockAdmin struct{}
 
-func (mockAdmin) FilagoID() string                         { return "admin_1" }
-func (mockAdmin) FilagoName() string                       { return "Admin" }
-func (mockAdmin) FilagoAvatarURL() *string                 { return nil }
+func (mockAdmin) FilagoID() string                            { return "admin_1" }
+func (mockAdmin) FilagoName() string                          { return "Admin" }
+func (mockAdmin) FilagoAvatarURL() *string                    { return nil }
 func (mockAdmin) CanAccessPanel(context.Context, string) bool { return true }
 
 func TestFilagoTestDSLWorkflow(t *testing.T) {

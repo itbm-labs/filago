@@ -13,7 +13,7 @@ import (
 
 // Outcome describes how the frontend transitions the modal stack and page state after Action execution.
 type Outcome struct {
-	Type              string                    // "close" | "halt" | "push_modal" | "redirect" | "reload" | "download"
+	Type              string // "close" | "halt" | "push_modal" | "redirect" | "reload" | "download"
 	RedirectURL       string
 	DownloadURL       string
 	ReloadProps       []string

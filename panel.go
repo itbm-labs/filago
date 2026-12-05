@@ -103,16 +103,16 @@ func (p *Panel) assertMutable() {
 }
 
 // Read-only accessors (safe after Boot()).
-func (p *Panel) ID() string                          { return p.id }
-func (p *Panel) Path() string                        { return p.path }
-func (p *Panel) Domain() string                      { return p.domain }
-func (p *Panel) DatabaseTransactionsEnabled() bool   { return p.databaseTransactions }
-func (p *Panel) Signer() ContextSigner               { return p.signer }
+func (p *Panel) ID() string                            { return p.id }
+func (p *Panel) Path() string                          { return p.path }
+func (p *Panel) Domain() string                        { return p.domain }
+func (p *Panel) DatabaseTransactionsEnabled() bool     { return p.databaseTransactions }
+func (p *Panel) Signer() ContextSigner                 { return p.signer }
 func (p *Panel) UploadStager() schema.TempUploadStager { return p.uploadStager }
-func (p *Panel) Broadcaster() notify.Broadcaster     { return p.broadcaster }
-func (p *Panel) TenantProvider() TenantProvider      { return p.tenant }
-func (p *Panel) WidgetsList() []widget.Widget        { return p.widgets }
-func (p *Panel) IsBooted() bool                      { return p.booted.Load() }
+func (p *Panel) Broadcaster() notify.Broadcaster       { return p.broadcaster }
+func (p *Panel) TenantProvider() TenantProvider        { return p.tenant }
+func (p *Panel) WidgetsList() []widget.Widget          { return p.widgets }
+func (p *Panel) IsBooted() bool                        { return p.booted.Load() }
 
 // ResourceBySlug looks up a registered resource after Boot().
 func (p *Panel) ResourceBySlug(slug string) (RegisteredResource, bool) {

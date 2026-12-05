@@ -450,12 +450,12 @@ func Execute[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T],
 	summaries := formatSummaries(bp, pageRes.Summaries)
 
 	return wire.TablePayload{
-		TableID:          bp.id,
-		ContextToken:     params.ContextToken,
-		PersistSession:   bp.persistSession,
-		CardGrid:         bp.cardGrid,
-		Reorderable:      bp.reorderable,
-		Tabs:             wireTabs,
+		TableID:        bp.id,
+		ContextToken:   params.ContextToken,
+		PersistSession: bp.persistSession,
+		CardGrid:       bp.cardGrid,
+		Reorderable:    bp.reorderable,
+		Tabs:           wireTabs,
 		Query: wire.TableQueryState{
 			Tab:     params.Tab,
 			Search:  spec.Search,

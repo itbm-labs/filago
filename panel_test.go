@@ -26,16 +26,16 @@ import (
 // --- Test User & Tenant Fixtures ---
 
 type testUser struct {
-	ID       string
-	Name     string
-	Allow    bool
-	Tenants  []string
-	CanEdit  bool
+	ID      string
+	Name    string
+	Allow   bool
+	Tenants []string
+	CanEdit bool
 }
 
-func (u testUser) FilagoID() string                        { return u.ID }
-func (u testUser) FilagoName() string                      { return u.Name }
-func (u testUser) FilagoAvatarURL() *string                { return nil }
+func (u testUser) FilagoID() string                            { return u.ID }
+func (u testUser) FilagoName() string                          { return u.Name }
+func (u testUser) FilagoAvatarURL() *string                    { return nil }
 func (u testUser) CanAccessPanel(context.Context, string) bool { return u.Allow }
 
 type testTenant struct {
@@ -105,8 +105,8 @@ type orderResource struct {
 	repo data.Repository[orderModel]
 }
 
-func (r *orderResource) Slug() string                       { return "orders" }
-func (r *orderResource) Repository() data.Repository[orderModel] { return r.repo }
+func (r *orderResource) Slug() string                              { return "orders" }
+func (r *orderResource) Repository() data.Repository[orderModel]   { return r.repo }
 func (r *orderResource) Policy() filago.ResourcePolicy[orderModel] { return orderPolicy{} }
 
 func (r *orderResource) Form(b *schema.Builder[orderModel]) *schema.Blueprint {
@@ -182,9 +182,9 @@ func (p *samplePlugin) Boot(*filago.Panel) error {
 
 func TestPanelEndToEndResourcesSubProtocolsAndTenancy(t *testing.T) {
 	users := map[string]testUser{
-		"alex":  {ID: "usr_7", Name: "Alex Rivera", Allow: true, Tenants: []string{"acme"}, CanEdit: true},
+		"alex":   {ID: "usr_7", Name: "Alex Rivera", Allow: true, Tenants: []string{"acme"}, CanEdit: true},
 		"viewer": {ID: "usr_8", Name: "Read Only", Allow: true, Tenants: []string{"acme"}, CanEdit: false},
-		"other": {ID: "usr_9", Name: "Other Org", Allow: true, Tenants: []string{"globex"}, CanEdit: true},
+		"other":  {ID: "usr_9", Name: "Other Org", Allow: true, Tenants: []string{"globex"}, CanEdit: true},
 	}
 
 	repo := data.NewMemoryRepository(data.MemoryConfig[orderModel]{

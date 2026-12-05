@@ -25,8 +25,8 @@ import (
 type OrderStatus string
 
 const (
-	StatusPending OrderStatus = "pending"
-	StatusPaid    OrderStatus = "paid"
+	StatusPending  OrderStatus = "pending"
+	StatusPaid     OrderStatus = "paid"
 	StatusRefunded OrderStatus = "refunded"
 )
 

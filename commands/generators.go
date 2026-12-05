@@ -283,8 +283,10 @@ type MakeWidgetCommand struct {
 	kind string
 }
 
-func (*MakeWidgetCommand) Name() string        { return "make:filago-widget" }
-func (*MakeWidgetCommand) Description() string { return "Scaffold a new Filago Widget (stats, chart, or custom)" }
+func (*MakeWidgetCommand) Name() string { return "make:filago-widget" }
+func (*MakeWidgetCommand) Description() string {
+	return "Scaffold a new Filago Widget (stats, chart, or custom)"
+}
 func (*MakeWidgetCommand) Arguments() []laravel.Argument {
 	return []laravel.Argument{{Name: "name", Description: "Widget name (e.g. RevenueStats)", Required: true}}
 }
@@ -332,8 +334,10 @@ type MakeRelationCommand struct {
 	child  string
 }
 
-func (*MakeRelationCommand) Name() string        { return "make:filago-relation" }
-func (*MakeRelationCommand) Description() string { return "Scaffold a new Filago RelationManager[Parent, Child]" }
+func (*MakeRelationCommand) Name() string { return "make:filago-relation" }
+func (*MakeRelationCommand) Description() string {
+	return "Scaffold a new Filago RelationManager[Parent, Child]"
+}
 func (*MakeRelationCommand) Arguments() []laravel.Argument {
 	return []laravel.Argument{{Name: "name", Description: "Relation name (e.g. OrderItems)", Required: true}}
 }
@@ -427,8 +431,10 @@ type MakeExporterCommand struct {
 	generatorFlags
 }
 
-func (*MakeExporterCommand) Name() string        { return "make:filago-exporter" }
-func (*MakeExporterCommand) Description() string { return "Scaffold a new streaming Filago CSV Exporter" }
+func (*MakeExporterCommand) Name() string { return "make:filago-exporter" }
+func (*MakeExporterCommand) Description() string {
+	return "Scaffold a new streaming Filago CSV Exporter"
+}
 func (*MakeExporterCommand) Arguments() []laravel.Argument {
 	return []laravel.Argument{{Name: "name", Description: "Exporter name (e.g. OrderExporter)", Required: true}}
 }
@@ -472,8 +478,10 @@ type MakeImporterCommand struct {
 	generatorFlags
 }
 
-func (*MakeImporterCommand) Name() string        { return "make:filago-importer" }
-func (*MakeImporterCommand) Description() string { return "Scaffold a new streaming Filago CSV Importer" }
+func (*MakeImporterCommand) Name() string { return "make:filago-importer" }
+func (*MakeImporterCommand) Description() string {
+	return "Scaffold a new streaming Filago CSV Importer"
+}
 func (*MakeImporterCommand) Arguments() []laravel.Argument {
 	return []laravel.Argument{{Name: "name", Description: "Importer name (e.g. OrderImporter)", Required: true}}
 }

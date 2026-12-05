@@ -59,10 +59,10 @@ func humanizeKey(key string) string {
 	return strings.Join(words, " ")
 }
 
-func (c *Column) Key() string          { return c.key }
-func (c *Column) Kind() string         { return c.kind }
-func (c *Column) IsSortable() bool     { return c.sortable }
-func (c *Column) IsSearchable() bool   { return c.searchable }
+func (c *Column) Key() string            { return c.key }
+func (c *Column) Kind() string           { return c.kind }
+func (c *Column) IsSortable() bool       { return c.sortable }
+func (c *Column) IsSearchable() bool     { return c.searchable }
 func (c *Column) IsInlineEditable() bool { return c.inlineEditable }
 
 func (c *Column) Label(label string) *Column {

@@ -98,8 +98,8 @@ func NewStatsOverview(id string, fetch func(ctx context.Context, filters map[str
 	}
 }
 
-func (w *StatsOverviewWidget) WithHeading(h string) *StatsOverviewWidget     { w.heading = h; return w }
-func (w *StatsOverviewWidget) WithSort(s int) *StatsOverviewWidget           { w.sort = s; return w }
+func (w *StatsOverviewWidget) WithHeading(h string) *StatsOverviewWidget { w.heading = h; return w }
+func (w *StatsOverviewWidget) WithSort(s int) *StatsOverviewWidget       { w.sort = s; return w }
 func (w *StatsOverviewWidget) WithColumnSpan(s wire.ResponsiveSpan) *StatsOverviewWidget {
 	w.columnSpan = s
 	return w
@@ -187,8 +187,11 @@ func NewTableWidget[T any](id, heading string, bp *table.Blueprint, repo data.Re
 	}
 }
 
-func (w *TableWidget[T]) WithSort(s int) *TableWidget[T]                       { w.sort = s; return w }
-func (w *TableWidget[T]) WithColumnSpan(s wire.ResponsiveSpan) *TableWidget[T] { w.columnSpan = s; return w }
+func (w *TableWidget[T]) WithSort(s int) *TableWidget[T] { w.sort = s; return w }
+func (w *TableWidget[T]) WithColumnSpan(s wire.ResponsiveSpan) *TableWidget[T] {
+	w.columnSpan = s
+	return w
+}
 func (w *TableWidget[T]) WithCanView(fn func(context.Context) bool) *TableWidget[T] {
 	w.canViewFn = fn
 	return w
@@ -232,9 +235,12 @@ func NewCustom(id, component string, fetch func(ctx context.Context, filters map
 	return &CustomWidget{Base: b, fetch: fetch}
 }
 
-func (w *CustomWidget) WithHeading(h string) *CustomWidget                { w.heading = h; return w }
-func (w *CustomWidget) WithSort(s int) *CustomWidget                      { w.sort = s; return w }
-func (w *CustomWidget) WithColumnSpan(s wire.ResponsiveSpan) *CustomWidget { w.columnSpan = s; return w }
+func (w *CustomWidget) WithHeading(h string) *CustomWidget { w.heading = h; return w }
+func (w *CustomWidget) WithSort(s int) *CustomWidget       { w.sort = s; return w }
+func (w *CustomWidget) WithColumnSpan(s wire.ResponsiveSpan) *CustomWidget {
+	w.columnSpan = s
+	return w
+}
 func (w *CustomWidget) WithCanView(fn func(context.Context) bool) *CustomWidget {
 	w.canViewFn = fn
 	return w

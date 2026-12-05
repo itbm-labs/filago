@@ -97,18 +97,18 @@ func (b *LaravelBroadcaster) SendDatabase(ctx context.Context, userID string, te
 	}
 	now := date.Now(ctx)
 	return db.Table("filago_notifications").Insert(ctx, db.Values{
-		"id":          n.ID,
-		"user_id":     userID,
-		"tenant_id":   tenantID,
-		"status":      n.Status,
-		"title":       n.Title,
-		"body":        n.Body,
-		"icon":        n.Icon,
-		"persistent":  n.Persistent,
-		"actions":     string(actionsJSON),
-		"read_at":     n.ReadAt,
-		"created_at":  now,
-		"updated_at":  now,
+		"id":         n.ID,
+		"user_id":    userID,
+		"tenant_id":  tenantID,
+		"status":     n.Status,
+		"title":      n.Title,
+		"body":       n.Body,
+		"icon":       n.Icon,
+		"persistent": n.Persistent,
+		"actions":    string(actionsJSON),
+		"read_at":    n.ReadAt,
+		"created_at": now,
+		"updated_at": now,
 	})
 }
 

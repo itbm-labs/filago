@@ -24,7 +24,7 @@ type SortSpec struct {
 // FilterClause describes a single predicate or a nested AND/OR QueryBuilder group.
 type FilterClause struct {
 	Key      string
-	Operator string         // "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains", "between", "null", "not_null"
+	Operator string // "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains", "between", "null", "not_null"
 	Value    any
 	Children []FilterClause // Nested QueryBuilder AND/OR groups
 	Combiner string         // "and" | "or"
