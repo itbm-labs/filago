@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
 
+	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -290,4 +292,100 @@ func TestBlueprintConcurrentEvaluationRaceFree(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+type repeaterItem struct {
+	SKU string `json:"sku"`
+	Qty int    `json:"qty"`
+}
+
+type repeaterForm struct {
+	Items []repeaterItem `json:"items"`
+}
+
+func TestRepeaterNestedEvaluationValidationAndDehydration(t *testing.T) {
+	t.Parallel()
+
+	bp := schema.NewBlueprint(
+		schema.Repeater("items",
+			schema.TextInput("sku").Required(),
+			schema.TextInput("qty").Numeric(),
+		),
+	)
+
+	ec := schema.NewEvalContext(context.Background())
+	ec.State = map[string]any{
+		"items": map[string]any{
+			"key_a": map[string]any{"sku": "PRO-1", "qty": 2},
+			"key_b": map[string]any{"sku": "PRO-2", "qty": 1},
+		},
+	}
+	payload, err := schema.Evaluate(bp, ec, "tok", 1)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if len(payload.Nodes) != 1 || len(payload.Nodes[0].Children) != 2 {
+		t.Fatalf("expected two repeater items, got %+v", payload.Nodes)
+	}
+	item := payload.Nodes[0].Children[0]
+	if item.Kind != "repeater_item" || len(item.Children) != 2 || item.Children[0].Path != "items.key_a.sku" {
+		t.Fatalf("unexpected repeater item payload: %+v", item)
+	}
+	items, ok := payload.State["items"].(map[string]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("expected UUID-keyed items in state, got %#v", payload.State["items"])
+	}
+
+	allowed, errs := schema.ValidateAndCollectDehydratable(bp, ec)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected validation errors: %+v", errs)
+	}
+	if _, ok := allowed["items.key_a.sku"]; !ok {
+		t.Fatalf("expected nested dehydration path items.key_a.sku, got %+v", allowed)
+	}
+
+	filtered := map[string]any{}
+	for path := range allowed {
+		filtered[path] = ec.Get(path)
+	}
+	var target repeaterForm
+	accessor := data.CompileAccessor[repeaterForm]()
+	if err := accessor.Dehydrate(filtered, &target, allowed); err != nil {
+		t.Fatalf("Dehydrate: %v", err)
+	}
+	if len(target.Items) != 2 || target.Items[0].SKU == "" {
+		t.Fatalf("expected two dehydrated repeater items, got %+v", target.Items)
+	}
+}
+
+type fakeUploadStager struct {
+	committed []string
+}
+
+func (f *fakeUploadStager) Stage(context.Context, string, string, string, io.Reader) (string, wire.FileMeta, error) {
+	return "", wire.FileMeta{}, nil
+}
+func (f *fakeUploadStager) Commit(_ context.Context, ownerID, token, destDisk, destDir string) (string, error) {
+	f.committed = append(f.committed, ownerID+"|"+destDisk+"|"+destDir+"|"+token)
+	return destDir + "/" + token, nil
+}
+func (f *fakeUploadStager) DeleteTemp(context.Context, string, string) error { return nil }
+
+func TestCommitUploadsReplacesStagedTokenWithFinalPath(t *testing.T) {
+	t.Parallel()
+
+	bp := schema.NewBlueprint(
+		schema.FileUpload("avatar").Disk("public").Directory("avatars"),
+	)
+	stager := &fakeUploadStager{}
+	state := map[string]any{"avatar": "up_staged.token"}
+	if errs := schema.CommitUploads(context.Background(), bp, stager, "usr_7", state); len(errs) != 0 {
+		t.Fatalf("unexpected commit errors: %+v", errs)
+	}
+	if state["avatar"] != "avatars/up_staged.token" {
+		t.Fatalf("expected committed path, got %#v", state["avatar"])
+	}
+	if len(stager.committed) != 1 || stager.committed[0] != "usr_7|public|avatars|up_staged.token" {
+		t.Fatalf("unexpected commit call: %+v", stager.committed)
+	}
 }

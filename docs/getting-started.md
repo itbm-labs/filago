@@ -92,6 +92,8 @@ func Options() laravel.Options {
 - Filago's canonical database migrations (`filago_notifications`, `filago_imports`, `filago_exports`).
 - CLI generators (`make:filago-*`) and hourly scheduled cleanup for `filago:prune-tmp-uploads`.
 
+Set `FILAGO_SIGNING_KEY` (or call `Panel.ContextSigner(...)`) in production so context/action tokens remain valid across restarts and replicas. Without it, `Boot()` generates a process-local random key.
+
 Alternatively, mount manually inside `routes/web.go` and `routes/channels.go` via `panel.RegisterRoutes(route)` and `panel.RegisterChannels(channels)`.
 
 ## 5. Install & Wire the React Runtime

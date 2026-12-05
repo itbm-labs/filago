@@ -105,6 +105,40 @@ func (bp *Blueprint) SearchableColumns() []string {
 	return cols
 }
 
+// GroupByKey reports whether key is a registered server-side grouping option.
+func (bp *Blueprint) GroupByKey(key string) bool {
+	if bp == nil || key == "" {
+		return false
+	}
+	for _, g := range bp.groups {
+		if g.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizePerPage clamps a client-requested page size to the configured
+// default/options range (and a hard safety ceiling).
+func (bp *Blueprint) NormalizePerPage(n int) int {
+	if bp == nil || n <= 0 {
+		return 25
+	}
+	max := bp.perPage
+	for _, opt := range bp.perPageOptions {
+		if opt > max {
+			max = opt
+		}
+	}
+	if max <= 0 || max > 500 {
+		max = 500
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
 // AggregateRequests collects all column summary aggregate requests defined on this table.
 func (bp *Blueprint) AggregateRequests() []data.AggregateRequest {
 	var reqs []data.AggregateRequest
@@ -295,14 +329,19 @@ func Execute[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T],
 	}
 
 	// Build server-validated QuerySpec (Security Invariant #4: zero raw client SQL column names).
+	groupBy := ""
+	if params.GroupBy != "" && bp.GroupByKey(params.GroupBy) {
+		groupBy = params.GroupBy
+	}
 	spec := data.QuerySpec{
 		TenantID:      params.TenantID,
 		TabKey:        params.Tab,
 		Search:        strings.TrimSpace(params.Search),
 		SearchColumns: bp.SearchableColumns(),
-		GroupBy:       params.GroupBy,
+		GroupBy:       groupBy,
+		Pagination:    bp.paginationMode,
 		Page:          params.Page,
-		PerPage:       params.PerPage,
+		PerPage:       bp.NormalizePerPage(params.PerPage),
 		Cursor:        params.Cursor,
 	}
 	if spec.PerPage <= 0 {
@@ -387,7 +426,7 @@ func Execute[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T],
 			Description: g.Description,
 			Collapsible: g.Collapsible,
 		})
-		if g.Key == params.GroupBy {
+		if g.Key == groupBy {
 			activeGroup = &bp.groups[i]
 		}
 	}
@@ -461,7 +500,7 @@ func Execute[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T],
 			Search:  spec.Search,
 			Sort:    activeSort,
 			Filters: activeFilters,
-			GroupBy: params.GroupBy,
+			GroupBy: groupBy,
 		},
 		ActiveIndicators: indicators,
 		Columns:          wireCols,

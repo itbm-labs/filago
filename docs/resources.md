@@ -22,11 +22,11 @@ Implement any of these interfaces on your Resource struct to opt into additional
 
 - **`filago.NamedResource`**: `NavLabel()`, `NavIcon()`, `NavGroup()`, `NavSort()`, `NavBadge(ctx)`.
 - **`filago.ClusteredResource`**: `ClusterSlug() string` — mounts under `/{panel}/{cluster}/{slug}` with secondary sub-navigation.
-- **`filago.NestedResource`**: `ParentResourceSlug() string` — mounts under `/{panel}/{parent}/{parentRecord}/{slug}`.
+- **`filago.NestedResource`**: `ParentResourceSlug() string` — mounts under `/{panel}/{parent}/{parentRecord}/{slug}`. Implement `filago.ParentScopedResource` with `ParentForeignKey() string` to scope child queries and URLs to the active parent; parent authorization runs before the child handler.
 - **`filago.SingularResource`**: `Singular() bool`, `SingularRecordKey(ctx)` — single-record resource (View/Edit/Update without Index).
 - **`filago.ModalResource`**: `SimpleModalMode() bool` — runs Create and Edit inside lazy Action modals over the Index table.
 - **`filago.GlobalSearchableResource[T]`**: `GlobalSearchTitle(T)`, `GlobalSearchDetails(T)` — customizes `Cmd+K` hits.
-- **`filago.ActionableResource[T]`**: `Actions() []*action.Action` — registers custom row, header, bulk, and nested form actions.
+- **`filago.ActionableResource[T]`**: `Actions() []*action.Action` — registers actions surfaced automatically in table rows by default. Call `.AsHeader()` or `.AsBulk()` to surface an action in the header or bulk toolbar; `.AsRow()` is the default.
 
 ## Lifecycle Hooks (`LifecycleHooks[T]`)
 

@@ -267,6 +267,16 @@ func TestPanelEndToEndResourcesSubProtocolsAndTenancy(t *testing.T) {
 	idxRes.AssertProp("table.pagination.total", float64(1))
 	idxRes.AssertProp("table.rows.0.key", "ord_104")
 	tableToken := idxRes.Prop[string]("table.context_token")
+	actions := idxRes.Prop[[]wire.ActionDescriptor]("table.rows.0.actions")
+	actionNames := make(map[string]bool, len(actions))
+	for _, act := range actions {
+		actionNames[act.Name] = true
+	}
+	for _, want := range []string{"view", "edit", "delete"} {
+		if !actionNames[want] {
+			t.Fatalf("expected row action %q, got %+v", want, actions)
+		}
+	}
 
 	// 5. Global Search fans out concurrently and respects tenant scope.
 	searchRes := client.WithHeader("X-Test-User", "alex").GetJSON("/admin/acme/_search?q=INV")

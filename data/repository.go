@@ -39,6 +39,7 @@ type QuerySpec struct {
 	Filters       []FilterClause
 	Sorts         []SortSpec
 	GroupBy       string
+	Pagination    string // "offset" | "cursor"
 	Page          int
 	PerPage       int
 	Cursor        string

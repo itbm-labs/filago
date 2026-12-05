@@ -152,3 +152,44 @@ func TestLaravelGoRepositoryEndToEndSQLite(t *testing.T) {
 		t.Fatalf("expected ErrInvalidColumn, got %v", err)
 	}
 }
+
+func TestLaravelGoRepositoryCursorPagination(t *testing.T) {
+	client := newTestClient(t)
+	ctx := client.Context()
+	repo := laravelgo.New(laravelgo.Config[Invoice]{
+		KeyOf:        func(inv Invoice) string { return strconv.FormatInt(inv.ID, 10) },
+		TenantColumn: "tenant_id",
+	})
+	for i := 1; i <= 5; i++ {
+		inv := Invoice{TenantID: "org_1", Number: "INV-C" + strconv.Itoa(i), Status: "pending", TotalCents: int64(i * 100)}
+		if err := repo.Create(ctx, &inv); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+
+	first, err := repo.Paginate(ctx, data.QuerySpec{
+		TenantID:   "org_1",
+		Pagination: "cursor",
+		PerPage:    2,
+		Sorts:      []data.SortSpec{{Column: "id", Direction: "asc"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("first cursor page: %v", err)
+	}
+	if len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("expected 2 items and next cursor, got %+v", first)
+	}
+	second, err := repo.Paginate(ctx, data.QuerySpec{
+		TenantID:   "org_1",
+		Pagination: "cursor",
+		PerPage:    2,
+		Cursor:     first.NextCursor,
+		Sorts:      []data.SortSpec{{Column: "id", Direction: "asc"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("second cursor page: %v", err)
+	}
+	if len(second.Items) != 2 || second.Items[0].ID <= first.Items[1].ID {
+		t.Fatalf("expected next cursor page after %d, got %+v", first.Items[1].ID, second.Items)
+	}
+}

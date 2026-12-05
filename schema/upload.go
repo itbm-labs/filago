@@ -135,7 +135,12 @@ func WithDiskResolver(fn func(ctx context.Context, name string) *storage.Disk) U
 }
 
 // NewDiskUploadStager creates a signed two-phase TempUploadStager backed by a Laravel Go storage disk.
+// It panics if secret is empty, because unsigned upload tokens would let any user
+// commit another user's staged files.
 func NewDiskUploadStager(disk *storage.Disk, secret []byte, opts ...UploadStagerOption) *DiskUploadStager {
+	if len(secret) == 0 {
+		panic("filago/schema: upload signing secret must not be empty")
+	}
 	keyCopy := make([]byte, len(secret))
 	copy(keyCopy, secret)
 	s := &DiskUploadStager{
@@ -366,4 +371,80 @@ func sanitizeFilename(name string) string {
 		return "upload.bin"
 	}
 	return base
+}
+
+// CommitUploads promotes every staged FileUpload token in state to its final
+// destination and replaces the token with the committed path. It is called by
+// resource Store/Update handlers after server-side validation so abandoned
+// temp files remain untouched.
+func CommitUploads(ctx context.Context, bp *Blueprint, stager TempUploadStager, ownerID string, state map[string]any) map[string][]string {
+	errs := make(map[string][]string)
+	if bp == nil || state == nil {
+		return errs
+	}
+	for _, node := range bp.ReactiveNodes() {
+		field, ok := node.(*Field)
+		if !ok {
+			continue
+		}
+		disk, directory, isUpload := field.UploadTarget()
+		if !isUpload || field.Path() == "" {
+			continue
+		}
+		raw, exists := state[field.Path()]
+		if !exists || raw == nil {
+			continue
+		}
+		if stager == nil {
+			errs[field.Path()] = append(errs[field.Path()], "Upload staging is not configured.")
+			continue
+		}
+
+		commitOne := func(token string) (string, error) {
+			if !strings.HasPrefix(token, "up_") {
+				return token, nil
+			}
+			return stager.Commit(ctx, ownerID, token, disk, directory)
+		}
+
+		switch value := raw.(type) {
+		case string:
+			final, err := commitOne(value)
+			if err != nil {
+				errs[field.Path()] = append(errs[field.Path()], err.Error())
+				continue
+			}
+			state[field.Path()] = final
+		case []string:
+			final := make([]string, 0, len(value))
+			for _, token := range value {
+				path, err := commitOne(token)
+				if err != nil {
+					errs[field.Path()] = append(errs[field.Path()], err.Error())
+					final = nil
+					break
+				}
+				final = append(final, path)
+			}
+			if final != nil {
+				state[field.Path()] = final
+			}
+		case []any:
+			final := make([]string, 0, len(value))
+			for _, item := range value {
+				token, _ := item.(string)
+				path, err := commitOne(token)
+				if err != nil {
+					errs[field.Path()] = append(errs[field.Path()], err.Error())
+					final = nil
+					break
+				}
+				final = append(final, path)
+			}
+			if final != nil {
+				state[field.Path()] = final
+			}
+		}
+	}
+	return errs
 }

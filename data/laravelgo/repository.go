@@ -154,6 +154,40 @@ func (r *Repository[T]) Paginate(ctx context.Context, spec data.QuerySpec, aggre
 		Size:   perPage,
 	}
 
+	if spec.Pagination == "cursor" || spec.Cursor != "" {
+		var cursor pagination.Cursor
+		if spec.Cursor != "" {
+			parsed, err := pagination.ParseCursor(spec.Cursor)
+			if err != nil {
+				return data.PageResult[T]{}, fmt.Errorf("filago/data/laravelgo: invalid cursor: %w", err)
+			}
+			cursor = parsed
+		}
+		paginator, err := queryForItems.CursorPaginate(ctx, pagination.Page{
+			Size:   perPage,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return data.PageResult[T]{}, fmt.Errorf("filago/data/laravelgo: cursor paginate: %w", err)
+		}
+		summaries, err := r.computeAggregates(ctx, base, aggregates)
+		if err != nil {
+			return data.PageResult[T]{}, err
+		}
+		total, _ := base.Count(ctx)
+		next := ""
+		if n := paginator.NextCursor(); !n.IsZero() {
+			next = n.String()
+		}
+		return data.PageResult[T]{
+			Items:      paginator.Items(),
+			Total:      int64(total),
+			PerPage:    paginator.PerPage(),
+			NextCursor: next,
+			Summaries:  summaries,
+		}, nil
+	}
+
 	paginator, err := queryForItems.Paginate(ctx, pageSpec)
 	if err != nil {
 		return data.PageResult[T]{}, fmt.Errorf("filago/data/laravelgo: paginate: %w", err)

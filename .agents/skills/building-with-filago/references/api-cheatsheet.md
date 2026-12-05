@@ -31,7 +31,6 @@ laravel.Options{
 ```
 
 ## Data Repositories (`data` & `data/laravelgo`)
-
 ```go
 repo := laravelgo.New(laravelgo.Config[Order]{
     KeyOf:            func(o Order) string { return strconv.FormatInt(o.ID, 10) },
@@ -44,10 +43,13 @@ repo := laravelgo.New(laravelgo.Config[Order]{
 })
 ```
 
+- **Nested resources:** implement `ParentResourceSlug() string` and `ParentScopedResource.ParentForeignKey() string`; child queries, create URLs, redirects, and parent authorization are scoped automatically.
+
 ## Unified Schemas (`schema`)
 
 - **Layouts:** `Grid`, `Section`, `Tabs`, `Tab`, `Wizard`, `WizardStep`, `Fieldset`, `Split`, `Flex`, `Group`, `Callout`, `EmptyState`, `TextPrime`, `ImagePrime`, `IconPrime`, `UnorderedListPrime`, `EmbeddedActions`.
 - **Fields:** `TextInput`, `Textarea`, `HiddenField`, `Slider`, `ColorPicker`, `CodeEditor`, `Select`, `Checkbox`, `CheckboxList`, `Toggle`, `ToggleButtons`, `Radio`, `DateTimePicker`, `DatePicker`, `TimePicker`, `RichEditor`, `MarkdownEditor`, `FileUpload`, `Repeater`, `BuilderField`, `TagsInput`, `KeyValue`.
+- **Uploads & repeaters:** `FileUpload` stages via `/_uploads/stage`; resource Store/Update and ActionSubmit commit staged tokens to the field's `Disk`/`Directory` automatically. `Repeater`/`BuilderField` evaluate and validate nested `items.{uuid}.field` state and dehydrate maps back to slices.
 - **Entries (Infolists):** `TextEntry`, `IconEntry`, `ImageEntry`, `ColorEntry`, `CodeEntry`, `KeyValueEntry`, `RepeatableEntry`, `CustomEntry`.
 - **Rules:** `Required`, `MinLength`, `MaxLength`, `Email`, `URL`, `Regex`, `Numeric`, `Min`, `Max`, `In`, `Unique(ignoreRecord, scopedToTenant, fn)`, `Exists(scopedToTenant, fn)`, `Custom`.
 - **Context:** `ec.Get(path)`, `ec.Set(path, val)`, `schema.RecordAs[T](ec)`.
@@ -61,6 +63,7 @@ repo := laravelgo.New(laravelgo.Config[Order]{
 ## Actions (`action`)
 
 - `action.New(name)`, `action.ActionGroup(...)`, `action.ExportAction`, `action.ImportAction`, `action.BulkDeleteAction`.
+- Surface registered actions with `.AsRow()` (default), `.AsHeader()`, or `.AsBulk()`; `Resource.Index` injects descriptors automatically.
 - Outcomes: `action.Close()`, `action.Halt()`, `action.PushModal(frame)`, `action.Redirect(url)`, `action.Reload(props...)`, `action.Download(url)`.
 - Streaming CSV: `action.ExportCSV`, `action.ImportCSV`, `action.ReverbProgressReporter`.
 

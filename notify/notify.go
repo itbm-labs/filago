@@ -70,6 +70,35 @@ func (b *Builder) Build() wire.Notification { return b.n }
 // go.laravel.com/db (filago_notifications), and go.laravel.com/broadcast (Reverb).
 type LaravelBroadcaster struct{}
 
+// inertiaFlashKey is the session key Laravel Go's inertia package uses for
+// one-time flash data. It is intentionally duplicated here so notify can read
+// flash notifications into the shared "filago" prop without importing
+// unexported Inertia internals.
+const inertiaFlashKey = "inertia.flash_data"
+
+// FlashNotifications reads any Filago flash notification queued for the next
+// rendered Inertia page. The Inertia middleware consumes the underlying flash
+// value when it renders the page; this helper only peeks at it so the same
+// notification can also be exposed under filago.flash_notifications.
+func FlashNotifications(r *web.Request) []wire.Notification {
+	if r == nil || !r.HasSession() {
+		return nil
+	}
+	flashed, ok := r.Session().Value[map[string]string](inertiaFlashKey)
+	if !ok || len(flashed) == 0 {
+		return nil
+	}
+	raw := flashed["filago_notification"]
+	if raw == "" {
+		return nil
+	}
+	var n wire.Notification
+	if err := json.Unmarshal([]byte(raw), &n); err != nil {
+		return nil
+	}
+	return []wire.Notification{n}
+}
+
 // NewLaravelBroadcaster returns the default Laravel Go Broadcaster.
 func NewLaravelBroadcaster() *LaravelBroadcaster {
 	return &LaravelBroadcaster{}

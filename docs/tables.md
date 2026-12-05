@@ -27,5 +27,6 @@ Active filters automatically emit removable `wire.FilterIndicator` chips. Config
 - **Summaries (`table/summaries.go`):** Attach `.Summarize(table.Sum().Money("£", 100), table.Average(), table.Count(), table.Range())` to any column. `data/laravelgo` executes aggregates concurrently via `go.laravel.com/task`.
 - **Grouping:** Configure `.Groups(table.GroupConfig{Key: "status", Label: "Status", Collapsible: true})`.
 - **Card Grid & Reordering:** `.CardGrid(wire.ResponsiveSpan{Default: 1, MD: 3})` and `.Reorderable("sort_order")`.
-- **Pagination:** `.PaginationMode("offset" | "cursor")`, `.PerPage(25, 10, 25, 50, 100)`, `.DeferLoading(true)`.
-- **Session Persistence (`table/session.go`):** Enable `.PersistSession(true)` to remember active tab, search, sort, filters, grouping, per-page, and toggled columns per user session.
+- **Pagination:** `.PaginationMode("offset" | "cursor")`, `.PerPage(25, 10, 25, 50, 100)` (client `per_page` values are clamped to the configured maximum), and `.DeferLoading(true)`.
+- **Session Persistence (`table/session.go`):** Enable `.PersistSession(true)` to remember active tab, search, sort, filters, grouping, and per-page preferences. React stores column visibility locally; persist a different default with `.HiddenByDefault()`.
+- **React controls:** filters render through `SchemaRenderer`; grouping headers, toggleable column visibility, per-page, offset/cursor navigation, bulk selection, and row/header action mounting are wired through `TableRenderer` and `ResourceIndexPage`.

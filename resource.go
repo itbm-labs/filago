@@ -65,6 +65,13 @@ type NestedResource interface {
 	ParentResourceSlug() string
 }
 
+// ParentScopedResource is optionally implemented by NestedResource to tell
+// Filago which child column stores the parent record key. When set, every
+// nested CRUD/query path is automatically scoped to the active parent.
+type ParentScopedResource interface {
+	ParentForeignKey() string
+}
+
 // SingularResource marks a single-record Resource without an Index route.
 type SingularResource interface {
 	Singular() bool
@@ -221,6 +228,7 @@ type boundResource[T any] struct {
 	slug       string
 	cluster    string
 	parentSlug string
+	parentFK   string
 	singular   bool
 	modalMode  bool
 
@@ -248,6 +256,9 @@ func BindResource[T any](res Resource[T]) RegisteredResource {
 	}
 	if nr, ok := res.(NestedResource); ok {
 		b.parentSlug = strings.Trim(nr.ParentResourceSlug(), "/")
+	}
+	if pr, ok := res.(ParentScopedResource); ok {
+		b.parentFK = strings.TrimSpace(pr.ParentForeignKey())
 	}
 	if sr, ok := res.(SingularResource); ok {
 		b.singular = sr.Singular()
@@ -308,7 +319,7 @@ func (b *boundResource[T]) registerBuiltInActions() {
 				return b.CanAccess(ec.Ctx, u, "restore", ec.RecordKey)
 			}).
 			WithRun(func(ec *schema.EvalContext, _ map[string]any) (action.Outcome, error) {
-				if err := b.res.Repository().Restore(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx)); err != nil {
+				if err := b.repository(ec.Ctx).Restore(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx)); err != nil {
 					return action.Halt(), err
 				}
 				return action.Close().WithReload("table").WithNotification(
@@ -324,7 +335,7 @@ func (b *boundResource[T]) registerBuiltInActions() {
 				return b.CanAccess(ec.Ctx, u, "forceDelete", ec.RecordKey)
 			}).
 			WithRun(func(ec *schema.EvalContext, _ map[string]any) (action.Outcome, error) {
-				if err := b.res.Repository().ForceDelete(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx)); err != nil {
+				if err := b.repository(ec.Ctx).ForceDelete(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx)); err != nil {
 					return action.Halt(), err
 				}
 				return action.Close().WithReload("table").WithNotification(
@@ -343,7 +354,10 @@ func (b *boundResource[T]) registerBuiltInActions() {
 					return ok && b.policy().Create(ec.Ctx, u)
 				}).
 				WithRun(func(ec *schema.EvalContext, formData map[string]any) (action.Outcome, error) {
-					if _, err := b.createFromState(ec.Ctx, formData); err != nil {
+					if err := b.withTransaction(ec.Ctx, func(txCtx context.Context) error {
+						_, err := b.createFromState(txCtx, formData)
+						return err
+					}); err != nil {
 						return action.Halt(), err
 					}
 					return action.Close().WithReload("table").WithNotification(
@@ -357,14 +371,17 @@ func (b *boundResource[T]) registerBuiltInActions() {
 					return ok && b.CanAccess(ec.Ctx, u, "update", ec.RecordKey)
 				}).
 				WithFillForm(func(ec *schema.EvalContext) (map[string]any, error) {
-					rec, err := b.res.Repository().Find(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx))
+					rec, err := b.repository(ec.Ctx).Find(ec.Ctx, ec.RecordKey, b.scopedTenantID(ec.Ctx))
 					if err != nil {
 						return nil, err
 					}
 					return b.hydrateRecord(ec.Ctx, rec)
 				}).
 				WithRun(func(ec *schema.EvalContext, formData map[string]any) (action.Outcome, error) {
-					if _, err := b.updateFromState(ec.Ctx, ec.RecordKey, formData); err != nil {
+					if err := b.withTransaction(ec.Ctx, func(txCtx context.Context) error {
+						_, err := b.updateFromState(txCtx, ec.RecordKey, formData)
+						return err
+					}); err != nil {
 						return action.Halt(), err
 					}
 					return action.Close().WithReload("table").WithNotification(
@@ -392,6 +409,27 @@ func (b *boundResource[T]) scopedTenantID(ctx context.Context) string {
 		return ""
 	}
 	return CurrentTenantID(ctx)
+}
+
+// repository returns the base repository, or a parent-scoped wrapper when the
+// resource is nested and the router resolved an active parent record.
+func (b *boundResource[T]) repository(ctx context.Context) data.Repository[T] {
+	if b == nil {
+		return nil
+	}
+	base := b.res.Repository()
+	if b.parentSlug == "" || b.parentFK == "" {
+		return base
+	}
+	parentKey := CurrentParentKey(ctx)
+	if parentKey == "" {
+		return base
+	}
+	return &parentScopedRepo[T]{
+		inner:      base,
+		foreignKey: b.parentFK,
+		parentKey:  parentKey,
+	}
 }
 
 func (b *boundResource[T]) Navigation(ctx context.Context, basePath string) wire.NavItem {
@@ -428,6 +466,48 @@ func (b *boundResource[T]) Navigation(ctx context.Context, basePath string) wire
 	}
 }
 
+// actionDescriptors evaluates the resource action registry for a table target.
+// Modal schemas are never serialized here; the client hydrates them lazily.
+func (b *boundResource[T]) actionDescriptors(ctx context.Context, target action.ActionTarget, recordKey string) []wire.ActionDescriptor {
+	ec := schema.NewEvalContext(ctx)
+	ec.Operation = "table"
+	ec.RecordKey = recordKey
+	ec.TenantID = b.scopedTenantID(ctx)
+	if p, ok := CurrentPanel(ctx); ok {
+		ec.PanelID = p.ID()
+		ec.Locale = p.locale
+	}
+	if u, ok := CurrentUser(ctx); ok {
+		ec.UserID = u.FilagoID()
+	}
+
+	var out []wire.ActionDescriptor
+	for _, act := range b.actionRegistry.List() {
+		if act.Target != target {
+			continue
+		}
+		if desc, ok := act.Descriptor(ec); ok {
+			out = append(out, desc)
+		}
+	}
+	return out
+}
+
+func appendUniqueActions(dst []wire.ActionDescriptor, src ...wire.ActionDescriptor) []wire.ActionDescriptor {
+	seen := make(map[string]struct{}, len(dst)+len(src))
+	for _, d := range dst {
+		seen[d.Name] = struct{}{}
+	}
+	for _, d := range src {
+		if _, exists := seen[d.Name]; exists {
+			continue
+		}
+		seen[d.Name] = struct{}{}
+		dst = append(dst, d)
+	}
+	return dst
+}
+
 func (b *boundResource[T]) CanAccess(ctx context.Context, user PanelUser, ability string, recordKey string) bool {
 	pol := b.policy()
 	switch strings.ToLower(ability) {
@@ -439,7 +519,7 @@ func (b *boundResource[T]) CanAccess(ctx context.Context, user PanelUser, abilit
 		return pol.Reorder(ctx, user)
 	}
 
-	rec, err := b.res.Repository().Find(ctx, recordKey, b.scopedTenantID(ctx))
+	rec, err := b.repository(ctx).Find(ctx, recordKey, b.scopedTenantID(ctx))
 	if err != nil {
 		return false
 	}
@@ -460,11 +540,16 @@ func (b *boundResource[T]) CanAccess(ctx context.Context, user PanelUser, abilit
 }
 
 func (b *boundResource[T]) GlobalSearch(ctx context.Context, query string, limit int) ([]wire.SearchResult, error) {
+	if b.parentSlug != "" {
+		// Nested resources are reachable only below a specific parent record;
+		// returning a top-level URL would create broken search results.
+		return nil, nil
+	}
 	if limit <= 0 {
 		limit = 5
 	}
 	searchCols := b.tableBP.SearchableColumns()
-	pageRes, err := b.res.Repository().Paginate(ctx, data.QuerySpec{
+	pageRes, err := b.repository(ctx).Paginate(ctx, data.QuerySpec{
 		TenantID:      b.scopedTenantID(ctx),
 		Search:        query,
 		SearchColumns: searchCols,
@@ -489,7 +574,7 @@ func (b *boundResource[T]) GlobalSearch(ctx context.Context, query string, limit
 		if hasUser && !b.policy().View(ctx, user, item) {
 			continue
 		}
-		key := b.res.Repository().KeyOf(item)
+		key := b.repository(ctx).KeyOf(item)
 		title := key
 		var details map[string]string
 		if hasCustomGS {
@@ -529,23 +614,48 @@ func (b *boundResource[T]) HandleIndex(r *web.Request) *web.Response {
 		params = table.MergeSessionPreferences(b.tableBP, table.NewRequestSessionStore(r), user.FilagoID(), params, len(r.URL.RawQuery) > 0)
 	}
 
-	tblPayload, err := table.Execute(r.Context(), b.tableBP, b.res.Repository(), params)
+	tblPayload, err := table.Execute(r.Context(), b.tableBP, b.repository(r.Context()), params)
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	// Surface the resource action registry on the table. Header/bulk actions are
+	// request-evaluated (visibility/authorization), and row actions are hydrated
+	// lazily on click via /_action/mount.
+	resURL := ""
+	if panel != nil {
+		resURL = panel.resourceBaseURL(r.Context(), b)
+	}
+	tblPayload.HeaderActions = appendUniqueActions(tblPayload.HeaderActions, b.actionDescriptors(r.Context(), action.TargetHeader, "")...)
+	tblPayload.BulkActions = appendUniqueActions(tblPayload.BulkActions, b.actionDescriptors(r.Context(), action.TargetBulk, "")...)
+	for i := range tblPayload.Rows {
+		row := &tblPayload.Rows[i]
+		row.Actions = appendUniqueActions(row.Actions, b.actionDescriptors(r.Context(), action.TargetRow, row.Key)...)
+		if b.CanAccess(r.Context(), user, "view", row.Key) {
+			row.Actions = appendUniqueActions(row.Actions, wire.ActionDescriptor{
+				Name:  "view",
+				Label: "View",
+				Icon:  "heroicon-m-eye",
+				URL:   resURL + "/" + row.Key,
+			})
+		}
+		if !b.modalMode && b.CanAccess(r.Context(), user, "update", row.Key) {
+			row.Actions = appendUniqueActions(row.Actions, wire.ActionDescriptor{
+				Name:  "edit",
+				Label: "Edit",
+				Icon:  "heroicon-m-pencil-square",
+				URL:   resURL + "/" + row.Key + "/edit",
+			})
+		}
 	}
 
 	headerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.HeaderWidgets("index"), map[string]any{"tenant_id": params.TenantID})
 	footerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.FooterWidgets("index"), map[string]any{"tenant_id": params.TenantID})
 
-	resURL := ""
-	if panel != nil {
-		resURL = panel.resourceBaseURL(r.Context(), b)
-	}
-
 	return inertia.Render("Filago/ResourceIndex", inertia.Props{
 		"resource":       b.slug,
 		"title":          humanizeSlug(b.slug),
-		"can_create":     b.policy().Create(r.Context(), user),
+		"can_create":     b.policy().Create(r.Context(), user) && !b.modalMode,
 		"create_url":     resURL + "/create",
 		"modal_mode":     b.modalMode,
 		"table":          tblPayload,
@@ -579,6 +689,7 @@ func (b *boundResource[T]) HandleCreate(r *web.Request) *web.Response {
 		"title":      "Create " + humanizeSlug(b.slug),
 		"submit_url": submitURL,
 		"method":     "post",
+		"csrf_token": csrfToken(r),
 		"schema":     schemaPayload,
 	})
 }
@@ -604,6 +715,17 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 	}
 
 	filtered := filterAllowedState(ec.State, allowed)
+	panel, _ := CurrentPanel(r.Context())
+	var stager schema.TempUploadStager
+	if panel != nil {
+		stager = panel.UploadStager()
+	}
+	if uploadErrs := schema.CommitUploads(r.Context(), b.formBP, stager, user.FilagoID(), filtered); len(uploadErrs) > 0 {
+		return web.JSON(map[string]any{
+			"wire_version": wire.Version,
+			"errors":       uploadErrs,
+		}).WithStatus(http.StatusUnprocessableEntity)
+	}
 	var created T
 	err = b.withTransaction(r.Context(), func(txCtx context.Context) error {
 		var cerr error
@@ -614,8 +736,7 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	panel, _ := CurrentPanel(r.Context())
-	key := b.res.Repository().KeyOf(created)
+	key := b.repository(r.Context()).KeyOf(created)
 	if panel != nil && panel.broadcaster != nil {
 		panel.broadcaster.SendFlash(r, notify.Success("Created successfully").Build())
 	}
@@ -637,7 +758,7 @@ func (b *boundResource[T]) HandleView(r *web.Request) *web.Response {
 	user, _ := CurrentUser(r.Context())
 	key := b.recordKeyFromRequest(r)
 
-	rec, err := b.res.Repository().Find(r.Context(), key, b.scopedTenantID(r.Context()))
+	rec, err := b.repository(r.Context()).Find(r.Context(), key, b.scopedTenantID(r.Context()))
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -665,12 +786,21 @@ func (b *boundResource[T]) HandleView(r *web.Request) *web.Response {
 	headerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.HeaderWidgets("view"), map[string]any{"record_key": key})
 	footerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.FooterWidgets("view"), map[string]any{"record_key": key})
 
+	panel, _ := CurrentPanel(r.Context())
+	panelURL := "/" + b.slug
+	if panel != nil {
+		panelURL = panel.resourceBaseURL(r.Context(), b)
+	}
+
 	return inertia.Render("Filago/ResourceView", inertia.Props{
 		"resource":          b.slug,
 		"record_key":        key,
 		"title":             humanizeSlug(b.slug),
 		"can_edit":          b.policy().Update(r.Context(), user, rec),
 		"can_delete":        b.policy().Delete(r.Context(), user, rec),
+		"edit_url":          panelURL + "/" + key + "/edit",
+		"delete_url":        panelURL + "/" + key,
+		"index_url":         panelURL,
 		"infolist":          infolistPayload,
 		"relation_managers": relations,
 		"header_widgets":    headerWidgets,
@@ -682,7 +812,7 @@ func (b *boundResource[T]) HandleEdit(r *web.Request) *web.Response {
 	user, _ := CurrentUser(r.Context())
 	key := b.recordKeyFromRequest(r)
 
-	rec, err := b.res.Repository().Find(r.Context(), key, b.scopedTenantID(r.Context()))
+	rec, err := b.repository(r.Context()).Find(r.Context(), key, b.scopedTenantID(r.Context()))
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -717,7 +847,9 @@ func (b *boundResource[T]) HandleEdit(r *web.Request) *web.Response {
 		"operation":         "edit",
 		"title":             "Edit " + humanizeSlug(b.slug),
 		"submit_url":        submitURL,
+		"redirect_url":      submitURL,
 		"method":            "put",
+		"csrf_token":        csrfToken(r),
 		"schema":            schemaPayload,
 		"relation_managers": b.evaluateRelations(r, rec, key),
 	})
@@ -727,7 +859,7 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 	user, _ := CurrentUser(r.Context())
 	key := b.recordKeyFromRequest(r)
 
-	rec, err := b.res.Repository().Find(r.Context(), key, b.scopedTenantID(r.Context()))
+	rec, err := b.repository(r.Context()).Find(r.Context(), key, b.scopedTenantID(r.Context()))
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -750,6 +882,17 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 	}
 
 	filtered := filterAllowedState(ec.State, allowed)
+	panel, _ := CurrentPanel(r.Context())
+	var stager schema.TempUploadStager
+	if panel != nil {
+		stager = panel.UploadStager()
+	}
+	if uploadErrs := schema.CommitUploads(r.Context(), b.formBP, stager, user.FilagoID(), filtered); len(uploadErrs) > 0 {
+		return web.JSON(map[string]any{
+			"wire_version": wire.Version,
+			"errors":       uploadErrs,
+		}).WithStatus(http.StatusUnprocessableEntity)
+	}
 	var updated T
 	err = b.withTransaction(r.Context(), func(txCtx context.Context) error {
 		var uerr error
@@ -760,7 +903,6 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	panel, _ := CurrentPanel(r.Context())
 	if panel != nil && panel.broadcaster != nil {
 		panel.broadcaster.SendFlash(r, notify.Success("Saved changes").Build())
 	}
@@ -785,7 +927,7 @@ func (b *boundResource[T]) HandleDelete(r *web.Request) *web.Response {
 	user, _ := CurrentUser(r.Context())
 	key := b.recordKeyFromRequest(r)
 
-	rec, err := b.res.Repository().Find(r.Context(), key, b.scopedTenantID(r.Context()))
+	rec, err := b.repository(r.Context()).Find(r.Context(), key, b.scopedTenantID(r.Context()))
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -832,7 +974,7 @@ func (b *boundResource[T]) ResolveSchema(ctx context.Context, op string, recordK
 	if op == "view" && b.infolistBP != nil {
 		var state map[string]any
 		if recordKey != "" {
-			if rec, err := b.res.Repository().Find(ctx, recordKey, b.scopedTenantID(ctx)); err == nil {
+			if rec, err := b.repository(ctx).Find(ctx, recordKey, b.scopedTenantID(ctx)); err == nil {
 				state, _ = b.hydrateRecord(ctx, rec)
 			}
 		}
@@ -841,7 +983,7 @@ func (b *boundResource[T]) ResolveSchema(ctx context.Context, op string, recordK
 
 	state := make(map[string]any)
 	if recordKey != "" {
-		rec, err := b.res.Repository().Find(ctx, recordKey, b.scopedTenantID(ctx))
+		rec, err := b.repository(ctx).Find(ctx, recordKey, b.scopedTenantID(ctx))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -872,7 +1014,7 @@ func (b *boundResource[T]) MutateTableCell(ctx context.Context, user PanelUser, 
 	if !b.res.IsScopedToTenant() {
 		tenantID = ""
 	}
-	return table.MutateCell(ctx, b.tableBP, b.res.Repository(), tenantID, req, func(rec T) bool {
+	return table.MutateCell(ctx, b.tableBP, b.repository(ctx), tenantID, req, func(rec T) bool {
 		return b.policy().Update(ctx, user, rec)
 	})
 }
@@ -888,7 +1030,7 @@ func (b *boundResource[T]) ReorderTable(ctx context.Context, user PanelUser, ten
 	if !b.res.IsScopedToTenant() {
 		tenantID = ""
 	}
-	return b.res.Repository().Reorder(ctx, cfg.Column, orderedKeys, tenantID)
+	return b.repository(ctx).Reorder(ctx, cfg.Column, orderedKeys, tenantID)
 }
 
 // --- Internal CRUD Helpers ---
@@ -929,7 +1071,7 @@ func (b *boundResource[T]) createFromState(ctx context.Context, state map[string
 			return rec, err
 		}
 	}
-	if err := b.res.Repository().Create(ctx, &rec); err != nil {
+	if err := b.repository(ctx).Create(ctx, &rec); err != nil {
 		return rec, err
 	}
 	if hooks.AfterCreate != nil {
@@ -941,7 +1083,7 @@ func (b *boundResource[T]) createFromState(ctx context.Context, state map[string
 }
 
 func (b *boundResource[T]) updateFromState(ctx context.Context, key string, state map[string]any) (T, error) {
-	rec, err := b.res.Repository().Find(ctx, key, b.scopedTenantID(ctx))
+	rec, err := b.repository(ctx).Find(ctx, key, b.scopedTenantID(ctx))
 	if err != nil {
 		return rec, err
 	}
@@ -960,7 +1102,7 @@ func (b *boundResource[T]) updateFromState(ctx context.Context, key string, stat
 			return rec, err
 		}
 	}
-	if err := b.res.Repository().Update(ctx, &rec); err != nil {
+	if err := b.repository(ctx).Update(ctx, &rec); err != nil {
 		return rec, err
 	}
 	if hooks.AfterSave != nil {
@@ -972,7 +1114,7 @@ func (b *boundResource[T]) updateFromState(ctx context.Context, key string, stat
 }
 
 func (b *boundResource[T]) deleteRecord(ctx context.Context, key string, tenantID string) error {
-	rec, err := b.res.Repository().Find(ctx, key, tenantID)
+	rec, err := b.repository(ctx).Find(ctx, key, tenantID)
 	if err != nil {
 		return err
 	}
@@ -982,7 +1124,7 @@ func (b *boundResource[T]) deleteRecord(ctx context.Context, key string, tenantI
 			return err
 		}
 	}
-	if err := b.res.Repository().Delete(ctx, key, tenantID); err != nil {
+	if err := b.repository(ctx).Delete(ctx, key, tenantID); err != nil {
 		return err
 	}
 	if hooks.AfterDelete != nil {
@@ -1178,25 +1320,57 @@ type parentScopedRepo[T any] struct {
 
 func (r *parentScopedRepo[T]) KeyOf(rec T) string { return r.inner.KeyOf(rec) }
 func (r *parentScopedRepo[T]) Find(ctx context.Context, key, tid string) (T, error) {
-	return r.inner.Find(ctx, key, tid)
+	rec, err := r.inner.Find(ctx, key, tid)
+	if err != nil {
+		return rec, err
+	}
+	if !r.belongsToParent(rec) {
+		var zero T
+		return zero, data.ErrNotFound
+	}
+	return rec, nil
 }
 func (r *parentScopedRepo[T]) Create(ctx context.Context, rec *T) error {
-	_ = data.WritePath(rec, r.foreignKey, r.parentKey)
+	if err := data.WritePath(rec, r.foreignKey, r.parentKey); err != nil {
+		return err
+	}
 	return r.inner.Create(ctx, rec)
 }
 func (r *parentScopedRepo[T]) Update(ctx context.Context, rec *T) error {
+	key := r.inner.KeyOf(*rec)
+	current, err := r.inner.Find(ctx, key, "")
+	if err != nil {
+		return err
+	}
+	if !r.belongsToParent(current) {
+		return data.ErrNotFound
+	}
 	return r.inner.Update(ctx, rec)
 }
 func (r *parentScopedRepo[T]) Delete(ctx context.Context, key, tid string) error {
+	if _, err := r.Find(ctx, key, tid); err != nil {
+		return err
+	}
 	return r.inner.Delete(ctx, key, tid)
 }
 func (r *parentScopedRepo[T]) Restore(ctx context.Context, key, tid string) error {
+	if _, err := r.Find(ctx, key, tid); err != nil {
+		return err
+	}
 	return r.inner.Restore(ctx, key, tid)
 }
 func (r *parentScopedRepo[T]) ForceDelete(ctx context.Context, key, tid string) error {
+	if _, err := r.Find(ctx, key, tid); err != nil {
+		return err
+	}
 	return r.inner.ForceDelete(ctx, key, tid)
 }
 func (r *parentScopedRepo[T]) Reorder(ctx context.Context, col string, keys []string, tid string) error {
+	for _, key := range keys {
+		if _, err := r.Find(ctx, key, tid); err != nil {
+			return err
+		}
+	}
 	return r.inner.Reorder(ctx, col, keys, tid)
 }
 func (r *parentScopedRepo[T]) Paginate(ctx context.Context, spec data.QuerySpec, aggs []data.AggregateRequest) (data.PageResult[T], error) {
@@ -1206,6 +1380,14 @@ func (r *parentScopedRepo[T]) Paginate(ctx context.Context, spec data.QuerySpec,
 		Value:    r.parentKey,
 	})
 	return r.inner.Paginate(ctx, spec, aggs)
+}
+
+func (r *parentScopedRepo[T]) belongsToParent(rec T) bool {
+	val, ok := data.ReadPath(rec, r.foreignKey)
+	if !ok || val == nil {
+		return false
+	}
+	return fmt.Sprint(val) == r.parentKey
 }
 
 // --- Parsing & Utility Helpers ---
@@ -1283,4 +1465,11 @@ func humanizeSlug(slug string) string {
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+func csrfToken(r *web.Request) string {
+	if r == nil || !r.HasSession() {
+		return ""
+	}
+	return r.Session().Token()
 }

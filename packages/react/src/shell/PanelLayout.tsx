@@ -1,5 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import type { Notification, SearchResult, SharedProps } from '@filago/core';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  createFilagoEndpoints,
+  csrfHeaders,
+  subscribeFilagoReverb,
+  type Notification,
+  type SearchResult,
+  type SharedProps,
+} from '@filago/core';
 import { RenderHookSlot } from '../registry.js';
 import { GlobalSearch } from './GlobalSearch.js';
 import { NotificationDrawer } from './NotificationDrawer.js';
@@ -26,9 +33,57 @@ export function PanelLayout({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [loadedNotifications, setLoadedNotifications] = useState<Notification[]>([]);
   const [theme, setTheme] = useState<'light' | 'dark'>(
     filago.panel.dark_mode === 'dark' ? 'dark' : 'light',
   );
+  const endpoints = useMemo(
+    () => createFilagoEndpoints(filago.panel, filago.auth),
+    [filago.panel, filago.auth],
+  );
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    let cancelled = false;
+    fetch(endpoints.notifications, { headers: { Accept: 'application/json', ...csrfHeaders() } })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((items: Notification[]) => {
+        if (!cancelled) setLoadedNotifications(items);
+      })
+      .catch(() => {
+        /* notification drawer is best-effort; keep flash notifications visible */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawerOpen, endpoints.notifications]);
+
+  const markAllRead = async () => {
+    const res = await fetch(endpoints.notificationsRead, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...csrfHeaders() },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      setLoadedNotifications((prev) => prev.map((n) => ({ ...n, read_at: new Date().toISOString() })));
+    }
+  };
+
+  useEffect(() => {
+    const echo = (globalThis as { Echo?: unknown }).Echo;
+    if (!echo) return;
+    return subscribeFilagoReverb(
+      echo as Parameters<typeof subscribeFilagoReverb>[0],
+      filago.panel.reverb,
+      {
+        onResourceChanged: () => window.location.reload(),
+        onNotificationReceived: (evt) => {
+          setLoadedNotifications((prev) => [evt.notification, ...prev.filter((n) => n.id !== evt.notification.id)]);
+        },
+      },
+    );
+  }, [filago.panel.reverb]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -50,7 +105,11 @@ export function PanelLayout({
     }
   };
 
-  const allNotifications = [...(filago.flash_notifications ?? []), ...notifications];
+  const allNotifications = [
+    ...(filago.flash_notifications ?? []),
+    ...notifications,
+    ...loadedNotifications,
+  ];
 
   return (
     <div
@@ -169,6 +228,23 @@ export function PanelLayout({
             {filago.panel.layout.top_navigation && (
               <strong>{filago.panel.brand_name}</strong>
             )}
+            {filago.panel.layout.top_navigation && (
+              <nav aria-label="Panel navigation" style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                {filago.navigation.flatMap((group) =>
+                  group.items.map((item) => (
+                    <a
+                      key={item.url}
+                      href={item.url}
+                      aria-current={item.active ? 'page' : undefined}
+                      onClick={(e) => navigate(e, item.url)}
+                      style={{ fontWeight: item.active ? 600 : 400 }}
+                    >
+                      {item.label}
+                    </a>
+                  )),
+                )}
+              </nav>
+            )}
             {filago.breadcrumbs && filago.breadcrumbs.length > 0 && (
               <nav aria-label="Breadcrumb">
                 <ol style={{ display: 'flex', gap: '0.5rem', listStyle: 'none', padding: 0, margin: 0, fontSize: '0.875rem' }}>
@@ -220,9 +296,45 @@ export function PanelLayout({
               entries={filago.render_hooks?.['panels::topbar.end']}
             />
             {filago.auth.user && (
-              <span style={{ fontSize: '0.875rem', fontWeight: 500 }}>
-                {filago.auth.user.name}
-              </span>
+              <details style={{ position: 'relative' }}>
+                <summary style={{ cursor: 'pointer', fontSize: '0.875rem', fontWeight: 500 }}>
+                  {filago.auth.user.name}
+                </summary>
+                {filago.user_menu && filago.user_menu.length > 0 && (
+                  <div className="fg-fo-section" style={{ position: 'absolute', right: 0, marginTop: '0.35rem', minWidth: '12rem', zIndex: 25 }}>
+                    {filago.user_menu.map((item) =>
+                      item.method === 'post' ? (
+                        <button
+                          key={item.label}
+                          type="button"
+                          className="fg-ac-btn"
+                          style={{ width: '100%', justifyContent: 'flex-start', marginBottom: '0.25rem' }}
+                          onClick={async () => {
+                            await fetch(item.url, {
+                              method: 'POST',
+                              credentials: 'same-origin',
+                              headers: { Accept: 'application/json', ...csrfHeaders() },
+                            });
+                            window.location.reload();
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ) : (
+                        <a
+                          key={item.label}
+                          href={item.url}
+                          className="fg-ac-btn"
+                          style={{ width: '100%', justifyContent: 'flex-start', marginBottom: '0.25rem' }}
+                          onClick={(e) => navigate(e, item.url)}
+                        >
+                          {item.label}
+                        </a>
+                      ),
+                    )}
+                  </div>
+                )}
+              </details>
             )}
           </div>
         </header>
@@ -281,6 +393,7 @@ export function PanelLayout({
         open={drawerOpen}
         notifications={allNotifications}
         onClose={() => setDrawerOpen(false)}
+        onMarkAllRead={markAllRead}
       />
     </div>
   );

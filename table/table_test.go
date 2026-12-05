@@ -180,3 +180,26 @@ func TestInlineCellMutationRollbackAndAuthorization(t *testing.T) {
 		t.Fatalf("expected 200 with success badge, got %+v", res)
 	}
 }
+
+func TestTableClampsPerPageAndRejectsUnknownGroupBy(t *testing.T) {
+	t.Parallel()
+
+	bp := buildOrdersTable()
+	repo := data.NewMemoryRepository(data.MemoryConfig[orderRecord]{
+		KeyOf: func(o orderRecord) string { return o.ID },
+	}, orderRecord{ID: "ord_1", Number: "INV-1", Status: "pending"})
+
+	payload, err := table.Execute(context.Background(), bp, repo, table.RequestParams{
+		PerPage: 100000,
+		GroupBy: "secret_col; DROP TABLE orders",
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if payload.Pagination.PerPage > 100 {
+		t.Fatalf("expected per_page clamp, got %d", payload.Pagination.PerPage)
+	}
+	if payload.Query.GroupBy != "" {
+		t.Fatalf("expected unknown group_by to be dropped, got %q", payload.Query.GroupBy)
+	}
+}

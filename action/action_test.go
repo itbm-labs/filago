@@ -130,7 +130,7 @@ func TestBulkActionChunkingAndHalt(t *testing.T) {
 
 	res := action.Submit(bulk, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
 		WireVersion:    wire.Version,
-		MountStack:     []wire.MountFrame{{Action: "delete"}},
+		MountStack:     []wire.MountFrame{{Action: "bulk_delete"}},
 		BulkRecordKeys: []string{"1", "2", "3", "4", "5"},
 	})
 	if res.Status != http.StatusOK {
@@ -223,5 +223,19 @@ func TestStreamingCSVExportAndImport(t *testing.T) {
 	}
 	if len(imported) != 2 || imported[0]["name"] != "Northwind" {
 		t.Fatalf("unexpected imported rows: %+v", imported)
+	}
+}
+
+func TestHiddenActionCannotBeMounted(t *testing.T) {
+	t.Parallel()
+
+	signer := security.MustHMACSigner([]byte("hidden-action-secret"))
+	act := action.New("hidden").WithVisible(func(*schema.EvalContext) bool { return false })
+	stack := []wire.MountFrame{{Action: "hidden"}}
+	res := action.Mount(act, schema.NewEvalContext(context.Background()), signer, security.ContextClaims{
+		PanelID: "admin", UserID: "usr_1", SessionID: "sess_1",
+	}, stack)
+	if res.Status != http.StatusForbidden {
+		t.Fatalf("expected hidden action mount to be forbidden, got %+v", res)
 	}
 }

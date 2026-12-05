@@ -8,6 +8,7 @@ export interface ActionModalStackProps {
   onSubmitTop: (state?: Record<string, unknown>) => void;
   onLayerStateChange?: (layerIndex: number, nextState: Record<string, unknown>) => void;
   onPushAction?: (frame: MountFrame) => void;
+  onUpload?: (file: File) => Promise<string>;
 }
 
 /**
@@ -19,6 +20,7 @@ export function ActionModalStack({
   onSubmitTop,
   onLayerStateChange,
   onPushAction,
+  onUpload,
 }: ActionModalStackProps) {
   useEffect(() => {
     if (layers.length === 0) return;
@@ -77,6 +79,7 @@ export function ActionModalStack({
                     errors={layer.errors}
                     onChange={(_path, _val, nextState) => onLayerStateChange?.(idx, nextState)}
                     onTriggerAction={onPushAction}
+                    onUpload={onUpload}
                   />
                 )}
 

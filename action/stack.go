@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/itbm-labs/filago/schema"
@@ -44,6 +45,23 @@ func (r *Registry) Add(actions ...*Action) {
 			r.actions[a.Name] = a
 		}
 	}
+}
+
+// List returns a stable, name-sorted snapshot of registered actions.
+func (r *Registry) List() []*Action {
+	if r == nil || len(r.actions) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(r.actions))
+	for name := range r.actions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]*Action, 0, len(names))
+	for _, name := range names {
+		out = append(out, r.actions[name])
+	}
+	return out
 }
 
 // Resolve walks mount_stack from root action through any nested SubActions.
@@ -116,6 +134,9 @@ func Mount(
 		ec.RecordKey = rk
 	}
 
+	if act.Visible != nil && !act.Visible(ec) {
+		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
+	}
 	if act.Authorize != nil && !act.Authorize(ec) {
 		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
@@ -182,6 +203,9 @@ func Submit(
 	}
 	ec.State = schema.CloneState(req.State)
 
+	if act.Visible != nil && !act.Visible(ec) {
+		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
+	}
 	if act.Authorize != nil && !act.Authorize(ec) {
 		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}

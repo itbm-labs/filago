@@ -4,6 +4,28 @@ All notable changes to Filago will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Resource forms now submit working JSON** with PUT/POST method support, CSRF headers, 422 field-error mapping, create/edit redirects, and server-side upload commit-on-save.
+- **Reactive `Live()` fields are wired into the form runtime** via `SchemaEvaluatorClient`; `state_patch`, `node_patches`, and ARIA announcements are applied in place.
+- **Resource tables now expose and mount real actions** (view/edit/delete plus registry actions), inline cell mutations with rollback, search/sort/tab/page/filter navigation, column visibility, grouping headers, per-page and cursor controls.
+- **FileUpload is functional end-to-end:** the React picker stages files through `/_uploads/stage`, and resource Store/Update/ActionSubmit commit staged tokens to their configured disk/directory before dehydration.
+- **Repeaters and Builders use real nested state:** `items.{uuid}.field` evaluation, validation, sanitization, and map-to-slice dehydration are implemented, with add/remove/reorder UI.
+- **Nested resources are parent-scoped:** child index/CRUD queries are filtered by `ParentForeignKey`, parent authorization runs before child handlers, and generated create/view/redirect/search URLs include the active parent.
+- **Cluster navigation no longer 404s:** cluster URLs redirect to the first authorized cluster item.
+- **Flash notifications reach the shared `filago` prop**, and the notification drawer fetches `/_notifications` and marks notifications read.
+- **Deferred dashboard widgets are collected from `widget_*` props**, and chart widgets render bars/legends instead of raw text.
+- **Action security hardened:** hidden actions cannot mount/submit, action tokens cannot be replayed across records, cell/reorder tokens must be table-scoped, and `group_by`/per-page values are AST-validated/clamped.
+- **Upload stagers reject empty HMAC secrets**, and panel signers can be supplied via `FILAGO_SIGNING_KEY` for stable multi-instance tokens.
+- **Clean-install frontend verification fixed:** `npm run typecheck` and `npm test` build `@filago/core` first.
+- **`make:filago-widget --type=chart|custom` now honors its flag.**
+
+### Changed
+- `Action` now has a `Target` (`AsRow`/`AsHeader`/`AsBulk`) so registered actions are automatically surfaced in the correct table location.
+- `data.QuerySpec` now carries `Pagination`; the Laravel Go adapter implements real cursor pagination and a count query for cursor totals.
+- `Panel` now emits breadcrumbs derived from the active resource/page.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

@@ -87,9 +87,20 @@ func (o Outcome) toWire() wire.ActionOutcome {
 	}
 }
 
+// ActionTarget selects where an action is surfaced when a resource exposes its
+// action registry automatically (table header, record row, or bulk toolbar).
+type ActionTarget string
+
+const (
+	TargetRow    ActionTarget = "row"
+	TargetHeader ActionTarget = "header"
+	TargetBulk   ActionTarget = "bulk"
+)
+
 // Action is an immutable, boot-configured server action evaluated lazily on /_action/mount and /_action/submit.
 type Action struct {
 	Name            string
+	Target          ActionTarget
 	Label           func(ec *schema.EvalContext) string
 	Icon            string
 	Color           string
@@ -114,6 +125,7 @@ func New(name string) *Action {
 	label := humanizeAction(name)
 	return &Action{
 		Name:       name,
+		Target:     TargetRow,
 		Label:      func(*schema.EvalContext) string { return label },
 		SubActions: make(map[string]*Action),
 	}
@@ -146,6 +158,24 @@ func (a *Action) WithIcon(icon string) *Action {
 
 func (a *Action) WithColor(color string) *Action {
 	a.Color = color
+	return a
+}
+
+// AsHeader surfaces the action in table header/toolbar action lists.
+func (a *Action) AsHeader() *Action {
+	a.Target = TargetHeader
+	return a
+}
+
+// AsRow surfaces the action in each table record row (the default).
+func (a *Action) AsRow() *Action {
+	a.Target = TargetRow
+	return a
+}
+
+// AsBulk surfaces the action in the table bulk-action toolbar.
+func (a *Action) AsBulk() *Action {
+	a.Target = TargetBulk
 	return a
 }
 
@@ -350,15 +380,15 @@ func ActionGroup(name, label, icon string, ec *schema.EvalContext, actions ...*A
 // --- Built-in Standard CRUD & Relation Action Factories ---
 
 func CreateAction() *Action {
-	return New("create").WithLabel("Create").WithIcon("heroicon-m-plus").WithColor("primary")
+	return New("create").WithLabel("Create").WithIcon("heroicon-m-plus").WithColor("primary").AsHeader()
 }
 
 func EditAction() *Action {
-	return New("edit").WithLabel("Edit").WithIcon("heroicon-m-pencil-square").WithColor("primary")
+	return New("edit").WithLabel("Edit").WithIcon("heroicon-m-pencil-square").WithColor("primary").AsRow()
 }
 
 func ViewAction() *Action {
-	return New("view").WithLabel("View").WithIcon("heroicon-m-eye").WithColor("gray")
+	return New("view").WithLabel("View").WithIcon("heroicon-m-eye").WithColor("gray").AsRow()
 }
 
 func DeleteAction() *Action {
@@ -366,6 +396,7 @@ func DeleteAction() *Action {
 		WithLabel("Delete").
 		WithIcon("heroicon-m-trash").
 		WithColor("danger").
+		AsRow().
 		RequiresConfirmation("Delete record", "Are you sure you want to delete this record?")
 }
 
@@ -374,6 +405,7 @@ func RestoreAction() *Action {
 		WithLabel("Restore").
 		WithIcon("heroicon-m-arrow-uturn-left").
 		WithColor("success").
+		AsRow().
 		RequiresConfirmation("Restore record", "Restore this trashed record?")
 }
 
@@ -382,6 +414,7 @@ func ForceDeleteAction() *Action {
 		WithLabel("Delete permanently").
 		WithIcon("heroicon-m-trash").
 		WithColor("danger").
+		AsRow().
 		RequiresConfirmation("Permanently delete", "This action cannot be undone.")
 }
 
@@ -409,10 +442,11 @@ func DissociateAction() *Action {
 
 // BulkDeleteAction creates a chunked bulk delete action executing fn in batches.
 func BulkDeleteAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("delete").
+	return New("bulk_delete").
 		WithLabel("Delete selected").
 		WithIcon("heroicon-m-trash").
 		WithColor("danger").
+		AsBulk().
 		RequiresConfirmation("Delete selected records", "Are you sure you want to delete the selected records?").
 		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
 			return fn(ec, keys)

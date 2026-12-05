@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 
@@ -356,9 +357,12 @@ func (p *Panel) Boot() error {
 	}
 
 	if p.signer == nil {
-		secret := make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			return fmt.Errorf("filago: generate default signing key: %w", err)
+		secret := []byte(strings.TrimSpace(os.Getenv("FILAGO_SIGNING_KEY")))
+		if len(secret) == 0 {
+			secret = make([]byte, 32)
+			if _, err := rand.Read(secret); err != nil {
+				return fmt.Errorf("filago: generate default signing key: %w", err)
+			}
 		}
 		p.signer = security.MustHMACSigner(secret)
 	}
@@ -382,6 +386,19 @@ func (p *Panel) Boot() error {
 			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
 		}
 		p.pageMap[slug] = page
+	}
+
+	for _, c := range p.clusters {
+		slug := strings.Trim(c.Slug, "/")
+		if slug == "" {
+			continue
+		}
+		if _, exists := p.resourceMap[slug]; exists {
+			return fmt.Errorf("%w: cluster %s conflicts with a resource", ErrDuplicateSlug, slug)
+		}
+		if _, exists := p.pageMap[slug]; exists {
+			return fmt.Errorf("%w: cluster %s conflicts with a page", ErrDuplicateSlug, slug)
+		}
 	}
 
 	p.booted.Store(true)

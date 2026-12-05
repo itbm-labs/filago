@@ -1,7 +1,10 @@
 package schema
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -591,7 +594,17 @@ func (f *Field) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
 		props["suffix_actions"] = f.suffixActs
 	}
 
-	children, err := evaluateNodes(f.children, ec)
+	var children []wire.SchemaNode
+	var err error
+	if f.isItemContainer() {
+		var template []wire.SchemaNode
+		children, template, err = f.evaluateItems(ec)
+		if len(template) > 0 {
+			props["template"] = template
+		}
+	} else {
+		children, err = evaluateNodes(f.children, ec)
+	}
 	if err != nil {
 		return wire.SchemaNode{}, err
 	}
@@ -622,6 +635,139 @@ func (f *Field) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
 	return node, nil
 }
 
+func (f *Field) isItemContainer() bool {
+	return f != nil && (f.kind == "repeater" || f.kind == "builder")
+}
+
+// normalizeItems converts repeater state into the UUID-keyed item map used by
+// the wire protocol. Struct slices hydrate as []any; they are assigned stable
+// generated keys before being sent to the client.
+func (f *Field) normalizeItems(ec *EvalContext) map[string]any {
+	if f == nil || !f.isItemContainer() {
+		return nil
+	}
+	value := ec.Get(f.path)
+	switch v := value.(type) {
+	case map[string]any:
+		return v
+	case []any:
+		items := make(map[string]any, len(v))
+		for _, item := range v {
+			if m, ok := itemAsMap(item); ok {
+				items[uuid.NewString()] = m
+			}
+		}
+		ec.Set(f.path, items)
+		return items
+	default:
+		items := make(map[string]any)
+		if value != nil {
+			rv := reflect.ValueOf(value)
+			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+				for i := 0; i < rv.Len(); i++ {
+					if m, ok := itemAsMap(rv.Index(i).Interface()); ok {
+						items[uuid.NewString()] = m
+					}
+				}
+				ec.Set(f.path, items)
+				return items
+			}
+			ec.Set(f.path, items)
+		}
+		return items
+	}
+}
+
+func itemAsMap(item any) (map[string]any, bool) {
+	if item == nil {
+		return nil, false
+	}
+	if m, ok := item.(map[string]any); ok {
+		return m, true
+	}
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(encoded, &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func (f *Field) evaluateItems(ec *EvalContext) ([]wire.SchemaNode, []wire.SchemaNode, error) {
+	items := f.normalizeItems(ec)
+	templateEC := f.itemContext(ec, map[string]any{})
+	template, err := evaluateNodes(f.children, templateEC)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	keys := make([]string, 0, len(items))
+	for key := range items {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	if len(keys) == 0 {
+		return nil, template, nil
+	}
+
+	out := make([]wire.SchemaNode, 0, len(keys))
+	for _, key := range keys {
+		item, _ := items[key].(map[string]any)
+		itemEC := f.itemContext(ec, item)
+		nodes, err := evaluateNodes(f.children, itemEC)
+		if err != nil {
+			return nil, nil, err
+		}
+		prefixed := make([]wire.SchemaNode, 0, len(nodes))
+		for _, node := range nodes {
+			prefixed = append(prefixed, prefixSchemaNode(node, f.path+"."+key, key))
+		}
+		out = append(out, wire.SchemaNode{
+			ID:       f.id + "_item_" + key,
+			Kind:     "repeater_item",
+			Path:     f.path + "." + key,
+			Visible:  true,
+			Props:    map[string]any{"item_key": key},
+			Children: prefixed,
+		})
+	}
+	return out, template, nil
+}
+
+func (f *Field) itemContext(ec *EvalContext, state map[string]any) *EvalContext {
+	child := NewEvalContext(ec.Ctx)
+	child.Operation = ec.Operation
+	child.PanelID = ec.PanelID
+	child.TenantID = ec.TenantID
+	child.UserID = ec.UserID
+	child.RecordKey = ec.RecordKey
+	child.Locale = ec.Locale
+	child.Record = ec.Record
+	child.State = state
+	return child
+}
+
+func prefixSchemaNode(node wire.SchemaNode, prefix, key string) wire.SchemaNode {
+	if node.Path != "" {
+		node.Path = prefix + "." + node.Path
+	}
+	if node.ID != "" {
+		node.ID = node.ID + "_" + key
+	}
+	if len(node.Children) > 0 {
+		children := make([]wire.SchemaNode, 0, len(node.Children))
+		for _, child := range node.Children {
+			children = append(children, prefixSchemaNode(child, prefix, key))
+		}
+		node.Children = children
+	}
+	return node
+}
+
 // --- Complete Filament v5 Form Field Constructors ---
 
 func TextInput(path string) *Field      { return newField("text_input", path) }
@@ -640,9 +786,32 @@ func DateTimePicker(path string) *Field { return newField("datetime_picker", pat
 func DatePicker(path string) *Field     { return newField("date_picker", path) }
 func TimePicker(path string) *Field     { return newField("time_picker", path) }
 func MarkdownEditor(path string) *Field { return newField("markdown_editor", path) }
-func FileUpload(path string) *Field     { return newField("file_upload", path) }
-func TagsInput(path string) *Field      { return newField("tags_input", path) }
-func KeyValue(path string) *Field       { return newField("key_value", path) }
+
+// FileUpload creates a file upload field. Configure its destination with Disk
+// and Directory; the resource lifecycle commits staged tokens before dehydration.
+func FileUpload(path string) *Field { return newField("file_upload", path) }
+
+// UploadTarget reports the destination disk/directory configured for a
+// FileUpload field. It returns ok=false for non-upload fields.
+func (f *Field) UploadTarget() (disk string, directory string, ok bool) {
+	if f == nil || f.kind != "file_upload" {
+		return "", "", false
+	}
+	disk, _ = f.props["disk"].(string)
+	directory, _ = f.props["directory"].(string)
+	return disk, directory, true
+}
+
+// UploadMultiple reports whether this upload field accepts multiple files.
+func (f *Field) UploadMultiple() bool {
+	if f == nil {
+		return false
+	}
+	v, _ := f.props["multiple"].(bool)
+	return v
+}
+func TagsInput(path string) *Field { return newField("tags_input", path) }
+func KeyValue(path string) *Field  { return newField("key_value", path) }
 
 // RichEditor creates a rich HTML editor field with automatic server-side HTML sanitization.
 func RichEditor(path string) *Field {

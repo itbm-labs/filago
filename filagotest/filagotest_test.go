@@ -88,3 +88,21 @@ func TestFilagoTestDSLWorkflow(t *testing.T) {
 	filagotest.AssertNotificationTitle(t, out, "Record deleted")
 	filagotest.AssertTableTotal(t, ft.VisitResource("products"), 1)
 }
+
+func TestFlashNotificationsAreExposedInSharedProps(t *testing.T) {
+	repo := data.NewMemoryRepository(data.MemoryConfig[product]{
+		KeyOf: func(p product) string { return p.ID },
+	})
+	panel := filago.NewPanel("admin").
+		Resources(filago.BindResource(&productResource{repo: repo}))
+
+	ft := filagotest.New(t, panel).ActingAs(mockAdmin{})
+	ft.StoreResource("products", map[string]any{"name": "Gadget", "price": 4999}).AssertCreated()
+
+	idx := ft.VisitResource("products")
+	idx.AssertOK()
+	flashes := idx.Prop[[]wire.Notification]("filago.flash_notifications")
+	if len(flashes) != 1 || flashes[0].Title != "Created successfully" {
+		t.Fatalf("expected shared flash notification, got %+v", flashes)
+	}
+}

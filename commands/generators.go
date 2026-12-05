@@ -302,7 +302,14 @@ func (cmd *MakeWidgetCommand) Run(_ context.Context, c *console.Console) error {
 		Slug:     data.ToSnakeCase(name),
 		FileBase: data.ToSnakeCase(name) + "_widget",
 	}
-	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, widgetTemplate, td)
+	tmpl := widgetTemplate
+	switch strings.ToLower(strings.TrimSpace(cmd.kind)) {
+	case "chart":
+		tmpl = widgetChartTemplate
+	case "custom":
+		tmpl = widgetCustomTemplate
+	}
+	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, tmpl, td)
 }
 
 const widgetTemplate = `package {{.Package}}
@@ -320,6 +327,45 @@ func New{{.TypeName}}() *widget.StatsOverviewWidget {
 		return []wire.StatItem{
 			widget.Stat("Total", "0"),
 		}, nil
+	})
+}
+`
+
+const widgetChartTemplate = `package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/itbm-labs/filago/widget"
+	"github.com/itbm-labs/filago/wire"
+)
+
+// New{{.TypeName}} builds the {{.Slug}} chart widget.
+func New{{.TypeName}}() *widget.ChartWidget {
+	return widget.NewChart("{{.Slug}}", "{{.TypeName}}", func(_ context.Context, _ map[string]any) (wire.ChartPayload, error) {
+		return wire.ChartPayload{
+			Type:   "bar",
+			Labels: []string{},
+			Datasets: []wire.ChartDataset{
+				{Label: "Series", Data: []float64{}},
+			},
+		}, nil
+	})
+}
+`
+
+const widgetCustomTemplate = `package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/itbm-labs/filago/widget"
+)
+
+// New{{.TypeName}} builds the {{.Slug}} custom widget.
+func New{{.TypeName}}() *widget.CustomWidget {
+	return widget.NewCustom("{{.Slug}}", "{{.TypeName}}", func(_ context.Context, _ map[string]any) (any, error) {
+		return map[string]any{}, nil
 	})
 }
 `

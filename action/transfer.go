@@ -262,6 +262,7 @@ func ExportAction(name, label string, dispatch func(ec *schema.EvalContext, form
 		WithLabel(label).
 		WithIcon("heroicon-o-arrow-down-tray").
 		WithColor("gray").
+		AsHeader().
 		WithModal(wire.ModalConfig{
 			Heading:     label,
 			Description: "Export matching records as a CSV file.",
@@ -278,6 +279,7 @@ func ImportAction(name, label string, dispatch func(ec *schema.EvalContext, form
 		WithLabel(label).
 		WithIcon("heroicon-o-arrow-up-tray").
 		WithColor("gray").
+		AsHeader().
 		WithSchema(schema.NewBlueprint(
 			schema.FileUpload("file").
 				Label("CSV File").

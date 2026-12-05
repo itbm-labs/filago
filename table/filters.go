@@ -206,6 +206,13 @@ func (f *Filter) compile(raw any, bp *Blueprint) ([]data.FilterClause, *wire.Fil
 }
 
 func (f *Filter) parseQueryBuilderNode(raw any) (data.FilterClause, bool) {
+	return f.parseQueryBuilderNodeDepth(raw, 0)
+}
+
+func (f *Filter) parseQueryBuilderNodeDepth(raw any, depth int) (data.FilterClause, bool) {
+	if depth > 32 {
+		return data.FilterClause{}, false
+	}
 	switch node := raw.(type) {
 	case data.FilterClause:
 		return f.sanitizeClause(node)
@@ -214,7 +221,7 @@ func (f *Filter) parseQueryBuilderNode(raw any) (data.FilterClause, bool) {
 		if childrenRaw, ok := node["children"].([]any); ok && len(childrenRaw) > 0 {
 			var children []data.FilterClause
 			for _, cr := range childrenRaw {
-				if parsed, valid := f.parseQueryBuilderNode(cr); valid {
+				if parsed, valid := f.parseQueryBuilderNodeDepth(cr, depth+1); valid {
 					children = append(children, parsed)
 				}
 			}

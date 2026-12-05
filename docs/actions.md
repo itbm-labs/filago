@@ -21,6 +21,7 @@ Register nested actions on a parent action via `.RegisterSubAction("customer_id"
 ## Built-in Actions, ActionGroup & Bulk Chunking
 
 - Built-in factories: `CreateAction`, `EditAction`, `ViewAction`, `DeleteAction`, `RestoreAction`, `ForceDeleteAction`, `ReplicateAction`, `AttachAction`, `DetachAction`, `AssociateAction`, `DissociateAction`, `BulkDeleteAction`.
+- Surface registered actions with `.AsRow()` (default), `.AsHeader()`, or `.AsBulk()`. `Resource.Index` injects the appropriate descriptors automatically; no duplicate table definitions are required.
 - Group actions into a dropdown menu via `action.ActionGroup(...)`.
 - For bulk operations over large selections, configure `.ChunkSelectedRecords(100, fn)` so records process in bounded batches.
 

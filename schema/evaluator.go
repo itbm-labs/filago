@@ -40,6 +40,7 @@ func Evaluate(bp *Blueprint, ec *EvalContext, contextToken string, revision int6
 	if err != nil {
 		return wire.SchemaPayload{}, err
 	}
+	payload.State = CloneState(ec.State)
 	payload.Nodes = nodes
 	return payload, nil
 }
@@ -151,22 +152,31 @@ func ValidateAndCollectDehydratable(bp *Blueprint, ec *EvalContext) (map[string]
 }
 
 func walkDehydratable(nodes []Node, ec *EvalContext, parentVisible bool, allowed map[string]struct{}, errs map[string][]string) {
+	walkDehydratablePrefixed(nodes, ec, parentVisible, "", allowed, errs)
+}
+
+func walkDehydratablePrefixed(nodes []Node, ec *EvalContext, parentVisible bool, prefix string, allowed map[string]struct{}, errs map[string][]string) {
 	for _, n := range nodes {
 		if n == nil {
 			continue
 		}
+		if f, ok := n.(*Field); ok && f.isItemContainer() {
+			walkRepeaterItems(f, ec, parentVisible, prefix, allowed, errs)
+			continue
+		}
+
 		nodeVisible := parentVisible
 		if rn, ok := n.(ReactiveNode); ok {
 			nodeVisible = parentVisible && rn.IsVisible(ec)
 			if nodeVisible {
-				path := rn.Path()
-				val := ec.Get(path)
+				path := joinStatePath(prefix, rn.Path())
+				val := ec.Get(rn.Path())
 
 				// Sanitize RichEditor / custom sanitizer fields in-place before validation & dehydration.
-				if sn, ok := rn.(SanitizerNode); ok && path != "" {
+				if sn, ok := rn.(SanitizerNode); ok && rn.Path() != "" {
 					sanitized := sn.SanitizeValue(val)
 					if !reflect.DeepEqual(sanitized, val) {
-						ec.Set(path, sanitized)
+						ec.Set(rn.Path(), sanitized)
 						val = sanitized
 					}
 				}
@@ -178,9 +188,6 @@ func walkDehydratable(nodes []Node, ec *EvalContext, parentVisible bool, allowed
 					if rn.IsDehydrated(ec) && path != "" {
 						allowed[path] = struct{}{}
 					}
-				} else if rn.IsDehydrated(ec) && path != "" {
-					// Disabled fields are excluded from allowed dehydration unless explicitly opted in.
-					// Standard Filament behavior: disabled fields do not accept client mutations.
 				}
 			}
 		} else {
@@ -191,9 +198,49 @@ func walkDehydratable(nodes []Node, ec *EvalContext, parentVisible bool, allowed
 		}
 
 		if children := n.Children(); len(children) > 0 {
-			walkDehydratable(children, ec, nodeVisible, allowed, errs)
+			walkDehydratablePrefixed(children, ec, nodeVisible, prefix, allowed, errs)
 		}
 	}
+}
+
+func walkRepeaterItems(f *Field, ec *EvalContext, parentVisible bool, prefix string, allowed map[string]struct{}, errs map[string][]string) {
+	if !parentVisible || f.IsVisible(ec) == false {
+		return
+	}
+	fullPath := joinStatePath(prefix, f.Path())
+	items := f.normalizeItems(ec)
+
+	if f.IsDisabled(ec) {
+		return
+	}
+	if fieldErrs := f.Validate(ec, items); len(fieldErrs) > 0 && fullPath != "" {
+		errs[fullPath] = append(errs[fullPath], fieldErrs...)
+	}
+	if f.IsDehydrated(ec) && fullPath != "" {
+		allowed[fullPath] = struct{}{}
+	}
+
+	for key, rawItem := range items {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		itemEC := f.itemContext(ec, item)
+		childPrefix := fullPath + "." + key
+		for _, child := range f.children {
+			walkDehydratablePrefixed([]Node{child}, itemEC, true, childPrefix, allowed, errs)
+		}
+	}
+}
+
+func joinStatePath(prefix, path string) string {
+	if prefix == "" {
+		return path
+	}
+	if path == "" {
+		return prefix
+	}
+	return prefix + "." + path
 }
 
 // SearchOptions resolves async searchable Select/Relationship options from the AST registry.

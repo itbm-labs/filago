@@ -1,6 +1,8 @@
 # Filago
 
-**FilamentPHP v5-class Admin Panels, Unified Schemas, Tables, Lazy Action Stacks, Widgets, Notifications & Multi-Tenancy — built natively for Official Laravel Go (`go.laravel.com`).**
+**FilamentPHP v5-inspired Admin Panels, Unified Schemas, Tables, Lazy Action Stacks, Widgets, Notifications & Multi-Tenancy — built natively for Official Laravel Go (`go.laravel.com`).**
+
+> Filago is under active development. The Go protocol/server engines are substantially implemented; the React runtime and some advanced Filament features are still partial. See [`docs/parity-matrix.md`](docs/parity-matrix.md) for current status.
 
 [![CI](https://github.com/itbm-labs/filago/actions/workflows/ci.yml/badge.svg)](https://github.com/itbm-labs/filago/actions/workflows/ci.yml)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
@@ -12,7 +14,7 @@
 
 ## Why Filago?
 
-Filago brings the full ergonomics and feature parity of **FilamentPHP v5** to **Official Laravel Go (`go.laravel.com`)**, Inertia v3, Reverb WebSockets, Tailwind CSS v4, and React — architected from day one for Go's concurrency model and strict compile-time safety:
+Filago brings Filament-style ergonomics to **Official Laravel Go (`go.laravel.com`)**, Inertia v3, Reverb WebSockets, Tailwind CSS v4, and React — architected from day one for Go's concurrency model and strict compile-time safety:
 
 - **Immutable Blueprint AST → Per-Request Evaluation → Wire Protocol v1.0:** Panels, Resources, Schemas, and Tables compile once at `Panel.Boot()` and never mutate during HTTP requests (`go test -race` clean).
 - **Generic `Resource[T]` Builders, Non-Generic Runtime:** Author strongly typed `Resource[T]` and `RelationManager[Parent, Child]` structs while mixing heterogeneous resources cleanly via `filago.BindResource(res)`.

@@ -73,6 +73,18 @@ func (p *Panel) RegisterRoutes(route *routing.Router) error {
 		target.Get(base, p.wrap(p.handleDefaultDashboard))
 	}
 
+	// 2b. Cluster landing pages redirect to the first authorized cluster item.
+	for _, cluster := range p.clusters {
+		slug := strings.Trim(cluster.Slug, "/")
+		if slug == "" {
+			continue
+		}
+		c := cluster
+		target.Get(base+"/"+slug, p.wrap(func(r *web.Request) *web.Response {
+			return p.redirectToCluster(r, c)
+		}))
+	}
+
 	// 3. Custom Pages (deterministic registration order)
 	for _, page := range p.pages {
 		slug := strings.Trim(page.Slug(), "/")
@@ -97,21 +109,22 @@ func (p *Panel) RegisterRoutes(route *routing.Router) error {
 	for _, res := range p.resources {
 		r := res
 		resBase := p.resourceRoutePrefix(base, r)
+		handler := p.resourceHandler(r)
 
 		if r.IsSingular() {
-			target.Get(resBase, p.wrap(r.HandleView))
-			target.Get(resBase+"/edit", p.wrap(r.HandleEdit))
-			target.Put(resBase, p.wrap(r.HandleUpdate))
+			target.Get(resBase, handler(r.HandleView))
+			target.Get(resBase+"/edit", handler(r.HandleEdit))
+			target.Put(resBase, handler(r.HandleUpdate))
 			continue
 		}
 
-		target.Get(resBase, p.wrap(r.HandleIndex))
-		target.Get(resBase+"/create", p.wrap(r.HandleCreate))
-		target.Post(resBase, p.wrap(r.HandleStore))
-		target.Get(resBase+"/{record}", p.wrap(r.HandleView))
-		target.Get(resBase+"/{record}/edit", p.wrap(r.HandleEdit))
-		target.Put(resBase+"/{record}", p.wrap(r.HandleUpdate))
-		target.Delete(resBase+"/{record}", p.wrap(r.HandleDelete))
+		target.Get(resBase, handler(r.HandleIndex))
+		target.Get(resBase+"/create", handler(r.HandleCreate))
+		target.Post(resBase, handler(r.HandleStore))
+		target.Get(resBase+"/{record}", handler(r.HandleView))
+		target.Get(resBase+"/{record}/edit", handler(r.HandleEdit))
+		target.Put(resBase+"/{record}", handler(r.HandleUpdate))
+		target.Delete(resBase+"/{record}", handler(r.HandleDelete))
 	}
 
 	return nil
@@ -179,6 +192,31 @@ func (p *Panel) resourceRoutePrefix(base string, r RegisteredResource) string {
 	return prefix + "/" + strings.Trim(r.Slug(), "/")
 }
 
+// resourceHandler wraps a resource handler and, for nested resources, resolves
+// and authorizes the parent record before scoping the request to it.
+func (p *Panel) resourceHandler(child RegisteredResource) func(func(*web.Request) *web.Response) web.Handler {
+	return func(next func(*web.Request) *web.Response) web.Handler {
+		if child.ParentSlug() == "" {
+			return p.wrap(next)
+		}
+		return p.wrap(func(r *web.Request) *web.Response {
+			parent, ok := p.resourceMap[strings.Trim(child.ParentSlug(), "/")]
+			if !ok {
+				return web.Abort(http.StatusNotFound)
+			}
+			parentKey := r.PathValue("parent")
+			if parentKey == "" {
+				return web.Abort(http.StatusNotFound)
+			}
+			user, _ := CurrentUser(r.Context())
+			if !parent.CanAccess(r.Context(), user, "view", parentKey) {
+				return web.Abort(http.StatusForbidden)
+			}
+			return next(withParentKey(r, parentKey))
+		})
+	}
+}
+
 func (p *Panel) resourceBaseURL(ctx context.Context, r RegisteredResource) string {
 	base := p.path
 	if t, ok := CurrentTenant(ctx); ok {
@@ -186,6 +224,9 @@ func (p *Panel) resourceBaseURL(ctx context.Context, r RegisteredResource) strin
 	}
 	if r.Cluster() != "" {
 		base += "/" + r.Cluster()
+	}
+	if parent := strings.Trim(r.ParentSlug(), "/"); parent != "" {
+		base += "/" + parent + "/" + CurrentParentKey(ctx)
 	}
 	return base + "/" + strings.Trim(r.Slug(), "/")
 }
@@ -322,10 +363,12 @@ func (p *Panel) buildSharedProps(r *web.Request, user PanelUser, tenant Tenant) 
 			Tenant:  tenantSummary,
 			Tenants: userTenants,
 		},
-		Navigation:  p.buildNavigation(r, user, baseURL),
-		UserMenu:    p.userMenuItems,
-		Cluster:     p.buildActiveCluster(r, user, baseURL),
-		RenderHooks: hooks,
+		Navigation:         p.buildNavigation(r, user, baseURL),
+		UserMenu:           p.userMenuItems,
+		Breadcrumbs:        p.buildBreadcrumbs(r, baseURL),
+		Cluster:            p.buildActiveCluster(r, user, baseURL),
+		RenderHooks:        hooks,
+		FlashNotifications: notify.FlashNotifications(r),
 	}
 }
 
@@ -388,6 +431,76 @@ func (p *Panel) buildNavigation(r *web.Request, user PanelUser, baseURL string) 
 	}
 	sort.SliceStable(groups, func(i, j int) bool { return groups[i].Group < groups[j].Group })
 	return groups
+}
+
+func (p *Panel) buildBreadcrumbs(r *web.Request, baseURL string) []wire.Breadcrumb {
+	currentPath := strings.TrimSuffix(r.URL.Path, "/")
+	crumbs := []wire.Breadcrumb{{Label: p.brandName, URL: baseURL}}
+	var bestURL, bestLabel string
+	for _, page := range p.pages {
+		item := page.Navigation(r.Context(), baseURL)
+		url := strings.TrimSuffix(item.URL, "/")
+		if url != "" && strings.HasPrefix(currentPath, url) && len(url) > len(bestURL) {
+			bestURL, bestLabel = url, item.Label
+		}
+	}
+	for _, res := range p.resources {
+		item := res.Navigation(r.Context(), baseURL)
+		url := strings.TrimSuffix(item.URL, "/")
+		if url != "" && strings.HasPrefix(currentPath, url) && len(url) > len(bestURL) {
+			bestURL, bestLabel = url, item.Label
+		}
+	}
+	if bestURL != "" && bestURL != currentPath {
+		crumbs = append(crumbs, wire.Breadcrumb{Label: bestLabel, URL: bestURL})
+		suffix := strings.TrimPrefix(currentPath, bestURL)
+		switch {
+		case strings.HasSuffix(suffix, "/edit"):
+			crumbs = append(crumbs, wire.Breadcrumb{Label: "Edit"})
+		case strings.HasSuffix(suffix, "/create"):
+			crumbs = append(crumbs, wire.Breadcrumb{Label: "Create"})
+		case suffix != "":
+			crumbs = append(crumbs, wire.Breadcrumb{Label: "View"})
+		}
+	} else if bestURL == currentPath {
+		crumbs = append(crumbs, wire.Breadcrumb{Label: bestLabel})
+	}
+	if len(crumbs) < 2 {
+		return nil
+	}
+	return crumbs
+}
+
+func (p *Panel) redirectToCluster(r *web.Request, cluster Cluster) *web.Response {
+	user, _ := CurrentUser(r.Context())
+	slug := strings.Trim(cluster.Slug, "/")
+	baseURL := p.path
+	if t, ok := CurrentTenant(r.Context()); ok {
+		baseURL += "/" + t.TenantSlug()
+	}
+
+	type candidate struct {
+		sort int
+		url  string
+	}
+	var candidates []candidate
+	for _, page := range p.pages {
+		if cp, ok := page.(ClusteredPage); ok && strings.Trim(cp.Cluster(), "/") == slug && page.CanAccess(r.Context(), user) {
+			item := page.Navigation(r.Context(), baseURL)
+			candidates = append(candidates, candidate{sort: item.Sort, url: item.URL})
+		}
+	}
+	for _, res := range p.resources {
+		if strings.Trim(res.Cluster(), "/") == slug && res.CanAccess(r.Context(), user, "viewAny", "") {
+			item := res.Navigation(r.Context(), baseURL)
+			candidates = append(candidates, candidate{sort: item.Sort, url: item.URL})
+		}
+	}
+	if len(candidates) == 0 {
+		return web.Abort(http.StatusNotFound)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].sort < candidates[j].sort })
+	return web.Redirect(candidates[0].url)
 }
 
 func (p *Panel) buildActiveCluster(r *web.Request, user PanelUser, baseURL string) *wire.ClusterNav {
@@ -600,6 +713,13 @@ func (p *Panel) handleTableCellMutation(r *web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
 	}
 
+	if claims.Operation != "table" {
+		return web.Abort(http.StatusForbidden)
+	}
+	if claims.RecordKey != "" && claims.RecordKey != req.RecordKey {
+		return web.Abort(http.StatusForbidden)
+	}
+
 	user, _ := CurrentUser(r.Context())
 	result := res.MutateTableCell(r.Context(), user, CurrentTenantID(r.Context()), req)
 	if result.Response != nil {
@@ -621,6 +741,9 @@ func (p *Panel) handleTableReorder(r *web.Request) *web.Response {
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}
+	if claims.Operation != "table" {
+		return web.Abort(http.StatusForbidden)
+	}
 	user, _ := CurrentUser(r.Context())
 	if err := res.ReorderTable(r.Context(), user, CurrentTenantID(r.Context()), req.OrderedKeys); err != nil {
 		return web.JSON(map[string]any{"wire_version": wire.Version, "error": err.Error()}).WithStatus(http.StatusForbidden)
@@ -640,6 +763,11 @@ func (p *Panel) handleActionMount(r *web.Request) *web.Response {
 	res, ok := p.resourceMap[claims.Resource]
 	if !ok {
 		return web.Abort(http.StatusNotFound)
+	}
+	if claims.RecordKey != "" {
+		if stackKey := action.LastRecordKey(req.MountStack); stackKey != claims.RecordKey {
+			return web.Abort(http.StatusForbidden)
+		}
 	}
 
 	act, err := res.ResolveAction(r.Context(), req.MountStack)
@@ -677,6 +805,11 @@ func (p *Panel) handleActionSubmit(r *web.Request) *web.Response {
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}
+	if claims.RecordKey != "" {
+		if stackKey := action.LastRecordKey(req.MountStack); stackKey != claims.RecordKey {
+			return web.Abort(http.StatusForbidden)
+		}
+	}
 	act, err := res.ResolveAction(r.Context(), req.MountStack)
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
@@ -688,6 +821,16 @@ func (p *Panel) handleActionSubmit(r *web.Request) *web.Response {
 	ec.UserID = claims.UserID
 	ec.RecordKey = claims.RecordKey
 	ec.Locale = p.locale
+
+	if act.Schema != nil {
+		if uploadErrs := schema.CommitUploads(r.Context(), act.Schema, p.uploadStager, claims.UserID, req.State); len(uploadErrs) > 0 {
+			return web.JSON(map[string]any{
+				"wire_version": wire.Version,
+				"error":        "One or more uploaded files could not be committed.",
+				"errors":       uploadErrs,
+			}).WithStatus(http.StatusUnprocessableEntity)
+		}
+	}
 
 	submitRes := action.Submit(act, ec, req)
 	if submitRes.Response != nil {

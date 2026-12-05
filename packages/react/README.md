@@ -19,10 +19,10 @@ export const filago = createFilagoReactApp({
 
 ## Built-in Inertia Page Shells
 
-- `Filago/Dashboard`
-- `Filago/ResourceIndex`
-- `Filago/ResourceForm`
-- `Filago/ResourceView` (Infolist + RelationManager tabs)
+- `Filago/Dashboard` — concurrent widgets, deferred `widget_*` props, filters, and chart rendering.
+- `Filago/ResourceIndex` — search/sort/tabs/filters/pagination, inline cell mutations, column visibility, row/header/bulk actions, and lazy stacked action modals.
+- `Filago/ResourceForm` — JSON form submission, reactive `Live()` evaluation, file-upload staging, relation tabs, and 422 error mapping.
+- `Filago/ResourceView` (Infolist + RelationManager tabs + edit/delete actions)
 - `Filago/Auth` (Login, Registration, Password Reset, MFA)
 - `Filago/CustomPage`
 

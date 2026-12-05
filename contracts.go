@@ -134,6 +134,7 @@ const (
 	ctxKeyUser
 	ctxKeyTenant
 	ctxKeySessionID
+	ctxKeyParentKey
 )
 
 // CurrentPanel returns the active *Panel attached to the request context.
@@ -168,6 +169,13 @@ func CurrentSessionID(ctx context.Context) string {
 	return s
 }
 
+// CurrentParentKey returns the active parent record key for a nested resource,
+// or an empty string for a top-level resource.
+func CurrentParentKey(ctx context.Context) string {
+	s, _ := ctx.Value(ctxKeyParentKey).(string)
+	return s
+}
+
 func withRequestContext(r *web.Request, p *Panel, user PanelUser, tenant Tenant, sessionID string) *web.Request {
 	ctx := r.Context()
 	ctx = context.WithValue(ctx, ctxKeyPanel, p)
@@ -176,5 +184,13 @@ func withRequestContext(r *web.Request, p *Panel, user PanelUser, tenant Tenant,
 		ctx = context.WithValue(ctx, ctxKeyTenant, tenant)
 	}
 	ctx = context.WithValue(ctx, ctxKeySessionID, sessionID)
+	return r.WithContext(ctx)
+}
+
+func withParentKey(r *web.Request, parentKey string) *web.Request {
+	if parentKey == "" {
+		return r
+	}
+	ctx := context.WithValue(r.Context(), ctxKeyParentKey, parentKey)
 	return r.WithContext(ctx)
 }

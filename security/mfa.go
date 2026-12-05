@@ -37,6 +37,12 @@ func (c TOTPConfig) normalized() TOTPConfig {
 	if c.Period <= 0 {
 		c.Period = 30 * time.Second
 	}
+	if c.Skew == 0 {
+		// Match the documented default window of +/- one time step. Callers
+		// that need strict verification can pass a negative value (clamped to
+		// zero) or compare within the same step themselves.
+		c.Skew = 1
+	}
 	if c.Skew < 0 {
 		c.Skew = 0
 	}

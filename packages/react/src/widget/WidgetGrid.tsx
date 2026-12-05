@@ -47,18 +47,45 @@ export function WidgetGrid({ widgets }: WidgetGridProps) {
               </div>
             )}
 
-            {w.kind === 'chart' && (
-              <div className="fg-fo-section">
-                {w.heading && <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>{w.heading}</h3>}
-                <div data-chart-type={(w.data as ChartPayload | undefined)?.type ?? 'line'}>
-                  {((w.data as ChartPayload | undefined)?.datasets ?? []).map((ds) => (
-                    <div key={ds.label} style={{ fontSize: '0.875rem' }}>
-                      <strong>{ds.label}:</strong> {ds.data.join(', ')}
+            {w.kind === 'chart' && (() => {
+              const chart = w.data as ChartPayload | undefined;
+              const datasets = chart?.datasets ?? [];
+              const max = Math.max(1, ...datasets.flatMap((ds) => ds.data ?? []));
+              return (
+                <div className="fg-fo-section">
+                  {w.heading && <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>{w.heading}</h3>}
+                  <div data-chart-type={chart?.type ?? 'line'}>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.35rem', height: '9rem' }} role="img" aria-label={w.heading ?? w.id}>
+                      {(datasets[0]?.data ?? []).map((value, idx) => (
+                        <div
+                          key={idx}
+                          title={`${chart?.labels?.[idx] ?? idx}: ${value}`}
+                          style={{
+                            flex: 1,
+                            minWidth: '0.35rem',
+                            height: `${Math.max(2, (value / max) * 100)}%`,
+                            background: datasets[0]?.background_color ?? 'var(--fg-primary-500)',
+                            borderRadius: '0.25rem 0.25rem 0 0',
+                          }}
+                        />
+                      ))}
                     </div>
-                  ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', opacity: 0.7, marginTop: '0.35rem' }}>
+                      <span>{chart?.labels?.[0] ?? ''}</span>
+                      <span>{chart?.labels?.[(chart?.labels?.length ?? 0) - 1] ?? ''}</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.5rem', fontSize: '0.8rem' }}>
+                      {datasets.map((ds) => (
+                        <span key={ds.label} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                          <span style={{ width: '0.6rem', height: '0.6rem', borderRadius: '9999px', background: ds.color ?? 'var(--fg-primary-500)' }} />
+                          {ds.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {w.kind === 'table' && w.data ? (
               <div>

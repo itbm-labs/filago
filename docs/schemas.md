@@ -12,8 +12,8 @@ Filago's `schema` package models **Layouts**, **Primes**, **Form Fields**, and *
 - **Text & Code:** `TextInput` (`Email`, `Password`, `Numeric`, `Tel`, `URL`, `Mask`, `Prefix`, `Suffix`, `PrefixAction`, `SuffixAction`), `Textarea`, `HiddenField`, `Slider`, `ColorPicker`, `CodeEditor`.
 - **Selections:** `Select` (`Options`, `OptionsMap`, `OptionsFn`, `Searchable`, `GetSearchResultsUsing`, `Multiple`, `CreateOptionAction`), `Checkbox`, `CheckboxList`, `Toggle`, `ToggleButtons`, `Radio`, `schema.OptionsFromEnums(...)`.
 - **Dates & Times:** `DateTimePicker` (`Timezone`, `Format`), `DatePicker`, `TimePicker`.
-- **Rich Content & Uploads:** `RichEditor` (automatic `SanitizeHTML`, `CustomBlocks`, `MergeTags`), `MarkdownEditor`, `FileUpload` (`Disk`, `Directory`, `AcceptedFileTypes`, `MaxSizeKB`, `Multiple`, `Reorderable`, `ImageEditor`).
-- **Structured & Nested:** `Repeater` (UUID-keyed `items.{uuid}.field` preventing index-shift bugs), `BuilderField` + `BuilderBlock`, `TagsInput`, `KeyValue`.
+- **Rich Content & Uploads:** `RichEditor` (automatic `SanitizeHTML`, `CustomBlocks`, `MergeTags`), `MarkdownEditor`, `FileUpload` (`Disk`, `Directory`, `AcceptedFileTypes`, `MaxSizeKB`, `Multiple`, `Reorderable`, `ImageEditor`). FileUpload stages via `/_uploads/stage` in React and resource Store/Update commit staged tokens automatically before dehydration.
+- **Structured & Nested:** `Repeater` (UUID-keyed `items.{uuid}.field` evaluation, validation, and dehydration; add/remove/reorder UI), `BuilderField` + `BuilderBlock`, `TagsInput`, `KeyValue`.
 
 ## Reactive Forms (`Live()`)
 
@@ -44,5 +44,5 @@ Built-in rules: `Required()`, `MinLength(n)`, `MaxLength(n)`, `Email()`, `URL()`
 Configure `panel.WithUploadStager(schema.NewDiskUploadStager(disk, secret, ...))`:
 1. Client uploads multipart file to `POST /{panel}/_uploads/stage` → stored in `filago-tmp/` with an owner-bound HMAC token (`up_...`).
 2. Preview requests (`GET /{panel}/_uploads/preview/{token}`) verify `ownerID == currentUser.FilagoID()`.
-3. On form submit, call `stager.Commit(ctx, userID, token, destDisk, destDir)` to atomically promote the file.
+3. Resource Store/Update (and ActionSubmit for modal uploads) commits staged tokens automatically to the field's `Disk`/`Directory`; application code only calls `stager.Commit` manually for custom flows.
 4. Abandoned uploads are cleaned hourly by `filago:prune-tmp-uploads`.

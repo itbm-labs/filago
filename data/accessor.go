@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -446,6 +447,29 @@ func assignValue(dst reflect.Value, raw any) error {
 	}
 
 	rv := reflect.ValueOf(raw)
+	if dst.Kind() == reflect.Slice {
+		if m, ok := raw.(map[string]any); ok {
+			keys := make([]string, 0, len(m))
+			for key := range m {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			out := reflect.MakeSlice(dst.Type(), 0, len(keys))
+			for _, key := range keys {
+				item := m[key]
+				if item == nil {
+					continue
+				}
+				elem := reflect.New(dst.Type().Elem()).Elem()
+				if err := assignValue(elem, item); err != nil {
+					return err
+				}
+				out = reflect.Append(out, elem)
+			}
+			dst.Set(out)
+			return nil
+		}
+	}
 	if rv.Type().AssignableTo(dst.Type()) {
 		dst.Set(rv)
 		return nil
