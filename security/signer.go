@@ -156,6 +156,9 @@ func (s *HMACSigner) Verify(token string, expectedUserID, expectedSessionID, exp
 	if claims.UserID != expectedUserID {
 		return zero, ErrScopeMismatch
 	}
+	// Session binding is enforced only when the host supplies a session ID; hosts
+	// without session middleware sign and verify against the empty session ID. User
+	// and tenant binding always apply regardless.
 	if expectedSessionID != "" && claims.SessionID != expectedSessionID {
 		return zero, ErrScopeMismatch
 	}

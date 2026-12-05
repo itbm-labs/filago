@@ -26,10 +26,11 @@ type CellMutationResult struct {
 }
 
 // MutateCell handles PATCH /{panel}/_table/cell safely:
-// 1. Resolves the column from the immutable server AST (rejecting unknown/non-editable columns).
-// 2. Loads the target record scoped to tenantID.
-// 3. Evaluates authorizeFn (ResourcePolicy.Update) and column ValidateCell hook.
-// 4. Returns authoritative PreviousCell on error so the frontend rolls back optimistic state cleanly.
+//  1. Resolves the column from the immutable server AST (rejecting unknown/non-editable columns).
+//  2. Loads the target record scoped to tenantID.
+//  3. Evaluates authorizeFn (ResourcePolicy.Update) and column ValidateCell hook.
+//  4. Returns authoritative PreviousCell on 422/403-with-record errors so the frontend rolls back
+//     optimistic state cleanly; PreviousCell is omitted when no record/cell could be resolved.
 func MutateCell[T any](
 	ctx context.Context,
 	bp *Blueprint,
@@ -68,7 +69,7 @@ func MutateCell[T any](
 			ErrBody: &wire.TableCellMutationError{
 				WireVersion:  wire.Version,
 				Error:        "You are not authorized to update this record.",
-				PreviousCell: prevCell,
+				PreviousCell: &prevCell,
 			},
 		}
 	}
@@ -89,7 +90,7 @@ func MutateCell[T any](
 				ErrBody: &wire.TableCellMutationError{
 					WireVersion:  wire.Version,
 					Error:        fmt.Sprintf("Invalid option %q for %s.", valStr, col.label),
-					PreviousCell: prevCell,
+					PreviousCell: &prevCell,
 				},
 			}
 		}
@@ -102,7 +103,7 @@ func MutateCell[T any](
 				ErrBody: &wire.TableCellMutationError{
 					WireVersion:  wire.Version,
 					Error:        err.Error(),
-					PreviousCell: prevCell,
+					PreviousCell: &prevCell,
 				},
 			}
 		}
@@ -115,7 +116,7 @@ func MutateCell[T any](
 				ErrBody: &wire.TableCellMutationError{
 					WireVersion:  wire.Version,
 					Error:        err.Error(),
-					PreviousCell: prevCell,
+					PreviousCell: &prevCell,
 				},
 			}
 		}
@@ -126,7 +127,7 @@ func MutateCell[T any](
 				ErrBody: &wire.TableCellMutationError{
 					WireVersion:  wire.Version,
 					Error:        err.Error(),
-					PreviousCell: prevCell,
+					PreviousCell: &prevCell,
 				},
 			}
 		}
@@ -138,7 +139,7 @@ func MutateCell[T any](
 			ErrBody: &wire.TableCellMutationError{
 				WireVersion:  wire.Version,
 				Error:        err.Error(),
-				PreviousCell: prevCell,
+				PreviousCell: &prevCell,
 			},
 		}
 	}

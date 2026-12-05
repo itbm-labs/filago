@@ -195,8 +195,9 @@ describe('@filago/core protocol clients', () => {
     assert.equal(res.ok, false);
     if (!res.ok) {
       assert.equal(res.status, 422);
-      assert.equal(res.previousCell.value, 'pending');
-      assert.equal(res.previousCell.badge_color, 'warning');
+      assert.ok(res.previousCell, 'previous_cell must be present on 422');
+      assert.equal(res.previousCell?.value, 'pending');
+      assert.equal(res.previousCell?.badge_color, 'warning');
     }
   });
 });

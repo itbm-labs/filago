@@ -391,11 +391,14 @@ type TableCellMutationResponse struct {
 	Notifications []Notification `json:"notifications,omitempty"`
 }
 
-// TableCellMutationError returns an error and authoritative previous cell for optimistic rollback.
+// TableCellMutationError returns an error and, when the server was able to resolve the
+// authoritative old cell, the previous cell for optimistic rollback. PreviousCell is omitted
+// when no such cell exists: the record could not be found (404) or the target column is
+// unknown/non-editable (403 guard that also prevents cell data exfiltration via probing).
 type TableCellMutationError struct {
-	WireVersion  string    `json:"wire_version"`
-	Error        string    `json:"error"`
-	PreviousCell CellValue `json:"previous_cell"`
+	WireVersion  string     `json:"wire_version"`
+	Error        string     `json:"error"`
+	PreviousCell *CellValue `json:"previous_cell,omitempty"`
 }
 
 // TableReorderRequest is sent when rows are reordered via drag-and-drop.

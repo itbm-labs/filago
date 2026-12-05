@@ -347,7 +347,8 @@ export interface TableCellMutationResponse {
 export interface TableCellMutationError {
   wire_version: string;
   error: string;
-  previous_cell: CellValue;
+  /** Omitted when the server could not resolve the authoritative old cell (404, or 403 non-editable-column guard). */
+  previous_cell?: CellValue;
 }
 
 export interface TableReorderRequest {

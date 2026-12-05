@@ -6,11 +6,11 @@ The `table` package builds immutable `*table.Blueprint` ASTs executed against an
 
 - **Display Columns:** `TextColumn`, `IconColumn`, `ImageColumn`, `ColorColumn`, `CustomColumn(key, component)`.
   - Modifiers: `.Label(...)`, `.Sortable()`, `.Searchable()`, `.Toggleable()`, `.HiddenByDefault()`, `.Copyable()`, `.Badge()`, `.Color(...)`, `.ColorFn(...)`, `.Icon(...)`, `.IconFn(...)`, `.Money(sym, div)`, `.DateTime(layout)`, `.Boolean()`, `.FormatStateUsing(...)`, `.Summarize(...)`.
-  - Automatically detects Go enum values implementing `HasLabel`, `HasColor`, and `HasIcon`.
+  - Go string enums exposing `Label()`, `Color()`, `Icon()`, or `Description()` methods render richly when passed through `schema.OptionsFromEnums(...)` (used by `SelectColumn`, `SelectFilter`, and `Select` fields).
 - **Inline Editable Columns:** `SelectColumn`, `ToggleColumn`, `TextInputColumn`, `CheckboxColumn`.
   - Submit changes to `PATCH /{panel}/_table/cell`.
   - Enforce `ResourcePolicy[T].Update` and `.ValidateCell(fn)` before persistence.
-  - On `403` or `422`, the server returns `{ "error": "...", "previous_cell": {...} }` so the frontend rolls back optimistic edits cleanly.
+  - On `403`/`404`/`422`, the server returns `{ "error": "...", "previous_cell": {...} }` so the frontend rolls back optimistic edits cleanly. `previous_cell` is omitted on `404` (record not found) and on `403` unknown/non-editable column guards, where no authoritative old cell exists.
 
 ## Filters & Nested QueryBuilder (`table/filters.go`)
 

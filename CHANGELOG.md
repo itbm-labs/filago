@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- **Wire Protocol `v1.0`:** `TableCellMutationError.previous_cell` is now `omitempty` / optional in TypeScript. It is omitted on `404` (record not found) and on `403` unknown/non-editable column guards, where no authoritative old cell exists — aligning the wire contract with the server's actual behavior and preventing cell data exfiltration via column probing. `wire/v1.go`, `@filago/core` `wire.ts`/`tableClient.ts`, `docs/wire-protocol.md`, and `docs/tables.md` updated in lockstep.
 - **Resource forms now submit working JSON** with PUT/POST method support, CSRF headers, 422 field-error mapping, create/edit redirects, and server-side upload commit-on-save.
 - **Reactive `Live()` fields are wired into the form runtime** via `SchemaEvaluatorClient`; `state_patch`, `node_patches`, and ARIA announcements are applied in place.
 - **Resource tables now expose and mount real actions** (view/edit/delete plus registry actions), inline cell mutations with rollback, search/sort/tab/page/filter navigation, column visibility, grouping headers, per-page and cursor controls.

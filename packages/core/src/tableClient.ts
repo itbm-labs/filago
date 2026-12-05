@@ -11,7 +11,7 @@ import type { FetchFn } from './schemaClient.js';
 
 export type CellMutationOutcome =
   | { ok: true; cell: CellValue; notifications?: Notification[] }
-  | { ok: false; status: number; error: string; previousCell: CellValue };
+  | { ok: false; status: number; error: string; previousCell?: CellValue };
 
 /**
  * Executes PATCH /{panel}/_table/cell and returns either the authoritative updated cell
