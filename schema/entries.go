@@ -280,7 +280,7 @@ func (e *Entry) Money(symbol string, divideBy float64) *Entry {
 		if !ok {
 			return fmt.Sprint(val)
 		}
-		return fmt.Sprintf("%s%.2f", symbol, n/divideBy)
+		return symbol + formatNumeric(n/divideBy, 2)
 	}
 	return e
 }

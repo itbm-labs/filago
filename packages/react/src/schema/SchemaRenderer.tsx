@@ -13,6 +13,7 @@ import {
   copyTextToClipboard,
   renderSafeMarkdown,
   resolveColumnSpanStyle,
+  resolveResponsiveCount,
   semanticColorText,
 } from '../utils/helpers.js';
 import {
@@ -269,7 +270,7 @@ function SchemaNodeView(props: NodeViewProps) {
   if (!node.visible) return null;
 
   const wrapStyle = spanStyleFor(node, parentColumns, defaultFullSpan);
-  const gridCols = node.columns?.lg ?? node.columns?.md ?? node.columns?.default ?? 1;
+  const gridCols = resolveResponsiveCount(node.columns, 1);
   const gridStyle: React.CSSProperties = {
     display: 'grid',
     gridTemplateColumns: `repeat(${Math.max(1, gridCols)}, minmax(0, 1fr))`,
@@ -504,8 +505,7 @@ function SchemaNodeView(props: NodeViewProps) {
       const safeIndex = Math.min(activeTab, Math.max(0, tabs.length - 1));
       const current = tabs[safeIndex];
       const contained = node.props?.contained !== false;
-      const tabGridCols =
-        current?.columns?.lg ?? current?.columns?.md ?? current?.columns?.default ?? gridCols;
+      const tabGridCols = resolveResponsiveCount(current?.columns, gridCols);
       const tabGridStyle: React.CSSProperties = {
         display: 'grid',
         gridTemplateColumns: `repeat(${Math.max(1, tabGridCols)}, minmax(0, 1fr))`,
@@ -564,8 +564,7 @@ function SchemaNodeView(props: NodeViewProps) {
       const skippable = Boolean(node.props?.skippable);
       const submitAction = node.props?.submit_action as InlineActionDescriptor | undefined;
       const mergedErrors = { ...errors, ...wizardStepErrors };
-      const stepCols =
-        current?.columns?.lg ?? current?.columns?.md ?? current?.columns?.default ?? gridCols;
+      const stepCols = resolveResponsiveCount(current?.columns, gridCols);
       const stepGridStyle: React.CSSProperties = {
         display: 'grid',
         gridTemplateColumns: `repeat(${Math.max(1, stepCols)}, minmax(0, 1fr))`,
@@ -589,6 +588,9 @@ function SchemaNodeView(props: NodeViewProps) {
               return;
             }
             setWizardStepErrors({});
+          } catch (err) {
+            setWizardStepErrors({ _general: [(err as Error).message || 'Step validation failed.'] });
+            return;
           } finally {
             setWizardValidating(false);
           }
@@ -1947,7 +1949,7 @@ function RepeaterField(props: NodeViewProps) {
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: `repeat(${Math.max(1, node.columns?.md ?? node.columns?.default ?? 1)}, minmax(0, 1fr))`,
+                      gridTemplateColumns: `repeat(${resolveResponsiveCount(node.columns, 1)}, minmax(0, 1fr))`,
                       gap: '0.85rem',
                     }}
                   >
@@ -1955,7 +1957,7 @@ function RepeaterField(props: NodeViewProps) {
                       <SchemaNodeView
                         key={child.id}
                         {...childShared}
-                        parentColumns={Math.max(1, node.columns?.md ?? node.columns?.default ?? 1)}
+                        parentColumns={resolveResponsiveCount(node.columns, 1)}
                         node={child}
                       />
                     ))}

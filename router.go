@@ -582,9 +582,13 @@ func (p *Panel) buildNavigation(r *web.Request, user PanelUser, baseURL string) 
 		seenClusters[slug] = true
 	}
 
+	hasDashboardPage := false
 	for _, page := range p.pages {
 		if !page.CanAccess(r.Context(), user) {
 			continue
+		}
+		if strings.Trim(page.Slug(), "/") == "" {
+			hasDashboardPage = true
 		}
 		if cp, ok := page.(ClusteredPage); ok && seenClusters[cp.Cluster()] {
 			continue
@@ -592,6 +596,15 @@ func (p *Panel) buildNavigation(r *web.Request, user PanelUser, baseURL string) 
 		item := page.Navigation(r.Context(), baseURL)
 		item.Active = strings.TrimSuffix(item.URL, "/") == currentPath
 		grouped[item.Group] = append(grouped[item.Group], item)
+	}
+	if !hasDashboardPage {
+		grouped[""] = append(grouped[""], wire.NavItem{
+			Label:  "Dashboard",
+			URL:    baseURL,
+			Icon:   "heroicon-o-home",
+			Sort:   -1000,
+			Active: currentPath == strings.TrimSuffix(baseURL, "/"),
+		})
 	}
 
 	for _, res := range p.resources {

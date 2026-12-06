@@ -2,6 +2,7 @@ package filago
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -725,6 +726,19 @@ func (p *Panel) handleAuthPage(mode string) web.Handler {
 		case "mfa":
 			props["submit_url"] = p.path + "/mfa"
 		}
+		if r.HasSession() {
+			if rawErrs, ok := r.Session().Get("_filago_auth_errors").(string); ok && rawErrs != "" {
+				var parsed map[string][]string
+				if err := json.Unmarshal([]byte(rawErrs), &parsed); err == nil && len(parsed) > 0 {
+					props["errors"] = parsed
+				}
+			}
+			if flashedEmail, ok := r.Session().Get("_filago_auth_email").(string); ok && flashedEmail != "" {
+				if existing, _ := props["email"].(string); existing == "" {
+					props["email"] = flashedEmail
+				}
+			}
+		}
 		return inertia.Render("Filago/Auth", props)
 	}
 }
@@ -780,6 +794,25 @@ func authValidationErrorResponse(errs map[string][]string) *web.Response {
 	}).WithStatus(http.StatusUnprocessableEntity)
 }
 
+// authErrorForRequest returns a 422 JSON payload for API clients, or flashes
+// validation errors into the Laravel session and redirects back (PRG) for
+// browser HTML/Inertia form submissions so inline errors render cleanly.
+func (p *Panel) authErrorForRequest(r *web.Request, errs map[string][]string, email string) *web.Response {
+	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+		return authValidationErrorResponse(errs)
+	}
+	if r.HasSession() {
+		if encoded, err := json.Marshal(errs); err == nil {
+			r.Session().Flash("_filago_auth_errors", string(encoded))
+		}
+		if strings.TrimSpace(email) != "" {
+			r.Session().Flash("_filago_auth_email", strings.TrimSpace(email))
+		}
+		return web.Redirect(r.URL.Path)
+	}
+	return authValidationErrorResponse(errs)
+}
+
 func (p *Panel) handleLoginSubmit(r *web.Request) *web.Response {
 	if p.authProvider == nil {
 		return web.Abort(http.StatusNotImplemented)
@@ -797,19 +830,23 @@ func (p *Panel) handleLoginSubmit(r *web.Request) *web.Response {
 		errs["password"] = []string{"Password is required."}
 	}
 	if len(errs) > 0 {
-		return authValidationErrorResponse(errs)
+		return p.authErrorForRequest(r, errs, input.Email)
 	}
 
 	limit := rate.PerMinute(5)
 	tKey := authThrottleKey(p.id, "login", input.Email, r.IP())
 	if tma := checkRateLimitSafely(r.Context(), tKey, limit); tma != nil {
-		return web.JSON(map[string]any{
-			"wire_version": wire.Version,
-			"error":        tma.Error(),
-			"errors": map[string][]string{
-				"email": {fmt.Sprintf("Too many login attempts. Please try again in %d seconds.", int(tma.RetryAfter.Seconds())+1)},
-			},
-		}).WithStatus(http.StatusTooManyRequests)
+		msg := fmt.Sprintf("Too many login attempts. Please try again in %d seconds.", int(tma.RetryAfter.Seconds())+1)
+		if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+			return web.JSON(map[string]any{
+				"wire_version": wire.Version,
+				"error":        tma.Error(),
+				"errors": map[string][]string{
+					"email": {msg},
+				},
+			}).WithStatus(http.StatusTooManyRequests)
+		}
+		return p.authErrorForRequest(r, map[string][]string{"email": {msg}}, input.Email)
 	}
 
 	user, err := p.authProvider.Login(r, input)
@@ -819,7 +856,7 @@ func (p *Panel) handleLoginSubmit(r *web.Request) *web.Response {
 		if err != nil && !errors.Is(err, ErrInvalidCredentials) {
 			msg = err.Error()
 		}
-		return authValidationErrorResponse(map[string][]string{"email": {msg}})
+		return p.authErrorForRequest(r, map[string][]string{"email": {msg}}, input.Email)
 	}
 
 	if !user.CanAccessPanel(r.Context(), p.id) {
@@ -901,7 +938,7 @@ func (p *Panel) handleRegisterSubmit(r *web.Request) *web.Response {
 		errs["password_confirmation"] = []string{"Password confirmation does not match."}
 	}
 	if len(errs) > 0 {
-		return authValidationErrorResponse(errs)
+		return p.authErrorForRequest(r, errs, input.Email)
 	}
 
 	user, err := p.authProvider.Register(r, input)
@@ -910,7 +947,7 @@ func (p *Panel) handleRegisterSubmit(r *web.Request) *web.Response {
 		if err != nil {
 			msg = err.Error()
 		}
-		return authValidationErrorResponse(map[string][]string{"email": {msg}})
+		return p.authErrorForRequest(r, map[string][]string{"email": {msg}}, input.Email)
 	}
 
 	dest := p.postAuthLandingURL(r, user)
@@ -947,13 +984,16 @@ func (p *Panel) handlePasswordResetRequest(r *web.Request) *web.Response {
 		return web.Abort(http.StatusBadRequest)
 	}
 	if strings.TrimSpace(payload.Email) == "" || !strings.Contains(payload.Email, "@") {
-		return authValidationErrorResponse(map[string][]string{"email": {"A valid email address is required."}})
+		return p.authErrorForRequest(r, map[string][]string{"email": {"A valid email address is required."}}, payload.Email)
 	}
 
 	limit := rate.PerMinute(5)
 	tKey := authThrottleKey(p.id, "password_reset", payload.Email, r.IP())
 	if tma := checkRateLimitSafely(r.Context(), tKey, limit); tma != nil {
-		return web.JSON(map[string]any{"wire_version": wire.Version, "error": tma.Error()}).WithStatus(http.StatusTooManyRequests)
+		if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+			return web.JSON(map[string]any{"wire_version": wire.Version, "error": tma.Error()}).WithStatus(http.StatusTooManyRequests)
+		}
+		return p.authErrorForRequest(r, map[string][]string{"email": {tma.Error()}}, payload.Email)
 	}
 	hitRateLimitSafely(r.Context(), tKey, limit)
 
@@ -961,7 +1001,7 @@ func (p *Panel) handlePasswordResetRequest(r *web.Request) *web.Response {
 		if errors.Is(err, ErrAuthNotSupported) {
 			return web.Abort(http.StatusNotImplemented)
 		}
-		return authValidationErrorResponse(map[string][]string{"email": {err.Error()}})
+		return p.authErrorForRequest(r, map[string][]string{"email": {err.Error()}}, payload.Email)
 	}
 	if p.broadcaster != nil {
 		p.broadcaster.SendFlash(r, notify.Success("Password reset link sent").Build())
@@ -1001,11 +1041,11 @@ func (p *Panel) handlePasswordResetSubmit(r *web.Request) *web.Response {
 		errs["password_confirmation"] = []string{"Password confirmation does not match."}
 	}
 	if len(errs) > 0 {
-		return authValidationErrorResponse(errs)
+		return p.authErrorForRequest(r, errs, input.Email)
 	}
 
 	if err := p.authProvider.ResetPassword(r, input); err != nil {
-		return authValidationErrorResponse(map[string][]string{"email": {err.Error()}})
+		return p.authErrorForRequest(r, map[string][]string{"email": {err.Error()}}, input.Email)
 	}
 	if p.broadcaster != nil {
 		p.broadcaster.SendFlash(r, notify.Success("Password has been reset").Build())
@@ -1094,18 +1134,21 @@ func (p *Panel) handleMFAChallengeSubmit(r *web.Request) *web.Response {
 		}
 	}
 	if code == "" {
-		return authValidationErrorResponse(map[string][]string{"code": {"Verification code is required."}})
+		return p.authErrorForRequest(r, map[string][]string{"code": {"Verification code is required."}}, "")
 	}
 
 	limit := rate.PerMinute(5)
 	tKey := authThrottleKey(p.id, "mfa", user.FilagoID(), r.IP())
 	if tma := checkRateLimitSafely(r.Context(), tKey, limit); tma != nil {
-		return web.JSON(map[string]any{"wire_version": wire.Version, "error": tma.Error()}).WithStatus(http.StatusTooManyRequests)
+		if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+			return web.JSON(map[string]any{"wire_version": wire.Version, "error": tma.Error()}).WithStatus(http.StatusTooManyRequests)
+		}
+		return p.authErrorForRequest(r, map[string][]string{errField: {tma.Error()}}, "")
 	}
 
 	if err := p.authProvider.VerifyMFA(r, user, code); err != nil {
 		hitRateLimitSafely(r.Context(), tKey, limit)
-		return authValidationErrorResponse(map[string][]string{errField: {err.Error()}})
+		return p.authErrorForRequest(r, map[string][]string{errField: {err.Error()}}, "")
 	}
 
 	clearRateLimitSafely(r.Context(), tKey)

@@ -25,13 +25,13 @@ export interface WidgetGridProps {
 }
 
 const CHART_PALETTE = [
-  'var(--fg-primary-500)',
-  'var(--fg-info-500)',
   'var(--fg-success-500)',
-  'var(--fg-warning-500)',
+  'var(--fg-info-500)',
+  'var(--fg-primary-500)',
   'var(--fg-danger-500)',
   '#8b5cf6',
   '#14b8a6',
+  '#ec4899',
 ];
 
 function datasetColor(ds: ChartDataset | undefined, idx: number): string {
@@ -505,7 +505,7 @@ function WidgetCard({
       {w.kind === 'chart' && (() => {
         const chart = w.data as ChartPayload | undefined;
         return (
-          <div className="fg-fo-section">
+          <div className="fg-fo-section" style={{ height: '100%' }}>
             {w.heading && <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>{w.heading}</h3>}
             {chart ? (
               <SvgChart chart={chart} title={w.heading ?? w.id} />

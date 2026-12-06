@@ -411,7 +411,7 @@ export function RichEditorField({
       el.innerHTML = value;
       lastHtmlRef.current = value;
     }
-  }, [value, sourceMode]);
+  }, [value, sourceMode, mounted]);
 
   const execCommand = (cmd: string, arg?: string) => {
     if (node.disabled || typeof document === 'undefined') return;
@@ -810,14 +810,30 @@ export function TagsInputField({
         disabled={node.disabled}
         placeholder={tags.length === 0 ? (node.placeholder ?? 'Add tag…') : ''}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          if (splitKeys.has(',') && raw.includes(',')) {
+            const parts = raw.split(',');
+            const remainder = parts.pop() ?? '';
+            const additions = parts.map((p) => p.trim()).filter((p) => p && !tags.includes(p));
+            if (additions.length > 0) {
+              const deduped = Array.from(new Set([...tags, ...additions]));
+              onChange(deduped);
+            }
+            setDraft(remainder);
+            return;
+          }
+          setDraft(raw);
+        }}
         onKeyDown={(e) => {
           if (splitKeys.has(e.key)) {
             if (draft.trim()) {
               e.preventDefault();
+              e.stopPropagation();
               commitTag(draft);
             } else if (e.key === 'Enter') {
               e.preventDefault();
+              e.stopPropagation();
             }
           } else if (e.key === 'Backspace' && !draft && tags.length > 0 && !node.disabled) {
             onChange(tags.slice(0, -1));

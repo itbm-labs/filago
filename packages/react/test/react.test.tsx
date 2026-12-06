@@ -601,7 +601,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(idxHtml, /INV-104/);
     assert.match(idxHtml, /Priority/);
     assert.match(idxHtml, /Express shipping/);
-    assert.match(idxHtml, /New Orders/);
+    assert.match(idxHtml, /New Order/);
     assert.match(idxHtml, /data-striped="true"/);
     assert.match(idxHtml, /data-trashed="true"/);
     assert.match(idxHtml, /Trashed/);

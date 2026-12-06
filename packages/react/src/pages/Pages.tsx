@@ -45,7 +45,7 @@ function buildUpdatedUrl(
   if (typeof window === 'undefined') return null;
   const url = new URL(window.location.href);
   for (const [key, value] of Object.entries(updates)) {
-    if (value === null || value === undefined || value === '') {
+    if (value === null || value === undefined) {
       url.searchParams.delete(key);
     } else {
       url.searchParams.set(key, value);
@@ -55,6 +55,21 @@ function buildUpdatedUrl(
     url.searchParams.delete('page');
   }
   return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function singularizeTitle(title: string): string {
+  const trimmed = title.trim();
+  if (!trimmed) return 'Record';
+  if (/ies$/i.test(trimmed) && trimmed.length > 3) {
+    return trimmed.slice(0, -3) + 'y';
+  }
+  if (/(ses|xes|zes|ches|shes)$/i.test(trimmed) && trimmed.length > 3) {
+    return trimmed.slice(0, -2);
+  }
+  if (/s$/i.test(trimmed) && !/(ss|us|is)$/i.test(trimmed) && trimmed.length > 2) {
+    return trimmed.slice(0, -1);
+  }
+  return trimmed;
 }
 
 function makeUploadFn(uploadStageUrl: string) {
@@ -925,7 +940,7 @@ export function ResourceIndexPage({
               }}
             >
               <FilagoIcon name="heroicon-o-plus" size={16} />
-              <span>New {title}</span>
+              <span>New {singularizeTitle(title)}</span>
             </a>
           )}
         </>
@@ -946,16 +961,16 @@ export function ResourceIndexPage({
         table={tableState}
         onSearchChange={(search) => {
           if (searchTimer.current) clearTimeout(searchTimer.current);
-          searchTimer.current = setTimeout(() => visitQuery({ search: search || null }), 300);
+          searchTimer.current = setTimeout(() => visitQuery({ search }), 300);
         }}
         onTabChange={(tab) => visitQuery({ tab })}
         onSortChange={(column, direction) => visitQuery({ sort: column, dir: direction })}
         onFiltersChange={(filters) =>
           visitQuery({
-            filters: Object.keys(filters).length > 0 ? JSON.stringify(filters) : null,
+            filters: JSON.stringify(filters),
           })
         }
-        onResetFilters={() => visitQuery({ filters: '{}' })}
+        onResetFilters={() => visitQuery({ filters: '{}', search: '' })}
         onRemoveIndicator={(removeKey) => {
           const next = { ...filterState };
           if (removeKey.includes('.')) {
@@ -1339,7 +1354,11 @@ export function ResourceFormPage({
 
   const isCreateMode = operation === 'create' || (!operation && method.toLowerCase() === 'post');
   const showCreateAnother = isCreateMode && create_another !== false;
-  const resolvedCancelUrl = cancel_url || redirect_url || submit_url.replace(/\/[^/]+$/, '') || filago.panel.path;
+  const resolvedCancelUrl =
+    cancel_url ||
+    redirect_url ||
+    (isCreateMode ? submit_url : submit_url.replace(/\/[^/]+$/, '')) ||
+    filago.panel.path;
 
   return (
     <PanelLayout
@@ -1638,7 +1657,7 @@ export function ResourceViewPage({
               <span>Edit</span>
             </a>
           )}
-          {can_delete && delete_url && (
+          {can_delete && delete_url && !header_actions.some((a) => a.name === 'delete') && (
             <button
               type="button"
               className="fg-ac-btn"

@@ -114,11 +114,13 @@ Alternatively, mount manually inside `routes/web.go` and `routes/channels.go` vi
 npm install @filago/core @filago/react
 ```
 
-Register Filago's Inertia v3 pages, Inertia router, custom extensions, and Tailwind v4 design tokens in your Vite entrypoint:
+Register Filago's Inertia v3 pages, Inertia router, custom extensions, and design tokens in `resources/js/app.tsx`:
 
 ```tsx
+import '../css/app.css';
 import '@filago/react/styles.css';
-import { router } from '@inertiajs/react';
+import type { ComponentType } from 'react';
+import { createInertiaApp, router } from '@inertiajs/react';
 import { createFilagoReactApp, FilagoProvider } from '@filago/react';
 
 export const filagoRegistry = createFilagoReactApp({
@@ -131,6 +133,30 @@ export const filagoRegistry = createFilagoReactApp({
   hooks: {},
   router,
 });
+
+const localPages = import.meta.glob('./pages/**/*.{tsx,jsx}', { eager: true }) as Record<
+  string,
+  { default: ComponentType<any> }
+>;
+
+void createInertiaApp({
+  serverHead: true,
+  resolve: (name) => {
+    const filagoPage = filagoRegistry.resolvePage(name);
+    if (filagoPage) return filagoPage as ComponentType<any>;
+    const match = localPages[`./pages/${name}.tsx`] ?? localPages[`./pages/${name}.jsx`];
+    if (!match) throw new Error(`Inertia page not found: ${name}`);
+    return match.default;
+  },
+  withApp: (app) => <FilagoProvider registry={filagoRegistry}>{app}</FilagoProvider>,
+});
 ```
 
-Wrap your Inertia root app in `<FilagoProvider registry={filagoRegistry}>` and resolve page components via `filagoRegistry.resolvePage(name)`. Passing Inertia's `router` gives every link, table query, form submission, and action reload smooth SPA navigation via `useFilagoRouter()`.
+In Official Laravel Go's root view (`resources/views/app.html`), load the entrypoint cleanly so built-in `Filago/*` Inertia pages resolve from the bundle without looking for local `resources/js/pages/Filago/*.tsx` files:
+
+```html
+{{viteReactRefresh}}
+{{vite "resources/js/app.tsx"}}
+```
+
+If linking `@filago/react` from a local workspace during development, add `resolve: { dedupe: ['react', 'react-dom'] }` to `vite.config.ts` so Vite always bundles a single React instance. Passing Inertia's `router` gives every link, table query, form submission, and action reload smooth SPA navigation via `useFilagoRouter()`.

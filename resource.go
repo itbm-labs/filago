@@ -720,16 +720,26 @@ func (b *boundResource[T]) Navigation(ctx context.Context, basePath string) wire
 	sortOrder := 0
 	var badge *wire.NavBadge
 
-	if nr, ok := b.res.(NamedResource); ok {
-		if l := nr.NavLabel(); l != "" {
+	if r, ok := b.res.(interface{ NavLabel() string }); ok {
+		if l := r.NavLabel(); l != "" {
 			label = l
 		}
-		if ic := nr.NavIcon(); ic != "" {
+	}
+	if r, ok := b.res.(interface{ NavIcon() string }); ok {
+		if ic := r.NavIcon(); ic != "" {
 			icon = ic
 		}
-		group = nr.NavGroup()
-		sortOrder = nr.NavSort()
-		badge = nr.NavBadge(ctx)
+	}
+	if r, ok := b.res.(interface{ NavGroup() string }); ok {
+		group = r.NavGroup()
+	}
+	if r, ok := b.res.(interface{ NavSort() int }); ok {
+		sortOrder = r.NavSort()
+	}
+	if r, ok := b.res.(interface {
+		NavBadge(context.Context) *wire.NavBadge
+	}); ok {
+		badge = r.NavBadge(ctx)
 	}
 
 	url := basePath + "/" + b.slug
@@ -770,9 +780,18 @@ func (b *boundResource[T]) actionDescriptorsForRecord(ctx context.Context, targe
 		ec.UserID = u.FilagoID()
 	}
 
+	isTrashed := false
+	if target == action.TargetRow && record != nil {
+		if typedRec, ok := record.(T); ok {
+			isTrashed = data.IsRecordTrashed(b.repository(ctx), typedRec)
+		}
+	}
 	var out []wire.ActionDescriptor
 	for _, act := range b.actionRegistry.List() {
 		if act.Target != target {
+			continue
+		}
+		if isTrashed && act.Visible == nil {
 			continue
 		}
 		if !b.modalMode && (act.Name == "create" || act.Name == "edit") && !act.OpensModal() && act.Run == nil && act.URL == nil {
@@ -824,14 +843,23 @@ func (b *boundResource[T]) pageHeaderActions(ctx context.Context, op string, rec
 
 func appendUniqueActions(dst []wire.ActionDescriptor, src ...wire.ActionDescriptor) []wire.ActionDescriptor {
 	seen := make(map[string]struct{}, len(dst)+len(src))
-	for _, d := range dst {
-		seen[d.Name] = struct{}{}
+	var mark func(list []wire.ActionDescriptor)
+	mark = func(list []wire.ActionDescriptor) {
+		for _, d := range list {
+			if d.Name != "" {
+				seen[d.Name] = struct{}{}
+			}
+			if len(d.Group) > 0 {
+				mark(d.Group)
+			}
+		}
 	}
+	mark(dst)
 	for _, d := range src {
 		if _, exists := seen[d.Name]; exists {
 			continue
 		}
-		seen[d.Name] = struct{}{}
+		mark([]wire.ActionDescriptor{d})
 		dst = append(dst, d)
 	}
 	return dst
@@ -1058,8 +1086,9 @@ func (b *boundResource[T]) HandleCreate(r *web.Request) *web.Response {
 	return inertia.Render("Filago/ResourceForm", inertia.Props{
 		"resource":       b.slug,
 		"operation":      "create",
-		"title":          "Create " + humanizeSlug(b.slug),
+		"title":          "Create " + singularizeLabel(humanizeSlug(b.slug)),
 		"submit_url":     submitURL,
+		"cancel_url":     submitURL,
 		"method":         "post",
 		"csrf_token":     csrfToken(r),
 		"schema":         schemaPayload,
@@ -1067,6 +1096,26 @@ func (b *boundResource[T]) HandleCreate(r *web.Request) *web.Response {
 		"header_widgets": headerWidgets,
 		"footer_widgets": footerWidgets,
 	})
+}
+
+func singularizeLabel(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "Record"
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "ies") && len(trimmed) > 3 {
+		return trimmed[:len(trimmed)-3] + "y"
+	}
+	for _, suf := range []string{"ses", "xes", "zes", "ches", "shes"} {
+		if strings.HasSuffix(lower, suf) && len(trimmed) > len(suf) {
+			return trimmed[:len(trimmed)-2]
+		}
+	}
+	if strings.HasSuffix(lower, "s") && !strings.HasSuffix(lower, "ss") && !strings.HasSuffix(lower, "us") && !strings.HasSuffix(lower, "is") && len(trimmed) > 2 {
+		return trimmed[:len(trimmed)-1]
+	}
+	return trimmed
 }
 
 func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
@@ -1235,9 +1284,11 @@ func (b *boundResource[T]) HandleEdit(r *web.Request) *web.Response {
 	}
 
 	panel, _ := CurrentPanel(r.Context())
+	baseURL := ""
 	submitURL := ""
 	if panel != nil {
-		submitURL = panel.resourceBaseURL(r.Context(), b)
+		baseURL = panel.resourceBaseURL(r.Context(), b)
+		submitURL = baseURL
 		if !b.singular {
 			submitURL += "/" + key
 		}
@@ -1251,8 +1302,9 @@ func (b *boundResource[T]) HandleEdit(r *web.Request) *web.Response {
 		"resource":          b.slug,
 		"record_key":        key,
 		"operation":         "edit",
-		"title":             "Edit " + humanizeSlug(b.slug),
+		"title":             "Edit " + singularizeLabel(humanizeSlug(b.slug)),
 		"submit_url":        submitURL,
+		"cancel_url":        baseURL,
 		"redirect_url":      submitURL,
 		"method":            "put",
 		"csrf_token":        csrfToken(r),

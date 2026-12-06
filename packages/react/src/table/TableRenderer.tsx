@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActionDescriptor,
   CellValue,
@@ -14,6 +14,7 @@ import {
   copyTextToClipboard,
   parsePollIntervalMs,
   renderSafeMarkdown,
+  resolveResponsiveCount,
   semanticColorText,
 } from '../utils/helpers.js';
 import { SchemaRenderer } from '../schema/SchemaRenderer.js';
@@ -168,9 +169,37 @@ function ActionButtonOrGroup({
     );
   };
 
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    if (!action.group || action.group.length === 0) return;
+    const onDocClick = (e: MouseEvent) => {
+      const el = detailsRef.current;
+      if (el && el.open && !el.contains(e.target as Node)) {
+        el.open = false;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = detailsRef.current;
+      if (e.key === 'Escape' && el && el.open) {
+        el.open = false;
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [action.group]);
+
+  const closeMenu = () => {
+    if (detailsRef.current) detailsRef.current.open = false;
+  };
+
   if (action.group && action.group.length > 0) {
     return (
-      <details className="fg-dropdown" onClick={(e) => e.stopPropagation()}>
+      <details ref={detailsRef} className="fg-dropdown" onClick={(e) => e.stopPropagation()}>
         <summary
           className="fg-ac-btn fg-btn-xs"
           data-color={action.color}
@@ -195,6 +224,7 @@ function ActionButtonOrGroup({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  closeMenu();
                   onNavigate(sub.url!);
                 }}
               >
@@ -215,6 +245,7 @@ function ActionButtonOrGroup({
                 disabled={sub.disabled}
                 onClick={(e) => {
                   e.stopPropagation();
+                  closeMenu();
                   trigger(sub);
                 }}
               >
@@ -730,13 +761,20 @@ export function TableRenderer({
         className="fg-cell-text"
         title={safeCell.tooltip}
         style={{
-          whiteSpace: col.wrap ? 'normal' : undefined,
+          whiteSpace: col.wrap ? 'normal' : 'nowrap',
         }}
       >
         {safeCell.description_above && (
           <small className="fg-cell-desc">{safeCell.description_above}</small>
         )}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+            flexWrap: col.wrap ? 'wrap' : 'nowrap',
+          }}
+        >
           {main}
           {col.copyable && text && <CellCopyButton text={text} />}
         </div>
@@ -1063,7 +1101,7 @@ export function TableRenderer({
             <div
               className="fg-card-grid"
               style={{
-                gridTemplateColumns: `repeat(${Math.max(1, table.card_grid.lg ?? table.card_grid.md ?? table.card_grid.default ?? 3)}, minmax(0, 1fr))`,
+                gridTemplateColumns: `repeat(${resolveResponsiveCount(table.card_grid, 3)}, minmax(0, 1fr))`,
               }}
             >
               {orderedRows.map((row, rIdx) => (
@@ -1141,7 +1179,7 @@ export function TableRenderer({
             <table className="fg-ta-table" data-striped={String(Boolean(table.striped))}>
               <thead>
                 <tr>
-                  {isReorderable && <th style={{ width: '4.5rem' }} aria-label="Reorder" />}
+                  {isReorderable && <th style={{ width: '2.75rem' }} aria-label="Reorder" />}
                   {hasBulk && (
                     <th style={{ width: '2.5rem' }}>
                       <input
@@ -1253,29 +1291,33 @@ export function TableRenderer({
                               onClick={(e) => handleRowClick(row, e)}
                             >
                               {isReorderable && (
-                                <td style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+                                <td style={{ whiteSpace: 'nowrap', width: '2.75rem' }} onClick={(e) => e.stopPropagation()}>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}>
                                     <span className="fg-drag-handle" aria-hidden="true" title="Drag to reorder">
                                       <FilagoIcon name="heroicon-o-arrows-up-down" size={14} />
                                     </span>
-                                    <button
-                                      type="button"
-                                      className="fg-ac-btn fg-btn-xs"
-                                      aria-label={`Move row ${row.key} up`}
-                                      disabled={rIdx === 0}
-                                      onClick={() => moveRow(rIdx, -1)}
-                                    >
-                                      ↑
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="fg-ac-btn fg-btn-xs"
-                                      aria-label={`Move row ${row.key} down`}
-                                      disabled={rIdx === orderedRows.length - 1}
-                                      onClick={() => moveRow(rIdx, 1)}
-                                    >
-                                      ↓
-                                    </button>
+                                    <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '1px' }}>
+                                      <button
+                                        type="button"
+                                        className="fg-ac-btn fg-btn-xs"
+                                        style={{ padding: '0 0.25rem', lineHeight: 1.1, fontSize: '0.65rem' }}
+                                        aria-label={`Move row ${row.key} up`}
+                                        disabled={rIdx === 0}
+                                        onClick={() => moveRow(rIdx, -1)}
+                                      >
+                                        ↑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="fg-ac-btn fg-btn-xs"
+                                        style={{ padding: '0 0.25rem', lineHeight: 1.1, fontSize: '0.65rem' }}
+                                        aria-label={`Move row ${row.key} down`}
+                                        disabled={rIdx === orderedRows.length - 1}
+                                        onClick={() => moveRow(rIdx, 1)}
+                                      >
+                                        ↓
+                                      </button>
+                                    </div>
                                   </div>
                                 </td>
                               )}
@@ -1294,7 +1336,7 @@ export function TableRenderer({
                                   key={col.key}
                                   style={{
                                     textAlign: col.align,
-                                    whiteSpace: col.wrap ? 'normal' : undefined,
+                                    whiteSpace: col.wrap ? 'normal' : 'nowrap',
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', justifyContent: col.align === 'end' ? 'flex-end' : col.align === 'center' ? 'center' : 'flex-start' }}>

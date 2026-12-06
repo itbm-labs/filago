@@ -58,6 +58,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Upload stagers reject empty HMAC secrets**, sniff raw bytes for MIME enforcement, and panel signers can be supplied via `FILAGO_SIGNING_KEY` for stable multi-instance tokens.
 - **Clean-install frontend verification fixed:** `npm run typecheck` and `npm test` build `@filago/core` first.
 - **`make:filago-widget --type=chart|custom` now honors its flag.**
+- **End-to-end Laravel Go & browser runtime hardening:**
+  - Switched `packages/react/styles/filago.css` design tokens from `@theme` to standard `:root` custom properties so direct JS imports (`import '@filago/react/styles.css'`) bundle cleanly with Vite/LightningCSS.
+  - Updated `resolveColumnSpanStyle` and added `resolveResponsiveCount` in `@filago/react` so zero-valued breakpoints emitted by Go `encoding/json/v2` (`{default: 12, lg: 0}`) never shadow positive defaults across `WidgetGrid`, `SchemaRenderer`, and `TableRenderer` (`CardGrid`).
+  - Updated `auth.go` to flash validation errors/email in session and redirect back (PRG) for HTML/Inertia form submissions while preserving `422` JSON responses for API clients.
+  - Updated `resource.go` to inspect optional navigation methods (`NavLabel`, `NavIcon`, `NavGroup`, `NavSort`, `NavBadge`) independently, include a built-in `Dashboard` sidebar item (`router.go`), deduplicate `ActionGroup` child names recursively, suppress non-trashed row actions on soft-deleted rows, singularize Create/Edit page titles, and pass explicit `cancel_url`.
+  - Fixed session-persisted table search clearing (`?search=`), `ActionGroup` outside-click/`Escape` closing, `ResourceViewPage` duplicate `Delete` button guard, `schema.Entry.Money` thousands separators, `RichEditorField` post-mount HTML hydration, `TagsInputField` comma splitting & `Enter` propagation, `WidgetGrid` distinct chart slice colors, and desktop table density.
 
 ## [0.1.0] - 2026-12-04
 

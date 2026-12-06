@@ -360,9 +360,30 @@ export function parsePollIntervalMs(interval?: string): number | null {
   return Math.max(1000, Math.round(ms));
 }
 
+function positiveSpan(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.round(value);
+}
+
+/**
+ * Resolves the effective positive column/grid count from a ResponsiveSpan,
+ * ignoring zero values emitted by Go encoding/json/v2 for unset breakpoints.
+ */
+export function resolveResponsiveCount(span?: ResponsiveSpan, fallback = 1): number {
+  if (!span) return Math.max(1, fallback);
+  const chosen =
+    positiveSpan(span.lg) ??
+    positiveSpan(span.md) ??
+    positiveSpan(span.sm) ??
+    positiveSpan(span.default) ??
+    positiveSpan(span.xl);
+  return Math.max(1, chosen ?? fallback);
+}
+
 export function clampSpan(value: number | undefined, max = 12): number | undefined {
-  if (value === undefined || !Number.isFinite(value)) return undefined;
-  return Math.min(Math.max(1, max), Math.max(1, Math.round(value)));
+  const pos = positiveSpan(value);
+  if (pos === undefined) return undefined;
+  return Math.min(Math.max(1, max), Math.max(1, pos));
 }
 
 /**
@@ -375,10 +396,15 @@ export function resolveColumnSpanStyle(
 ): React.CSSProperties {
   if (!span) return {};
   const maxCols = parentColumns && parentColumns > 0 ? Math.min(12, parentColumns) : 12;
-  const chosen = span.lg ?? span.md ?? span.sm ?? span.default ?? span.xl;
-  if (!chosen || chosen <= 0) return {};
+  const chosen =
+    positiveSpan(span.lg) ??
+    positiveSpan(span.md) ??
+    positiveSpan(span.sm) ??
+    positiveSpan(span.default) ??
+    positiveSpan(span.xl);
+  if (!chosen) return {};
 
-  const clampedDefault = clampSpan(span.default ?? chosen, maxCols) ?? 1;
+  const clampedDefault = clampSpan(positiveSpan(span.default) ?? chosen, maxCols) ?? 1;
   const clampedSm = clampSpan(span.sm, maxCols);
   const clampedMd = clampSpan(span.md, maxCols);
   const clampedLg = clampSpan(span.lg, maxCols);
@@ -393,25 +419,29 @@ export function resolveColumnSpanStyle(
   };
   if (clampedSm !== undefined) {
     style['--fg-span-sm'] =
-      (span.sm ?? 0) >= 12 || (parentColumns !== undefined && (span.sm ?? 0) >= parentColumns)
+      (positiveSpan(span.sm) ?? 0) >= 12 ||
+      (parentColumns !== undefined && (positiveSpan(span.sm) ?? 0) >= parentColumns)
         ? '1 / -1'
         : `span ${clampedSm} / span ${clampedSm}`;
   }
   if (clampedMd !== undefined) {
     style['--fg-span-md'] =
-      (span.md ?? 0) >= 12 || (parentColumns !== undefined && (span.md ?? 0) >= parentColumns)
+      (positiveSpan(span.md) ?? 0) >= 12 ||
+      (parentColumns !== undefined && (positiveSpan(span.md) ?? 0) >= parentColumns)
         ? '1 / -1'
         : `span ${clampedMd} / span ${clampedMd}`;
   }
   if (clampedLg !== undefined) {
     style['--fg-span-lg'] =
-      (span.lg ?? 0) >= 12 || (parentColumns !== undefined && (span.lg ?? 0) >= parentColumns)
+      (positiveSpan(span.lg) ?? 0) >= 12 ||
+      (parentColumns !== undefined && (positiveSpan(span.lg) ?? 0) >= parentColumns)
         ? '1 / -1'
         : `span ${clampedLg} / span ${clampedLg}`;
   }
   if (clampedXl !== undefined) {
     style['--fg-span-xl'] =
-      (span.xl ?? 0) >= 12 || (parentColumns !== undefined && (span.xl ?? 0) >= parentColumns)
+      (positiveSpan(span.xl) ?? 0) >= 12 ||
+      (parentColumns !== undefined && (positiveSpan(span.xl) ?? 0) >= parentColumns)
         ? '1 / -1'
         : `span ${clampedXl} / span ${clampedXl}`;
   }
