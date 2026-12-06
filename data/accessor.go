@@ -437,6 +437,15 @@ func assignValue(dst reflect.Value, raw any) error {
 		return nil
 	}
 
+	rv := reflect.ValueOf(raw)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			dst.Set(reflect.Zero(dst.Type()))
+			return nil
+		}
+		return assignValue(dst, rv.Elem().Interface())
+	}
+
 	if dst.Kind() == reflect.Pointer {
 		elem := reflect.New(dst.Type().Elem())
 		if err := assignValue(elem.Elem(), raw); err != nil {
@@ -446,7 +455,6 @@ func assignValue(dst reflect.Value, raw any) error {
 		return nil
 	}
 
-	rv := reflect.ValueOf(raw)
 	if dst.Kind() == reflect.Slice {
 		if m, ok := raw.(map[string]any); ok {
 			keys := make([]string, 0, len(m))
@@ -596,11 +604,21 @@ func toFloat64(v any) (float64, error) {
 		return float64(n), nil
 	case int:
 		return float64(n), nil
-	case int64:
+	case int8:
+		return float64(n), nil
+	case int16:
 		return float64(n), nil
 	case int32:
 		return float64(n), nil
+	case int64:
+		return float64(n), nil
 	case uint:
+		return float64(n), nil
+	case uint8:
+		return float64(n), nil
+	case uint16:
+		return float64(n), nil
+	case uint32:
 		return float64(n), nil
 	case uint64:
 		return float64(n), nil

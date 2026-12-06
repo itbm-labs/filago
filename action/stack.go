@@ -1,6 +1,7 @@
 package action
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -140,6 +141,9 @@ func Mount(
 	if act.Authorize != nil && !act.Authorize(ec) {
 		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
+	if act.Disabled != nil && act.Disabled(ec) {
+		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
+	}
 
 	actionClaims := baseClaims
 	actionClaims.Operation = op
@@ -179,6 +183,16 @@ func Mount(
 	}
 }
 
+// SubmitOptions configures optional server-side hooks executed during action submission.
+type SubmitOptions struct {
+	// CommitUploads promotes staged FileUpload tokens in state to permanent storage.
+	// It runs ONLY AFTER Visible, Authorize, Disabled, and schema validation succeed.
+	CommitUploads func(ctx context.Context, bp *schema.Blueprint, state map[string]any) map[string][]string
+	// ResolveBulkKeys resolves all matching record keys across all pages when
+	// ActionSubmitRequest.SelectAll is true.
+	ResolveBulkKeys func(ctx context.Context, query *wire.TableQueryState) ([]string, error)
+}
+
 // SubmitResult holds the HTTP status and response payload for POST /{panel}/_action/submit.
 type SubmitResult struct {
 	Status   int
@@ -193,8 +207,26 @@ func Submit(
 	ec *schema.EvalContext,
 	req wire.ActionSubmitRequest,
 ) SubmitResult {
+	return SubmitWithOptions(act, ec, req, SubmitOptions{})
+}
+
+// SubmitWithOptions executes an action submission with optional upload commit and
+// select-all bulk key resolution hooks.
+func SubmitWithOptions(
+	act *Action,
+	ec *schema.EvalContext,
+	req wire.ActionSubmitRequest,
+	opts SubmitOptions,
+) SubmitResult {
 	if act == nil {
 		return SubmitResult{Status: http.StatusNotFound, Err: ErrActionNotFound}
+	}
+	if ec == nil {
+		ec = schema.NewEvalContext(context.Background())
+	}
+	ctx := ec.Ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	ec.Operation = OperationName(req.MountStack)
@@ -207,6 +239,9 @@ func Submit(
 		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
 	if act.Authorize != nil && !act.Authorize(ec) {
+		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
+	}
+	if act.Disabled != nil && act.Disabled(ec) {
 		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
 
@@ -227,6 +262,23 @@ func Submit(
 		for path := range allowed {
 			sanitizedData[path] = ec.Get(path)
 		}
+
+		// Commit staged uploads ONLY AFTER Visible, Authorize, Disabled, and schema validation succeed.
+		if opts.CommitUploads != nil {
+			if uploadErrs := opts.CommitUploads(ctx, act.Schema, sanitizedData); len(uploadErrs) > 0 {
+				return SubmitResult{
+					Status: http.StatusUnprocessableEntity,
+					Response: &wire.ActionSubmitResponse{
+						WireVersion: wire.Version,
+						Outcome:     wire.ActionOutcome{Type: "halt"},
+						Errors:      uploadErrs,
+					},
+				}
+			}
+			for path := range allowed {
+				ec.Set(path, sanitizedData[path])
+			}
+		}
 	} else {
 		sanitizedData = schema.CloneState(req.State)
 	}
@@ -238,18 +290,35 @@ func Submit(
 	}
 
 	// Execute bulk record chunks when ChunkSelectedRecords is configured.
-	if act.RunBulkChunk != nil && len(req.BulkRecordKeys) > 0 {
-		chunkSize := act.BulkChunkSize
-		if chunkSize <= 0 {
-			chunkSize = 100
-		}
-		for start := 0; start < len(req.BulkRecordKeys); start += chunkSize {
-			end := start + chunkSize
-			if end > len(req.BulkRecordKeys) {
-				end = len(req.BulkRecordKeys)
+	if act.RunBulkChunk != nil {
+		bulkKeys := req.BulkRecordKeys
+		if req.SelectAll {
+			if opts.ResolveBulkKeys != nil {
+				resolved, err := opts.ResolveBulkKeys(ctx, req.TableQuery)
+				if err != nil {
+					return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
+				}
+				bulkKeys = resolved
+			} else if len(bulkKeys) == 0 {
+				return SubmitResult{
+					Status: http.StatusUnprocessableEntity,
+					Err:    errors.New("filago/action: select_all requires ResolveBulkKeys option"),
+				}
 			}
-			if err := act.RunBulkChunk(ec, req.BulkRecordKeys[start:end], sanitizedData); err != nil {
-				return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
+		}
+		if len(bulkKeys) > 0 {
+			chunkSize := act.BulkChunkSize
+			if chunkSize <= 0 {
+				chunkSize = 100
+			}
+			for start := 0; start < len(bulkKeys); start += chunkSize {
+				end := start + chunkSize
+				if end > len(bulkKeys) {
+					end = len(bulkKeys)
+				}
+				if err := act.RunBulkChunk(ec, bulkKeys[start:end], sanitizedData); err != nil {
+					return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
+				}
 			}
 		}
 	}

@@ -63,8 +63,10 @@ func NewMemoryRepository[T any](cfg MemoryConfig[T], initial ...T) *MemoryReposi
 				r.cfg.SetKey(&rec, key)
 			}
 		}
+		if _, exists := r.entries[key]; !exists {
+			r.order = append(r.order, key)
+		}
 		r.entries[key] = &memoryEntry[T]{record: rec}
-		r.order = append(r.order, key)
 	}
 	return r
 }
@@ -98,6 +100,42 @@ func (r *MemoryRepository[T]) Find(_ context.Context, key string, tenantID strin
 		return zero, ErrNotFound
 	}
 	return entry.record, nil
+}
+
+// FindTrashed locates a record by key regardless of soft-delete state, enforcing tenantID when configured.
+func (r *MemoryRepository[T]) FindTrashed(_ context.Context, key string, tenantID string) (T, bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var zero T
+	entry, ok := r.entries[key]
+	if !ok {
+		return zero, false, ErrNotFound
+	}
+	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+		return zero, false, ErrNotFound
+	}
+	return entry.record, entry.deletedAt != nil, nil
+}
+
+// IsTrashed reports whether record is currently soft-deleted in this repository.
+func (r *MemoryRepository[T]) IsTrashed(record T) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if key := r.cfg.KeyOf(record); key != "" {
+		if entry, ok := r.entries[key]; ok {
+			return entry.deletedAt != nil
+		}
+	}
+	val, exists := ReadPath(record, "deleted_at")
+	if !exists || isNilValue(val) {
+		return false
+	}
+	if t, ok := val.(time.Time); ok {
+		return !t.IsZero()
+	}
+	return true
 }
 
 // Create stores a new record, generating a sequential key if KeyOf returns empty.
@@ -155,6 +193,7 @@ func (r *MemoryRepository[T]) Delete(_ context.Context, key string, tenantID str
 		return nil
 	}
 	delete(r.entries, key)
+	r.removeOrderKeyLocked(key)
 	return nil
 }
 
@@ -188,7 +227,21 @@ func (r *MemoryRepository[T]) ForceDelete(_ context.Context, key string, tenantI
 		return ErrNotFound
 	}
 	delete(r.entries, key)
+	r.removeOrderKeyLocked(key)
 	return nil
+}
+
+func (r *MemoryRepository[T]) removeOrderKeyLocked(key string) {
+	out := r.order[:0]
+	for _, k := range r.order {
+		if k != key {
+			out = append(out, k)
+		}
+	}
+	for i := len(out); i < len(r.order); i++ {
+		r.order[i] = ""
+	}
+	r.order = out
 }
 
 // Reorder updates column on every listed record key to its 1-based position.
@@ -444,19 +497,113 @@ func matchClause(record any, c FilterClause) bool {
 	case "lte":
 		return compareValues(val, c.Value) <= 0
 	case "contains":
+		if !exists || isNilValue(val) {
+			return false
+		}
 		return strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+	case "not_contains":
+		if !exists || isNilValue(val) {
+			return false
+		}
+		return !strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+	case "starts_with":
+		if !exists || isNilValue(val) {
+			return false
+		}
+		return strings.HasPrefix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+	case "ends_with":
+		if !exists || isNilValue(val) {
+			return false
+		}
+		return strings.HasSuffix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
 	case "in":
 		return valueInSlice(val, c.Value)
+	case "not_in":
+		return !valueInSlice(val, c.Value)
 	case "between":
 		rv := reflect.ValueOf(c.Value)
-		if rv.Kind() == reflect.Slice && rv.Len() == 2 {
+		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Len() == 2 {
 			low := rv.Index(0).Interface()
 			high := rv.Index(1).Interface()
 			return compareValues(val, low) >= 0 && compareValues(val, high) <= 0
 		}
 		return false
+	case "date_eq":
+		da, oka := extractDateString(val)
+		db, okb := extractDateString(c.Value)
+		return exists && oka && okb && da == db
+	case "date_gt":
+		da, oka := extractDateString(val)
+		db, okb := extractDateString(c.Value)
+		return exists && oka && okb && da > db
+	case "date_lt":
+		da, oka := extractDateString(val)
+		db, okb := extractDateString(c.Value)
+		return exists && oka && okb && da < db
+	case "is_true":
+		b, ok := asBoolValue(val)
+		return exists && ok && b
+	case "is_false":
+		b, ok := asBoolValue(val)
+		return exists && ok && !b
 	default:
 		return false
+	}
+}
+
+func extractDateString(v any) (string, bool) {
+	if isNilValue(v) {
+		return "", false
+	}
+	switch d := v.(type) {
+	case time.Time:
+		if d.IsZero() {
+			return "", false
+		}
+		return d.Format(time.DateOnly), true
+	case *time.Time:
+		if d == nil || d.IsZero() {
+			return "", false
+		}
+		return d.Format(time.DateOnly), true
+	case string:
+		s := strings.TrimSpace(d)
+		if s == "" {
+			return "", false
+		}
+		for _, layout := range []string{
+			time.DateOnly,
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05",
+			"2006-01-02T15:04:05",
+			"2006-01-02T15:04",
+		} {
+			if parsed, err := time.Parse(layout, s); err == nil {
+				return parsed.Format(time.DateOnly), true
+			}
+		}
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+func asBoolValue(v any) (bool, bool) {
+	if isNilValue(v) {
+		return false, false
+	}
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		n, err := toInt64(b)
+		return n != 0, err == nil
+	case string:
+		parsed, err := strconv.ParseBool(strings.TrimSpace(b))
+		return parsed, err == nil
+	default:
+		return false, false
 	}
 }
 
@@ -474,7 +621,7 @@ func isNilValue(v any) bool {
 
 func valueInSlice(target any, list any) bool {
 	rv := reflect.ValueOf(list)
-	if !rv.IsValid() || rv.Kind() != reflect.Slice {
+	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
 		return compareValues(target, list) == 0
 	}
 	for i := 0; i < rv.Len(); i++ {
@@ -588,4 +735,77 @@ func decodeOffsetCursor(cursor string) (int, error) {
 		return 0, err
 	}
 	return strconv.Atoi(string(b))
+}
+
+const defaultMaxCollectedKeys = 10000
+
+// CollectMatchingKeys paginates through repo with spec and collects all matching
+// primary keys up to maxKeys (defaults to 10,000 when maxKeys <= 0).
+func CollectMatchingKeys[T any](ctx context.Context, repo Repository[T], spec QuerySpec, maxKeys int) ([]string, error) {
+	if repo == nil {
+		return []string{}, nil
+	}
+	if maxKeys <= 0 {
+		maxKeys = defaultMaxCollectedKeys
+	}
+
+	pageSpec := spec
+	pageSpec.Page = 1
+	pageSpec.Cursor = ""
+	pageSpec.EagerLoads = nil
+	pageSpec.WithCounts = nil
+	pageSpec.WithAggregates = nil
+	if pageSpec.PerPage <= 0 || pageSpec.PerPage > 500 {
+		pageSpec.PerPage = 500
+	}
+	if pageSpec.PerPage > maxKeys {
+		pageSpec.PerPage = maxKeys
+	}
+
+	useCursor := strings.EqualFold(pageSpec.Pagination, "cursor")
+	keys := make([]string, 0)
+	seen := make(map[string]struct{})
+
+	for len(keys) < maxKeys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		res, err := repo.Paginate(ctx, pageSpec, nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(res.Items) == 0 {
+			break
+		}
+		for _, item := range res.Items {
+			key := repo.KeyOf(item)
+			if key == "" {
+				continue
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+			if len(keys) >= maxKeys {
+				return keys, nil
+			}
+		}
+		if useCursor {
+			if res.NextCursor == "" {
+				break
+			}
+			pageSpec.Cursor = res.NextCursor
+		} else {
+			if len(res.Items) < pageSpec.PerPage {
+				break
+			}
+			if res.Total > 0 && int64(pageSpec.Page*pageSpec.PerPage) >= res.Total {
+				break
+			}
+			pageSpec.Page++
+		}
+	}
+
+	return keys, nil
 }

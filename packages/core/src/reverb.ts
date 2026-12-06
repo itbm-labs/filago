@@ -7,7 +7,7 @@ import type {
 
 export interface EchoChannelLike {
   listen(event: string, callback: (payload: unknown) => void): EchoChannelLike;
-  stopListening?(event: string): EchoChannelLike;
+  stopListening?(event: string, callback?: (payload: unknown) => void): EchoChannelLike;
 }
 
 export interface EchoLike {
@@ -62,5 +62,58 @@ export function subscribeFilagoReverb(
     for (const name of channels) {
       echo.leave?.(name);
     }
+  };
+}
+
+/**
+ * Subscribes to arbitrary custom Reverb events (such as widget `live_events`)
+ * on an authorized private channel. Automatically normalizes Laravel Echo
+ * broadcast event names with a leading `.` and cleans up via `stopListening`
+ * (or `echo.leave` if `stopListening` is unavailable).
+ */
+export function subscribeChannelEvents(
+  echo: EchoLike | null | undefined,
+  channel: string | null | undefined,
+  events: readonly string[] | null | undefined,
+  onEvent: (event: string, payload: unknown) => void,
+): () => void {
+  if (!echo || !channel || !events || events.length === 0) {
+    return () => {};
+  }
+
+  const normalized: Array<{ raw: string; echoEvent: string }> = [];
+  const seen = new Set<string>();
+  for (const item of events) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const echoEvent = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+    if (seen.has(echoEvent)) continue;
+    seen.add(echoEvent);
+    normalized.push({ raw: trimmed, echoEvent });
+  }
+
+  if (normalized.length === 0) {
+    return () => {};
+  }
+
+  const ch = echo.private(channel);
+  const registrations: Array<{ echoEvent: string; listener: (payload: unknown) => void }> = [];
+
+  for (const { raw, echoEvent } of normalized) {
+    const listener = (payload: unknown) => {
+      onEvent(raw, payload);
+    };
+    ch.listen(echoEvent, listener);
+    registrations.push({ echoEvent, listener });
+  }
+
+  return () => {
+    if (typeof ch.stopListening === 'function') {
+      for (const { echoEvent, listener } of registrations) {
+        ch.stopListening(echoEvent, listener);
+      }
+      return;
+    }
+    echo.leave?.(channel);
   };
 }

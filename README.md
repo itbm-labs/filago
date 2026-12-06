@@ -2,7 +2,7 @@
 
 **FilamentPHP v5-inspired Admin Panels, Unified Schemas, Tables, Lazy Action Stacks, Widgets, Notifications & Multi-Tenancy — built natively for Official Laravel Go (`go.laravel.com`).**
 
-> Filago is under active development. The Go protocol/server engines are substantially implemented; the React runtime and some advanced Filament features are still partial. See [`docs/parity-matrix.md`](docs/parity-matrix.md) for current status.
+> Core FilamentPHP v5.x panel, auth/MFA, multi-tenancy, resource/relation, unified schema, table, action, widget, notification, CLI, testing, and `@filago/react` runtime capabilities are implemented and race-tested. See [`docs/parity-matrix.md`](docs/parity-matrix.md) for the full capability breakdown.
 
 [![CI](https://github.com/itbm-labs/filago/actions/workflows/ci.yml/badge.svg)](https://github.com/itbm-labs/filago/actions/workflows/ci.yml)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
@@ -17,11 +17,12 @@
 Filago brings Filament-style ergonomics to **Official Laravel Go (`go.laravel.com`)**, Inertia v3, Reverb WebSockets, Tailwind CSS v4, and React — architected from day one for Go's concurrency model and strict compile-time safety:
 
 - **Immutable Blueprint AST → Per-Request Evaluation → Wire Protocol v1.0:** Panels, Resources, Schemas, and Tables compile once at `Panel.Boot()` and never mutate during HTTP requests (`go test -race` clean).
-- **Generic `Resource[T]` Builders, Non-Generic Runtime:** Author strongly typed `Resource[T]` and `RelationManager[Parent, Child]` structs while mixing heterogeneous resources cleanly via `filago.BindResource(res)`.
-- **Security Hardened by Design:** HMAC-SHA256 scoped `ContextSigner` tokens bound to `(PanelID, TenantID, UserID, SessionID)`, server-side AST column/filter allow-lists (zero raw client SQL identifiers), automatic server re-evaluation of visibility/disabled/dehydrated fields on final submit, HTML sanitization for `RichEditor`, and owner-bound two-phase temporary file uploads (`filago-tmp/`).
-- **Lazy Stacked Action Modals:** Table rows stay lean—Action modal schemas hydrate lazily via `POST /{panel}/_action/mount` and support nested modal stacks (e.g. `edit` → Select `createOption` → patches parent state & options).
-- **Revision-Guarded Reactive Forms (`Live()`):** Monotonic client revision IDs, `AbortController` cancellation, debouncing, delta `state_patch` / `node_patches`, and WCAG ARIA live announcements.
-- **First-Class `laravel.Package` Integration:** Mounts routes, Reverb private channels, migrations (`filago_notifications`, `filago_imports`, `filago_exports`), CLI generators (`make:filago-*`), and scheduled `filago:prune-tmp-uploads` in one line.
+- **Generic `Resource[T]` Builders, Non-Generic Runtime:** Author strongly typed `Resource[T]` and interactive `RelationManager[Parent, Child]` structs (backed by `data/laravelgo.New[T]` & `laravelgo.NewRelated[Parent, Child]`) while mixing heterogeneous resources cleanly via `filago.BindResource(res)`.
+- **Integrated Auth, MFA & Multi-Tenancy:** Drop-in `filago.WithLaravelAuth[U]` for login, registration, password reset, email verification, user profile, rate-limited TOTP MFA + recovery codes, and full tenancy flows (path-slug & `SubdomainTenantProvider`, `TenantRegistrar`, `TenantProfileProvider`, and `TenantBillingProvider`).
+- **Security Hardened by Design:** HMAC-SHA256 scoped `ContextSigner` tokens bound to `(PanelID, TenantID, UserID, SessionID)`, server-side AST column/filter allow-lists (zero raw client SQL identifiers), automatic server re-evaluation of visibility/disabled/dehydrated fields on final submit, HTML sanitization for `RichEditor`, and MIME-sniffed owner-bound two-phase temporary file uploads (`filago-tmp/`).
+- **Lazy Stacked Action Modals:** Table rows stay lean—Action modal schemas hydrate lazily via `POST /{panel}/_action/mount` and support reactive nested modal stacks (e.g. `edit` → Select `createOption` → patches parent state & options), password confirmation, bulk select-all across pages, and queued CSV Import/Export jobs.
+- **Revision-Guarded Reactive Forms (`Live()`):** Monotonic client revision IDs, `AbortController` cancellation, debouncing, `EvalContext.Parent` (`../` relative paths), server-validated `Wizard` steps, delta `state_patch` / `node_patches`, and WCAG ARIA live announcements.
+- **First-Class `laravel.Package` Integration:** Mounts routes, Reverb private channels, migrations (`filago_notifications`, `filago_imports`, `filago_exports`), queue jobs (`action.Jobs()`), CLI generators (`make:filago-*`), and scheduled `filago:prune-tmp-uploads` in one line.
 - **Agent-Ready:** Ships version-matched Markdown documentation in [`docs/`](docs/README.md), [`AGENTS.md`](AGENTS.md), and an agentic AI skill in [`.agents/skills/building-with-filago/`](.agents/skills/building-with-filago/SKILL.md).
 
 ---
@@ -90,7 +91,9 @@ func Admin(orders data.Repository[Order]) *filago.Panel {
 		SetPath("/admin").
 		BrandName("Acme Ops").
 		DatabaseTransactions().
+		DatabaseNotifications(true, "30s").
 		Login().
+		Profile().
 		MFA().
 		Resources(filago.BindResource(&OrderResource{Repo: orders}))
 }
@@ -112,14 +115,18 @@ laravel.Options{
 
 ```tsx
 import '@filago/react/styles.css';
+import { router } from '@inertiajs/react';
 import { createFilagoReactApp, FilagoProvider } from '@filago/react';
 
 export const filago = createFilagoReactApp({
   fields: { SignaturePad },
+  entries: { MapEntry },
   columns: { SparklineColumn },
   widgets: { LiveMapWidget },
   pages: { CustomAnalyticsPage },
+  icons: { 'brand-mark': BrandMarkIcon },
   hooks: { 'panels::topbar.end': EnvironmentBadge },
+  router,
 });
 ```
 
@@ -131,25 +138,25 @@ export const filago = createFilagoReactApp({
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`filago`](panel.go) | `Panel`, `Resource[T]`, `BindResource`, `RelationManager`, `Cluster`, `Plugin`, `Page`, `DashboardPage`, `TenantProvider`, `RegisterRoutes`, `RegisterChannels`, `Package`, and standalone render helpers. |
+| [`filago`](panel.go) | `Panel`, `AuthProvider` / `WithLaravelAuth[U]`, `Resource[T]`, `BindResource`, interactive `RelationManager[Parent, Child]`, `Cluster`, `Plugin`, `CustomPageBuilder`, `DashboardPage`, `TenantProvider` (`SubdomainTenantProvider`, `TenantRegistrar`, `TenantProfileProvider`, `TenantBillingProvider`), `RegisterRoutes`, `RegisterChannels`, `Package`, and standalone render helpers. |
 | [`filago/wire`](wire/v1.go) | Pure serializable Wire Protocol `v1.0` JSON DTOs shared 1:1 with `@filago/core`. |
 | [`filago/security`](security/signer.go) | HMAC-SHA256 `ContextSigner` + RFC 6238 TOTP, numeric email OTP, and SHA-256 recovery code MFA helpers. |
-| [`filago/data`](data/repository.go) | `Repository[T]`, `QuerySpec`, `PageResult[T]`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and [`data/laravelgo`](data/laravelgo/repository.go) ORM adapter. |
-| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext`, reactive patch engine, all Form Fields, Layouts, Primes, Infolist Entries, validation rules, HTML sanitizer, and two-phase `DiskUploadStager`. |
-| [`filago/table`](table/blueprint.go) | Display & inline editable columns, Filters + nested AND/OR `QueryBuilderFilter`, Summarizers, Grouping, ListRecords Tabs, session persistence, and optimistic cell rollback engine. |
-| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `Halt()`, bulk chunking, and streaming CSV Import/Export with Reverb progress events. |
-| [`filago/widget`](widget/widget.go) | `StatsOverviewWidget`, `ChartWidget`, `TableWidget[T]`, `CustomWidget`, `HasFiltersForm`, concurrent `task.Map` runner, and `inertia.Defer` props. |
-| [`filago/notify`](notify/notify.go) | Fluent Notification builder, Flash / Database (`filago_notifications`) / Reverb broadcasters, and canonical DB migrations (`filago_notifications`, `filago_imports`, `filago_exports`). |
+| [`filago/data`](data/repository.go) | `Repository[T]`, `TrashedFinder[T]`, `PivotRepository[Parent, Child]`, `AssociateRepository[Parent, Child]`, `QuerySpec`, `RelationAggregate`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and [`data/laravelgo`](data/laravelgo/repository.go) ORM & [`NewRelated`](data/laravelgo/relations.go) / `UniqueCheck` / `ExistsCheck` adapters. |
+| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext` (with `Parent` `../` paths), reactive patch engine, 22 Form Fields, Layouts (`Section.Relationship`, server-validated `Wizard`), Primes, Infolist Entries (`RepeatableEntry`), 35 validation rules, HTML sanitizer, and MIME-sniffed two-phase `DiskUploadStager` + `UploadInspector`. |
+| [`filago/table`](table/blueprint.go) | Display, layout (`SplitColumns`/`StackColumns`/`PanelColumn`), relation-aggregate, and inline editable columns, Filters (`FormFilter`, `DateRangeFilter`, typed `QueryBuilderFilter`), Summarizers, Grouping, ListRecords Tabs, selective session persistence (`HiddenColumns` + `ResetSession`), `ExecuteWithRecords`, and optimistic cell rollback engine. |
+| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `SubmitWithOptions` (deferred upload commit + bulk `SelectAll` resolution), `Halt()`, password confirmation, bulk chunking, streaming & queued CSV Import/Export (`ExportJob`/`ImportJob`, `filago_exports`/`filago_imports`, `SampleCSV`, `WriteFailedRowsCSV`). |
+| [`filago/widget`](widget/widget.go) | `StatsOverviewWidget`, `ChartWidget`, `TableWidget[T]`, `CustomWidget`, `HasFiltersForm`, concurrent `task.Map` runner, and `inertia.Defer` + `BuildInertiaPropsWithLive` (`inertia.LiveOn`). |
+| [`filago/notify`](notify/notify.go) | Fluent Notification builder, multi-flash / Database (`filago_notifications` with `CountUnread`, `DeleteDatabase`, `ClearDatabase`) / Reverb broadcasters, and canonical DB migrations (`filago_notifications`, `filago_imports`, `filago_exports`). |
 | [`filago/commands`](commands/commands.go) | All 9 `make:filago-*` CLI generators + `filago:prune-tmp-uploads`. |
-| [`filago/filagotest`](filagotest/filagotest.go) | In-memory testing DSL built on `go.laravel.com/laraveltest`. |
+| [`filago/filagotest`](filagotest/filagotest.go) | In-memory testing DSL (`WithSQLite`, `Login`/`Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, `DeleteUpload`) built on `go.laravel.com/laraveltest`. |
 | [`examples/commerce`](examples/commerce/README.md) | Multi-tenant commerce panel example with end-to-end `filagotest` suite. |
 
 ### Frontend Packages
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`@filago/core`](packages/core/README.md) | 1:1 Wire Protocol `v1.0` TypeScript types, revision-tracked `SchemaEvaluatorClient`, `ActionStackClient`, `mutateTableCell`, `stageUpload`, and `subscribeFilagoReverb`. |
-| [`@filago/react`](packages/react/README.md) | Pre-built Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth`, `Filago/CustomPage`), `createFilagoReactApp` registry, Tailwind v4 `.fg-*` tokens, dark mode, RTL mirroring, and WCAG focus/ARIA support. |
+| [`@filago/core`](packages/core/README.md) | 1:1 Wire Protocol `v1.0` TypeScript types, `FilagoRouter`/`createDefaultRouter`, revision-tracked `SchemaEvaluatorClient` + `validateWizardStep`, `ActionStackClient` (`patchLayer`), `mutateTableCell`, `stageUpload`/`deleteStagedUpload`, `subscribeFilagoReverb`/`subscribeChannelEvents`, and safe non-JSON HTTP error parsing. |
+| [`@filago/react`](packages/react/README.md) | All 8 built-in Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth`, `Filago/Profile`, `Filago/TenantForm`, `Filago/CustomPage`), `createFilagoReactApp` registry, `FilagoIcon`, `useFilagoRouter`, `QueryBuilderInput`, dynamic `panel.colors`, system dark mode, mobile drawer, global toasts, full field/entry/table/modal/SVG chart renderers, Tailwind v4 `.fg-*` tokens, and RTL/WCAG support. |
 
 ---
 
@@ -175,7 +182,9 @@ laravel filago:prune-tmp-uploads --older-than=24h
 ## Testing (`filagotest`)
 
 ```go
-ft := filagotest.New(t, panel).ActingAs(adminUser).Tenant("acme")
+ft := filagotest.New(t, panel, filagotest.WithSQLite(), filagotest.WithMigrations()).
+	ActingAs(adminUser).
+	Tenant("acme")
 
 idx := ft.VisitResource("orders")
 filagotest.AssertTableTotal(t, idx, 1)

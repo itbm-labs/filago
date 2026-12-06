@@ -30,21 +30,31 @@ type FilterClause struct {
 	Combiner string         // "and" | "or"
 }
 
+// RelationAggregate requests a relationship-level count, sum, avg, min, max, or exists column
+// loaded natively via go.laravel.com/model.
+type RelationAggregate struct {
+	Relation string
+	Column   string
+	Func     string // "count" | "sum" | "avg" | "min" | "max" | "exists"
+}
+
 // QuerySpec carries server-validated query inputs passed to Repository[T].Paginate.
 type QuerySpec struct {
-	TenantID      string
-	TabKey        string
-	Search        string
-	SearchColumns []string
-	Filters       []FilterClause
-	Sorts         []SortSpec
-	GroupBy       string
-	Pagination    string // "offset" | "cursor"
-	Page          int
-	PerPage       int
-	Cursor        string
-	Trashed       string // "" | "with" | "only"
-	EagerLoads    []string
+	TenantID       string
+	TabKey         string
+	Search         string
+	SearchColumns  []string
+	Filters        []FilterClause
+	Sorts          []SortSpec
+	GroupBy        string
+	Pagination     string // "offset" | "cursor"
+	Page           int
+	PerPage        int
+	Cursor         string
+	Trashed        string // "" | "with" | "only"
+	EagerLoads     []string
+	WithCounts     []string
+	WithAggregates []RelationAggregate
 }
 
 // AggregateRequest requests a column-level summary aggregate alongside a paginated query.
@@ -75,6 +85,46 @@ type Repository[T any] interface {
 	Restore(ctx context.Context, key string, tenantID string) error
 	ForceDelete(ctx context.Context, key string, tenantID string) error
 	Reorder(ctx context.Context, column string, orderedKeys []string, tenantID string) error
+}
+
+// TrashedFinder is optionally implemented by Repository[T] backends supporting soft deletes
+// so Restore, ForceDelete, and trashed row inspection can locate and identify soft-deleted records.
+type TrashedFinder[T any] interface {
+	FindTrashed(ctx context.Context, key string, tenantID string) (record T, isTrashed bool, err error)
+	IsTrashed(record T) bool
+}
+
+// PivotRepository is optionally implemented by many-to-many relation backends
+// (BelongsToMany, MorphToMany) to support Attach, Detach, and Sync operations.
+type PivotRepository[Parent, Child any] interface {
+	Attach(ctx context.Context, parent Parent, childKey string, pivot map[string]any) error
+	Detach(ctx context.Context, parent Parent, childKey string) error
+	Sync(ctx context.Context, parent Parent, childKeys []string) error
+}
+
+// AssociateRepository is optionally implemented by one-to-many / morph-many relation
+// backends to support Associate and Dissociate operations.
+type AssociateRepository[Parent, Child any] interface {
+	Associate(ctx context.Context, parent Parent, childKey string) error
+	Dissociate(ctx context.Context, parent Parent, childKey string) error
+}
+
+// FindIncludingTrashed locates a record by key even when soft-deleted if repo implements TrashedFinder[T].
+func FindIncludingTrashed[T any](ctx context.Context, repo Repository[T], key string, tenantID string) (T, bool, error) {
+	if tf, ok := repo.(TrashedFinder[T]); ok {
+		return tf.FindTrashed(ctx, key, tenantID)
+	}
+	rec, err := repo.Find(ctx, key, tenantID)
+	return rec, false, err
+}
+
+// IsRecordTrashed reports whether rec is currently soft-deleted.
+func IsRecordTrashed[T any](repo Repository[T], rec T) bool {
+	if tf, ok := repo.(TrashedFinder[T]); ok {
+		return tf.IsTrashed(rec)
+	}
+	val, exists := ReadPath(rec, "deleted_at")
+	return exists && !isNilValue(val)
 }
 
 // FieldAccessor maps dot-notation schema paths (e.g., "address.city") to typed

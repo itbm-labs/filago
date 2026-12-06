@@ -8,17 +8,22 @@ import (
 // EvalContext is allocated per HTTP request and passed to every dynamic closure.
 // Never store or share EvalContext across concurrent requests.
 type EvalContext struct {
-	Ctx       context.Context
-	Operation string // Full mounted chain, e.g., "edit", "create", "edit.createOption"
-	PanelID   string
-	TenantID  string
-	UserID    string
-	RecordKey string
-	Locale    string
-	Record    any // Typed record accessible via schema.RecordAs[T](ec)
-	State     map[string]any
-	Dirty     map[string]struct{}
-	Mutations map[string]any // Captures ec.Set(...) calls to compute reactive state_patch
+	Ctx          context.Context
+	Operation    string // Full mounted chain, e.g., "edit", "create", "edit.createOption"
+	PanelID      string
+	TenantID     string
+	UserID       string
+	RecordKey    string
+	Locale       string
+	Record       any // Typed record accessible via schema.RecordAs[T](ec)
+	State        map[string]any
+	Dirty        map[string]struct{}
+	Mutations    map[string]any // Captures ec.Set(...) calls to compute reactive state_patch
+	Parent       *EvalContext   // Enclosing EvalContext for repeater/builder/infolist items (enables "../" paths)
+	UploadStager TempUploadStager
+
+	currentPath       string
+	itemContainerPath string
 }
 
 // NewEvalContext initializes a per-request EvalContext with non-nil maps.
@@ -34,16 +39,34 @@ func NewEvalContext(ctx context.Context) *EvalContext {
 	}
 }
 
-// Get reads a value from ec.State using dot-notation (e.g., "shipping.city" or "items.{uuid}.qty").
+func (ec *EvalContext) resolveRelative(path string) (*EvalContext, string, bool) {
+	curr := ec
+	rem := path
+	for strings.HasPrefix(rem, "../") {
+		if curr == nil || curr.Parent == nil {
+			return nil, "", false
+		}
+		curr = curr.Parent
+		rem = strings.TrimPrefix(rem, "../")
+	}
+	if curr == nil || rem == "" {
+		return nil, "", false
+	}
+	return curr, rem, true
+}
+
+// Get reads a value from ec.State using dot-notation (e.g., "shipping.city" or "items.{uuid}.qty")
+// and supports "../" relative parent path prefixes when Parent is set.
 func (ec *EvalContext) Get(path string) any {
-	if ec == nil || ec.State == nil || path == "" {
+	target, resolved, ok := ec.resolveRelative(path)
+	if !ok || target.State == nil {
 		return nil
 	}
-	if v, ok := ec.State[path]; ok {
+	if v, exists := target.State[resolved]; exists {
 		return v
 	}
-	parts := strings.Split(path, ".")
-	var curr any = ec.State
+	parts := strings.Split(resolved, ".")
+	var curr any = target.State
 	for _, seg := range parts {
 		m, ok := curr.(map[string]any)
 		if !ok {
@@ -58,45 +81,54 @@ func (ec *EvalContext) Get(path string) any {
 	return curr
 }
 
-// Set mutates a dot-notation value in ec.State and records it in ec.Mutations
-// so reactive /_schema/evaluate calls emit targeted state_patch deltas.
+// Set mutates a dot-notation value in ec.State (supporting "../" parent prefixes)
+// and records it in Mutations so reactive /_schema/evaluate calls emit targeted state_patch deltas.
 func (ec *EvalContext) Set(path string, value any) {
-	if ec == nil || path == "" {
+	target, resolved, ok := ec.resolveRelative(path)
+	if !ok {
 		return
 	}
-	if ec.State == nil {
-		ec.State = make(map[string]any)
+	if target.State == nil {
+		target.State = make(map[string]any)
 	}
-	if ec.Mutations == nil {
-		ec.Mutations = make(map[string]any)
+	if target.Mutations == nil {
+		target.Mutations = make(map[string]any)
 	}
 
-	parts := strings.Split(path, ".")
+	parts := strings.Split(resolved, ".")
 	if len(parts) == 1 {
-		ec.State[path] = value
+		target.State[resolved] = value
 	} else {
-		curr := ec.State
-		for i := 0; i < len(parts)-1; i++ {
-			seg := parts[i]
-			next, ok := curr[seg].(map[string]any)
-			if !ok {
-				next = make(map[string]any)
-				curr[seg] = next
-			}
-			curr = next
+		_, flatExists := target.State[resolved]
+		if flatExists {
+			target.State[resolved] = value
 		}
-		curr[parts[len(parts)-1]] = value
+		_, hasRootMap := target.State[parts[0]].(map[string]any)
+		if !flatExists || hasRootMap {
+			curr := target.State
+			for i := 0; i < len(parts)-1; i++ {
+				seg := parts[i]
+				next, ok := curr[seg].(map[string]any)
+				if !ok {
+					next = make(map[string]any)
+					curr[seg] = next
+				}
+				curr = next
+			}
+			curr[parts[len(parts)-1]] = value
+		}
 	}
-	ec.Mutations[path] = value
+	target.Mutations[resolved] = value
 }
 
 // IsDirty reports whether path was modified by the user in the current reactive dispatch.
 func (ec *EvalContext) IsDirty(path string) bool {
-	if ec == nil || ec.Dirty == nil {
+	target, resolved, ok := ec.resolveRelative(path)
+	if !ok || target.Dirty == nil {
 		return false
 	}
-	_, ok := ec.Dirty[path]
-	return ok
+	_, exists := target.Dirty[resolved]
+	return exists
 }
 
 // RecordAs extracts the typed record T from EvalContext, handling both T and *T transparently.

@@ -99,25 +99,29 @@ const (
 
 // Action is an immutable, boot-configured server action evaluated lazily on /_action/mount and /_action/submit.
 type Action struct {
-	Name            string
-	Target          ActionTarget
-	Label           func(ec *schema.EvalContext) string
-	Icon            string
-	Color           string
-	URL             func(ec *schema.EvalContext) string
-	KeyBindings     []string
-	RequiresConfirm bool
-	Modal           *wire.ModalConfig
-	Schema          *schema.Blueprint // Evaluated ONLY on /_action/mount and /_action/submit
-	Authorize       func(ec *schema.EvalContext) bool
-	Visible         func(ec *schema.EvalContext) bool
-	FillForm        func(ec *schema.EvalContext) (map[string]any, error)
-	Before          func(ec *schema.EvalContext, formData map[string]any) error
-	Run             func(ec *schema.EvalContext, formData map[string]any) (Outcome, error)
-	After           func(ec *schema.EvalContext, formData map[string]any) error
-	BulkChunkSize   int
-	RunBulkChunk    func(ec *schema.EvalContext, recordKeys []string, formData map[string]any) error
-	SubActions      map[string]*Action // Nested modal actions keyed by "componentPath:actionName" or "actionName"
+	Name                    string
+	Target                  ActionTarget
+	Label                   func(ec *schema.EvalContext) string
+	Icon                    string
+	Color                   string
+	URL                     func(ec *schema.EvalContext) string
+	KeyBindings             []string
+	RequiresConfirm         bool
+	RequiresPasswordConfirm bool
+	Modal                   *wire.ModalConfig
+	Schema                  *schema.Blueprint // Evaluated ONLY on /_action/mount and /_action/submit
+	Authorize               func(ec *schema.EvalContext) bool
+	Visible                 func(ec *schema.EvalContext) bool
+	Disabled                func(ec *schema.EvalContext) bool
+	Badge                   func(ec *schema.EvalContext) string
+	BadgeColor              string
+	FillForm                func(ec *schema.EvalContext) (map[string]any, error)
+	Before                  func(ec *schema.EvalContext, formData map[string]any) error
+	Run                     func(ec *schema.EvalContext, formData map[string]any) (Outcome, error)
+	After                   func(ec *schema.EvalContext, formData map[string]any) error
+	BulkChunkSize           int
+	RunBulkChunk            func(ec *schema.EvalContext, recordKeys []string, formData map[string]any) error
+	SubActions              map[string]*Action // Nested modal actions keyed by "componentPath:actionName" or "actionName"
 }
 
 // New creates a new Action with sensible modal defaults.
@@ -189,9 +193,16 @@ func (a *Action) WithKeyBindings(bindings ...string) *Action {
 	return a
 }
 
+func (a *Action) ensureModal() *wire.ModalConfig {
+	if a.Modal == nil {
+		a.WithModal(wire.ModalConfig{Heading: a.resolveLabel(nil)})
+	}
+	return a.Modal
+}
+
 func (a *Action) RequiresConfirmation(heading, description string) *Action {
 	a.RequiresConfirm = true
-	a.Modal = &wire.ModalConfig{
+	return a.WithModal(wire.ModalConfig{
 		Heading:      heading,
 		Description:  description,
 		Width:        "md",
@@ -199,12 +210,80 @@ func (a *Action) RequiresConfirmation(heading, description string) *Action {
 		CancelLabel:  "Cancel",
 		CloseByClick: false,
 		A11yRole:     "alertdialog",
+	})
+}
+
+// RequiresPasswordConfirmation enables confirmation modal semantics and ensures
+// the action's modal schema contains a required current_password field.
+func (a *Action) RequiresPasswordConfirmation() *Action {
+	a.RequiresConfirm = true
+	a.RequiresPasswordConfirm = true
+	if a.Modal == nil {
+		a.WithModal(wire.ModalConfig{
+			Heading:      "Confirm password",
+			Description:  "Please enter your current password to confirm this action.",
+			Icon:         "heroicon-o-lock-closed",
+			IconColor:    "warning",
+			Width:        "md",
+			SubmitLabel:  "Confirm",
+			CancelLabel:  "Cancel",
+			CloseByClick: false,
+			A11yRole:     "alertdialog",
+		})
+	} else {
+		if a.Modal.Icon == "" {
+			a.Modal.Icon = "heroicon-o-lock-closed"
+		}
+		if a.Modal.IconColor == "" {
+			a.Modal.IconColor = "warning"
+		}
+		a.Modal.CloseByClick = false
+		if a.Modal.A11yRole == "" || a.Modal.A11yRole == "dialog" {
+			a.Modal.A11yRole = "alertdialog"
+		}
 	}
+	a.ensurePasswordField()
 	return a
+}
+
+func (a *Action) ensurePasswordField() {
+	pwField := schema.TextInput("current_password").
+		Label("Current Password").
+		Password(true).
+		Required()
+	if a.Schema == nil {
+		a.Schema = schema.NewBlueprint(pwField)
+		return
+	}
+	if _, exists := a.Schema.ReactiveByPath("current_password"); !exists {
+		nodes := append([]schema.Node(nil), a.Schema.Nodes()...)
+		nodes = append(nodes, pwField)
+		a.Schema = schema.NewBlueprint(nodes...)
+	}
 }
 
 func (a *Action) WithModal(cfg wire.ModalConfig) *Action {
 	c := cfg
+	if a.Modal != nil {
+		if c.Icon == "" {
+			c.Icon = a.Modal.Icon
+		}
+		if c.IconColor == "" {
+			c.IconColor = a.Modal.IconColor
+		}
+		if !c.SlideOver {
+			c.SlideOver = a.Modal.SlideOver
+		}
+		if !c.StickyHeader {
+			c.StickyHeader = a.Modal.StickyHeader
+		}
+		if !c.StickyFooter {
+			c.StickyFooter = a.Modal.StickyFooter
+		}
+		if len(c.ExtraFooterActions) == 0 && len(a.Modal.ExtraFooterActions) > 0 {
+			c.ExtraFooterActions = append([]wire.ActionDescriptor(nil), a.Modal.ExtraFooterActions...)
+		}
+	}
 	if c.Width == "" {
 		c.Width = "lg"
 	}
@@ -217,20 +296,58 @@ func (a *Action) WithModal(cfg wire.ModalConfig) *Action {
 	if c.A11yRole == "" {
 		c.A11yRole = "dialog"
 	}
+	if len(c.ExtraFooterActions) > 0 {
+		c.ExtraFooterActions = append([]wire.ActionDescriptor(nil), c.ExtraFooterActions...)
+	}
 	a.Modal = &c
 	return a
 }
 
-func (a *Action) SlideOver() *Action {
-	if a.Modal == nil {
-		a.WithModal(wire.ModalConfig{Heading: a.resolveLabel(nil)})
+// WithModalIcon sets the icon and semantic color displayed in the action modal header.
+func (a *Action) WithModalIcon(icon, color string) *Action {
+	m := a.ensureModal()
+	m.Icon = icon
+	m.IconColor = color
+	return a
+}
+
+// WithStickyModalHeader keeps the modal header pinned while modal content scrolls.
+func (a *Action) WithStickyModalHeader(v ...bool) *Action {
+	sticky := true
+	if len(v) > 0 {
+		sticky = v[0]
 	}
-	a.Modal.SlideOver = true
+	a.ensureModal().StickyHeader = sticky
+	return a
+}
+
+// WithStickyModalFooter keeps the modal footer pinned while modal content scrolls.
+func (a *Action) WithStickyModalFooter(v ...bool) *Action {
+	sticky := true
+	if len(v) > 0 {
+		sticky = v[0]
+	}
+	a.ensureModal().StickyFooter = sticky
+	return a
+}
+
+// WithExtraModalFooterActions appends secondary action descriptors to the modal footer.
+func (a *Action) WithExtraModalFooterActions(actions ...wire.ActionDescriptor) *Action {
+	m := a.ensureModal()
+	m.ExtraFooterActions = append(m.ExtraFooterActions, actions...)
+	return a
+}
+
+func (a *Action) SlideOver() *Action {
+	a.ensureModal().SlideOver = true
 	return a
 }
 
 func (a *Action) WithSchema(bp *schema.Blueprint) *Action {
 	a.Schema = bp
+	if a.RequiresPasswordConfirm {
+		a.ensurePasswordField()
+	}
 	if a.Modal == nil {
 		a.WithModal(wire.ModalConfig{Heading: a.resolveLabel(nil)})
 	}
@@ -244,6 +361,24 @@ func (a *Action) WithAuthorize(fn func(*schema.EvalContext) bool) *Action {
 
 func (a *Action) WithVisible(fn func(*schema.EvalContext) bool) *Action {
 	a.Visible = fn
+	return a
+}
+
+// WithDisabled configures a per-request predicate controlling whether the action button is disabled.
+func (a *Action) WithDisabled(fn func(*schema.EvalContext) bool) *Action {
+	a.Disabled = fn
+	return a
+}
+
+// WithBadge configures a per-request predicate returning a badge label rendered on the action button.
+func (a *Action) WithBadge(fn func(*schema.EvalContext) string) *Action {
+	a.Badge = fn
+	return a
+}
+
+// WithBadgeColor sets the semantic color token for the action button badge.
+func (a *Action) WithBadgeColor(color string) *Action {
+	a.BadgeColor = color
 	return a
 }
 
@@ -310,7 +445,14 @@ func (a *Action) Descriptor(ec *schema.EvalContext) (wire.ActionDescriptor, bool
 		Icon:        a.Icon,
 		Color:       a.Color,
 		OpensModal:  a.OpensModal(),
+		BadgeColor:  a.BadgeColor,
 		KeyBindings: a.KeyBindings,
+	}
+	if a.Disabled != nil {
+		desc.Disabled = a.Disabled(ec)
+	}
+	if a.Badge != nil {
+		desc.Badge = a.Badge(ec)
 	}
 	if a.URL != nil {
 		desc.URL = a.URL(ec)
@@ -342,6 +484,9 @@ func (a *Action) resolvedModal(ec *schema.EvalContext) wire.ModalConfig {
 		}
 		if m.A11yRole == "" {
 			m.A11yRole = "dialog"
+		}
+		if len(m.ExtraFooterActions) > 0 {
+			m.ExtraFooterActions = append([]wire.ActionDescriptor(nil), m.ExtraFooterActions...)
 		}
 		return m
 	}

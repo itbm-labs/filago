@@ -24,45 +24,52 @@ var (
 
 // Panel is an immutable-after-Boot() administration panel configuration and router host.
 type Panel struct {
-	id                   string
-	path                 string
-	domain               string
-	brandName            string
-	brandLogo            string
-	favicon              string
-	viteTheme            string
-	locale               string
-	dir                  string
-	darkMode             string
-	colors               wire.ColorPalette
-	layout               wire.LayoutConfig
-	unsavedChangesAlerts bool
-	databaseTransactions bool
-	loginOn              bool
-	registrationOn       bool
-	passwordResetOn      bool
-	emailVerificationOn  bool
-	profileOn            bool
-	mfaOn                bool
-	searchOn             bool
+	id                        string
+	path                      string
+	domain                    string
+	brandName                 string
+	brandLogo                 string
+	favicon                   string
+	viteTheme                 string
+	locale                    string
+	dir                       string
+	darkMode                  string
+	colors                    wire.ColorPalette
+	layout                    wire.LayoutConfig
+	subNavigationPosition     string
+	unsavedChangesAlerts      bool
+	databaseTransactions      bool
+	databaseNotifications     bool
+	notificationsPollInterval string
+	loginOn                   bool
+	registrationOn            bool
+	passwordResetOn           bool
+	emailVerificationOn       bool
+	profileOn                 bool
+	mfaOn                     bool
+	searchOn                  bool
 
 	userResolver UserResolver
+	authProvider AuthProvider
 	tenant       TenantProvider
 	signer       ContextSigner
 	uploadStager schema.TempUploadStager
 	broadcaster  notify.Broadcaster
 	middleware   []Middleware
 
-	clusters      []Cluster
-	clusterMap    map[string]Cluster
-	resources     []RegisteredResource
-	resourceMap   map[string]RegisteredResource
-	pages         []Page
-	pageMap       map[string]Page
-	widgets       []widget.Widget
-	userMenuItems []wire.UserMenuItem
-	plugins       []Plugin
-	renderHooks   map[string][]RenderHookFunc
+	clusters         []Cluster
+	clusterMap       map[string]Cluster
+	resources        []RegisteredResource
+	resourceMap      map[string]RegisteredResource
+	pages            []Page
+	pageMap          map[string]Page
+	widgets          []widget.Widget
+	userMenuItems    []wire.UserMenuItem
+	tenantMenuItems  []wire.UserMenuItem
+	navigationItems  []wire.NavItem
+	navigationGroups map[string]NavGroupConfig
+	plugins          []Plugin
+	renderHooks      map[string][]RenderHookFunc
 
 	booted atomic.Bool
 }
@@ -89,11 +96,12 @@ func NewPanel(id string) *Panel {
 			SidebarCollapsible: true,
 			SPAPrefetch:        true,
 		},
-		broadcaster: notify.NewLaravelBroadcaster(),
-		clusterMap:  make(map[string]Cluster),
-		resourceMap: make(map[string]RegisteredResource),
-		pageMap:     make(map[string]Page),
-		renderHooks: make(map[string][]RenderHookFunc),
+		broadcaster:      notify.NewLaravelBroadcaster(),
+		clusterMap:       make(map[string]Cluster),
+		resourceMap:      make(map[string]RegisteredResource),
+		pageMap:          make(map[string]Page),
+		navigationGroups: make(map[string]NavGroupConfig),
+		renderHooks:      make(map[string][]RenderHookFunc),
 	}
 }
 
@@ -112,6 +120,7 @@ func (p *Panel) Signer() ContextSigner                 { return p.signer }
 func (p *Panel) UploadStager() schema.TempUploadStager { return p.uploadStager }
 func (p *Panel) Broadcaster() notify.Broadcaster       { return p.broadcaster }
 func (p *Panel) TenantProvider() TenantProvider        { return p.tenant }
+func (p *Panel) AuthProvider() AuthProvider            { return p.authProvider }
 func (p *Panel) WidgetsList() []widget.Widget          { return p.widgets }
 func (p *Panel) IsBooted() bool                        { return p.booted.Load() }
 
@@ -271,9 +280,37 @@ func (p *Panel) UserResolver(fn UserResolver) *Panel {
 	return p
 }
 
+// WithAuthProvider attaches a native AuthProvider powering panel login, logout,
+// registration, password reset, email verification, profile, and MFA routes.
+func (p *Panel) WithAuthProvider(provider AuthProvider) *Panel {
+	p.assertMutable()
+	p.authProvider = provider
+	return p
+}
+
 func (p *Panel) Tenant(provider TenantProvider) *Panel {
 	p.assertMutable()
 	p.tenant = provider
+	return p
+}
+
+// SubNavigationPosition configures where record/cluster sub-navigation renders ("start" | "end" | "top").
+func (p *Panel) SubNavigationPosition(pos string) *Panel {
+	p.assertMutable()
+	switch strings.ToLower(strings.TrimSpace(pos)) {
+	case "start", "end", "top":
+		p.subNavigationPosition = strings.ToLower(strings.TrimSpace(pos))
+	}
+	return p
+}
+
+// DatabaseNotifications enables the database notification bell drawer and optional polling interval (e.g. "30s").
+func (p *Panel) DatabaseNotifications(enabled bool, pollInterval ...string) *Panel {
+	p.assertMutable()
+	p.databaseNotifications = enabled
+	if len(pollInterval) > 0 {
+		p.notificationsPollInterval = strings.TrimSpace(pollInterval[0])
+	}
 	return p
 }
 
@@ -328,6 +365,31 @@ func (p *Panel) Widgets(widgets ...widget.Widget) *Panel {
 func (p *Panel) UserMenuItems(items ...wire.UserMenuItem) *Panel {
 	p.assertMutable()
 	p.userMenuItems = append(p.userMenuItems, items...)
+	return p
+}
+
+// TenantMenuItems appends custom items to the multi-tenant workspace dropdown menu.
+func (p *Panel) TenantMenuItems(items ...wire.UserMenuItem) *Panel {
+	p.assertMutable()
+	p.tenantMenuItems = append(p.tenantMenuItems, items...)
+	return p
+}
+
+// NavigationItems appends static or external navigation links to the panel navigation.
+func (p *Panel) NavigationItems(items ...wire.NavItem) *Panel {
+	p.assertMutable()
+	p.navigationItems = append(p.navigationItems, items...)
+	return p
+}
+
+// NavigationGroups configures icons, collapsibility, collapsed defaults, and ordering for navigation groups.
+func (p *Panel) NavigationGroups(groups ...NavGroupConfig) *Panel {
+	p.assertMutable()
+	for _, g := range groups {
+		if g.Label != "" {
+			p.navigationGroups[g.Label] = g
+		}
+	}
 	return p
 }
 

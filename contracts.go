@@ -41,6 +41,45 @@ type TenantProvider interface {
 	CanAccessTenant(ctx context.Context, user PanelUser, tenantID string) bool
 }
 
+// TenantRegistrar is optionally implemented by a TenantProvider to allow authenticated
+// users to create new tenants via GET/POST {path}/tenants/new.
+type TenantRegistrar interface {
+	RegisterTenantSchema() *schema.Blueprint
+	CreateTenant(ctx context.Context, user PanelUser, state map[string]any) (Tenant, error)
+}
+
+// TenantProfileProvider is optionally implemented by a TenantProvider to expose
+// tenant profile settings at GET/PUT {base}/tenant-profile.
+type TenantProfileProvider interface {
+	TenantProfileSchema() *schema.Blueprint
+	HydrateTenant(ctx context.Context, tenant Tenant) (map[string]any, error)
+	UpdateTenant(ctx context.Context, tenant Tenant, state map[string]any) error
+}
+
+// TenantBillingProvider is optionally implemented by a TenantProvider to expose
+// a tenant billing link and enforce active subscription access in Panel middleware.
+type TenantBillingProvider interface {
+	BillingURL(ctx context.Context, tenant Tenant) string
+	EnsureSubscribed(r *web.Request, tenant Tenant) *web.Response
+}
+
+// SubdomainTenantProvider is optionally implemented by a TenantProvider to mount
+// tenant-scoped panel routes on a subdomain pattern (e.g. "{tenant}.example.com")
+// without a path slug prefix.
+type SubdomainTenantProvider interface {
+	TenantDomainPattern() string
+}
+
+// NavGroupConfig configures icon, collapsibility, initial collapsed state, and sort order
+// for a named navigation group on a Panel.
+type NavGroupConfig struct {
+	Label       string
+	Icon        string
+	Collapsible bool
+	Collapsed   bool
+	Sort        int
+}
+
 // RegisteredResource is the non-generic runtime interface stored by Panel so
 // heterogeneous Resource[T] types coexist without Go generic slice covariance issues.
 type RegisteredResource interface {
@@ -69,6 +108,39 @@ type RegisteredResource interface {
 	ReorderTable(ctx context.Context, user PanelUser, tenantID string, orderedKeys []string) error
 }
 
+// RecordSchemaResolver is optionally implemented by RegisteredResource to return
+// the loaded typed record alongside the schema Blueprint and hydrated state so
+// schema.RecordAs[T](ec) works during /_schema/evaluate, /_schema/options, and
+// /_schema/validate-step sub-protocol calls.
+type RecordSchemaResolver interface {
+	ResolveSchemaWithRecord(ctx context.Context, op string, recordKey string) (*schema.Blueprint, map[string]any, any, error)
+}
+
+// RecordLoader is optionally implemented by RegisteredResource so sub-protocol
+// handlers can populate EvalContext.Record (including soft-deleted records).
+type RecordLoader interface {
+	LoadRecord(ctx context.Context, recordKey string) (any, error)
+}
+
+// BulkKeyResolver is optionally implemented by RegisteredResource to resolve all
+// matching record keys across every page for SelectAll bulk actions.
+type BulkKeyResolver interface {
+	ResolveBulkKeys(ctx context.Context, tenantID string, query *wire.TableQueryState) ([]string, error)
+}
+
+// RelationManagerLookup is optionally implemented by RegisteredResource so Panel
+// sub-protocol routes can look up a bound relation manager by key.
+type RelationManagerLookup interface {
+	RelationManagerByKey(key string) (RegisteredRelationManager, bool)
+}
+
+// RecordNavigationProvider is optionally implemented by RegisteredResource so
+// Panel breadcrumbs and record sub-navigation can inspect record titles and links.
+type RecordNavigationProvider interface {
+	RecordTitleByKey(ctx context.Context, recordKey string) string
+	RecordSubNavigationByKey(ctx context.Context, recordKey string, baseURL string) ([]wire.NavItem, bool)
+}
+
 // RegisteredRelationManager is the non-generic wrapper for RelationManager[Parent, Child].
 type RegisteredRelationManager interface {
 	Key() string
@@ -77,6 +149,17 @@ type RegisteredRelationManager interface {
 	CanViewForParent(ctx context.Context, parent any) bool
 	ResolveTable(ctx context.Context, parentKey string) (*table.Blueprint, error)
 	ExecuteTable(ctx context.Context, parentKey string, params table.RequestParams) (wire.TablePayload, error)
+}
+
+// InteractiveRelationManager extends RegisteredRelationManager with full CRUD actions,
+// reactive modal schemas, inline cell mutations, drag-and-drop reordering, and bulk key resolution.
+type InteractiveRelationManager interface {
+	RegisteredRelationManager
+	ResolveAction(ctx context.Context, parentKey string, stack []wire.MountFrame) (*action.Action, error)
+	ResolveSchema(ctx context.Context, parentKey string, op string, recordKey string) (*schema.Blueprint, map[string]any, any, error)
+	MutateTableCell(ctx context.Context, user PanelUser, tenantID string, parentKey string, req wire.TableCellMutationRequest) table.CellMutationResult
+	ReorderTable(ctx context.Context, user PanelUser, tenantID string, parentKey string, orderedKeys []string) error
+	ResolveBulkKeys(ctx context.Context, tenantID string, parentKey string, query *wire.TableQueryState) ([]string, error)
 }
 
 // Page defines a custom page mounted inside a Panel.
@@ -91,6 +174,25 @@ type Page interface {
 // ClusteredPage is optionally implemented by Pages belonging to a Cluster.
 type ClusteredPage interface {
 	Cluster() string
+}
+
+// ActionablePage is optionally implemented by Pages (including Dashboards) that
+// expose lazy header or modal Actions resolved through /_action/mount and /_action/submit.
+type ActionablePage interface {
+	Actions() []*action.Action
+}
+
+// FormPage is optionally implemented by custom Pages that render and accept POST
+// submissions for a schema.Blueprint form (e.g. settings pages).
+type FormPage interface {
+	FormSchema() *schema.Blueprint
+	HandleSubmit(r *web.Request) *web.Response
+}
+
+// PageSchemaResolver is optionally implemented by Pages exposing reactive schemas
+// (such as custom form pages or dashboard filter forms) to /_schema/* sub-protocols.
+type PageSchemaResolver interface {
+	ResolvePageSchema(ctx context.Context, op string) (*schema.Blueprint, map[string]any, error)
 }
 
 // Cluster groups related Resources and Pages under a shared URL prefix,
@@ -135,6 +237,7 @@ const (
 	ctxKeyTenant
 	ctxKeySessionID
 	ctxKeyParentKey
+	ctxKeyParentRecord
 )
 
 // CurrentPanel returns the active *Panel attached to the request context.
@@ -176,6 +279,13 @@ func CurrentParentKey(ctx context.Context) string {
 	return s
 }
 
+// CurrentParentRecord returns the loaded parent record attached during RelationManager
+// execution, if available.
+func CurrentParentRecord(ctx context.Context) (any, bool) {
+	v := ctx.Value(ctxKeyParentRecord)
+	return v, v != nil
+}
+
 func withRequestContext(r *web.Request, p *Panel, user PanelUser, tenant Tenant, sessionID string) *web.Request {
 	ctx := r.Context()
 	ctx = context.WithValue(ctx, ctxKeyPanel, p)
@@ -193,4 +303,11 @@ func withParentKey(r *web.Request, parentKey string) *web.Request {
 	}
 	ctx := context.WithValue(r.Context(), ctxKeyParentKey, parentKey)
 	return r.WithContext(ctx)
+}
+
+func withParentRecord(ctx context.Context, parent any) context.Context {
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ctxKeyParentRecord, parent)
 }

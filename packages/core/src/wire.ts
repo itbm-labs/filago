@@ -12,11 +12,23 @@ export interface SharedProps {
   panel: PanelConfig;
   auth: AuthProps;
   navigation: NavGroup[];
+  sub_navigation?: NavItem[];
   user_menu?: UserMenuItem[];
   breadcrumbs?: Breadcrumb[];
   cluster?: ClusterNav;
   render_hooks?: Record<string, RenderHookEntry[]>;
   flash_notifications?: Notification[];
+}
+
+export interface AuthURLConfig {
+  login?: string;
+  logout?: string;
+  register?: string;
+  password_reset?: string;
+  email_verify?: string;
+  email_verify_resend?: string;
+  profile?: string;
+  mfa?: string;
 }
 
 export interface PanelConfig {
@@ -31,9 +43,14 @@ export interface PanelConfig {
   dark_mode: 'system' | 'light' | 'dark';
   colors: ColorPalette;
   layout: LayoutConfig;
+  sub_navigation_position?: 'start' | 'end' | 'top';
   unsaved_changes_alerts?: boolean;
+  database_notifications?: boolean;
+  notifications_poll_interval?: string;
+  unread_notifications_count?: number;
   global_search_url?: string;
   upload_stage_url?: string;
+  auth_urls?: AuthURLConfig;
   reverb: ReverbConfig;
 }
 
@@ -61,6 +78,12 @@ export interface AuthProps {
   user?: UserSummary;
   tenant?: TenantSummary;
   tenants?: TenantSummary[];
+  tenant_registration_url?: string;
+  tenant_profile_url?: string;
+  tenant_billing_url?: string;
+  tenant_menu?: UserMenuItem[];
+  profile_url?: string;
+  logout_url?: string;
 }
 
 export interface UserSummary {
@@ -77,7 +100,9 @@ export interface TenantSummary {
 
 export interface NavGroup {
   group?: string;
+  icon?: string;
   collapsible: boolean;
+  collapsed?: boolean;
   items: NavItem[];
 }
 
@@ -86,6 +111,8 @@ export interface NavItem {
   url: string;
   icon?: string;
   active: boolean;
+  external?: boolean;
+  open_in_new_tab?: boolean;
   badge?: NavBadge;
 }
 
@@ -191,6 +218,7 @@ export interface SchemaEvalRequest {
   trigger_path: string;
   trigger_event: 'change' | 'blur';
   dirty_paths?: string[];
+  prev_state?: Record<string, unknown>;
   state: Record<string, unknown>;
 }
 
@@ -201,6 +229,20 @@ export interface SchemaEvalResponse {
   node_patches?: Record<string, NodePatch>;
   errors?: Record<string, string[]>;
   a11y_announcements?: string[];
+}
+
+export interface WizardValidateRequest {
+  wire_version: string;
+  context_token: string;
+  wizard_id: string;
+  step_index: number;
+  state: Record<string, unknown>;
+}
+
+export interface WizardValidateResponse {
+  wire_version: string;
+  valid: boolean;
+  errors?: Record<string, string[]>;
 }
 
 export interface SchemaOptionsResponse {
@@ -216,17 +258,34 @@ export interface NodePatch {
   helper_text?: string;
   options?: SelectOption[];
   options_append?: SelectOption[];
+  clear_options?: boolean;
   props_patch?: Record<string, unknown>;
+  children?: SchemaNode[];
 }
 
 // -----------------------------------------------------------------------------
 // Table Payload & Inline Cell Mutations
 // -----------------------------------------------------------------------------
 
+export interface TableEmptyState {
+  heading: string;
+  description?: string;
+  icon?: string;
+  actions?: ActionDescriptor[];
+}
+
 export interface TablePayload {
   table_id: string;
   context_token: string;
   persist_session: boolean;
+  defer_loading?: boolean;
+  defer_filters?: boolean;
+  striped?: boolean;
+  poll_interval?: string;
+  select_all_across_pages?: boolean;
+  deselect_after_bulk?: boolean;
+  hidden_columns?: string[];
+  empty_state?: TableEmptyState;
   card_grid?: ResponsiveSpan;
   reorderable: ReorderConfig;
   tabs?: TableTab[];
@@ -288,12 +347,18 @@ export interface TableColumn {
   toggleable: boolean;
   visible: boolean;
   copyable?: boolean;
+  align?: 'start' | 'center' | 'end';
+  wrap?: boolean;
   props?: Record<string, unknown>;
+  children?: TableColumn[];
 }
 
 export interface TableRow {
   key: string;
   group?: string;
+  url?: string;
+  record_action?: string;
+  trashed?: boolean;
   cells: Record<string, CellValue>;
   actions?: ActionDescriptor[];
 }
@@ -311,8 +376,12 @@ export interface CellValue {
   badge_color?: string;
   icon?: string;
   url?: string;
+  open_in_new_tab?: boolean;
   tooltip?: string;
   description?: string;
+  description_above?: string;
+  description_below?: string;
+  extra?: Record<string, unknown>;
 }
 
 export interface SummaryItem {
@@ -367,6 +436,9 @@ export interface ActionDescriptor {
   color?: string;
   url?: string;
   opens_modal: boolean;
+  disabled?: boolean;
+  badge?: string;
+  badge_color?: string;
   key_bindings?: string[];
   a11y_label?: string;
   group?: ActionDescriptor[];
@@ -383,6 +455,8 @@ export interface ActionMountRequest {
   context_token: string;
   mount_stack: MountFrame[];
   bulk_record_keys?: string[];
+  select_all?: boolean;
+  table_query?: TableQueryState;
 }
 
 export interface ActionMountResponse {
@@ -396,12 +470,17 @@ export interface ActionMountResponse {
 export interface ModalConfig {
   heading: string;
   description?: string;
+  icon?: string;
+  icon_color?: string;
   width: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | 'screen';
   slide_over: boolean;
+  sticky_header?: boolean;
+  sticky_footer?: boolean;
   submit_label: string;
   cancel_label: string;
   close_by_click: boolean;
   a11y_role: 'dialog' | 'alertdialog';
+  extra_footer_actions?: ActionDescriptor[];
 }
 
 export interface ActionSubmitRequest {
@@ -409,6 +488,8 @@ export interface ActionSubmitRequest {
   action_token: string;
   mount_stack: MountFrame[];
   bulk_record_keys?: string[];
+  select_all?: boolean;
+  table_query?: TableQueryState;
   state?: Record<string, unknown>;
 }
 
@@ -481,9 +562,11 @@ export interface JobProgressEvent {
   label: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
   processed_rows: number;
+  successful_rows?: number;
   total_rows: number;
   failed_rows: number;
   download_url: string | null;
+  failed_rows_url?: string | null;
 }
 
 export interface NotificationReceivedEvent {

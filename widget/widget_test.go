@@ -2,8 +2,17 @@ package widget_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/inertia"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
 	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/table"
@@ -46,20 +55,29 @@ func TestConcurrentWidgetEvaluationAndAuthorization(t *testing.T) {
 	}
 	tblRepo := data.NewMemoryRepository(data.MemoryConfig[miniRow]{KeyOf: func(r miniRow) string { return r.ID }}, miniRow{ID: "1", Name: "Alpha"})
 	tblBP := table.NewBuilder[miniRow]("latest_items").Columns(table.TextColumn("name")).Build()
-	tblWidget := widget.NewTableWidget("latest_items", "Latest Items", tblBP, tblRepo).WithSort(3)
+	tblWidget := widget.NewTableWidget("latest_items", "Latest Items", tblBP, tblRepo).WithSort(3).WithPollInterval("15s")
+	customWidget := widget.NewCustom("activity_feed", "ActivityFeed", func(_ context.Context, _ map[string]any) (any, error) {
+		return map[string]any{"items": 4}, nil
+	}).WithSort(4).WithPollInterval("60s")
 
-	payloads, err := widget.EvaluateAll(context.Background(), []widget.Widget{stats, chart, hidden, tblWidget}, map[string]any{"range": "7d"})
+	payloads, err := widget.EvaluateAll(context.Background(), []widget.Widget{stats, chart, hidden, tblWidget, customWidget}, map[string]any{"range": "7d"})
 	if err != nil {
 		t.Fatalf("EvaluateAll: %v", err)
 	}
-	if len(payloads) != 3 {
-		t.Fatalf("expected 3 authorized widgets, got %d", len(payloads))
+	if len(payloads) != 4 {
+		t.Fatalf("expected 4 authorized widgets, got %d", len(payloads))
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 2 fetch calls (hidden excluded), got %d", calls.Load())
 	}
-	if payloads[0].ID != "orders_chart" || payloads[1].ID != "revenue_stats" || payloads[2].ID != "latest_items" {
+	if payloads[0].ID != "orders_chart" || payloads[1].ID != "revenue_stats" || payloads[2].ID != "latest_items" || payloads[3].ID != "activity_feed" {
 		t.Fatalf("unexpected sort order: %+v", payloads)
+	}
+	if payloads[2].PollInterval != "15s" {
+		t.Fatalf("expected TableWidget PollInterval=15s, got %q", payloads[2].PollInterval)
+	}
+	if payloads[3].PollInterval != "60s" {
+		t.Fatalf("expected CustomWidget PollInterval=60s, got %q", payloads[3].PollInterval)
 	}
 
 	// BuildInertiaProps separates deferred widgets cleanly.
@@ -74,5 +92,96 @@ func TestConcurrentWidgetEvaluationAndAuthorization(t *testing.T) {
 	immediate := props["widgets"].([]wire.WidgetPayload)
 	if len(immediate) != 1 || immediate[0].ID != "orders_chart" {
 		t.Fatalf("expected 1 immediate widget orders_chart, got %+v", immediate)
+	}
+}
+
+func TestDeferredWidgetRescueAndLivePropsInertiaIntegration(t *testing.T) {
+	liveStats := widget.NewStatsOverview("live_stats", func(_ context.Context, _ map[string]any) ([]wire.StatItem, error) {
+		return []wire.StatItem{widget.Stat("Active", "42")}, nil
+	}).WithSort(1).WithLiveEvents("filago.resource.changed")
+
+	failingDeferred := widget.NewChart("broken_chart", "Broken Chart", func(_ context.Context, _ map[string]any) (wire.ChartPayload, error) {
+		return wire.ChartPayload{}, errors.New("upstream analytics timeout")
+	}).WithSort(2).WithDefer(true).WithLiveEvents("filago.orders.updated", "filago.resource.changed")
+
+	widgets := []widget.Widget{liveStats, failingDeferred}
+	const panelChannel = "filago.admin.tenant.acme.broadcast"
+
+	client := laraveltest.New(t, laravel.Options{
+		Config: laraveltest.Config(),
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(inertia.Middleware{})
+		},
+		Routes: laravel.Routes{
+			Web: func(r *routing.Router, _ *config.Config) {
+				r.Get("/dashboard", func(req *web.Request) *web.Response {
+					props, err := widget.BuildInertiaPropsWithLive(req.Context(), widgets, map[string]any{}, panelChannel)
+					if err != nil {
+						return web.Fail(err)
+					}
+					return inertia.Render("Filago/Dashboard", props)
+				})
+			},
+		},
+	})
+
+	type inertiaPage struct {
+		Component     string              `json:"component"`
+		Props         map[string]any      `json:"props"`
+		DeferredProps map[string][]string `json:"deferredProps"`
+		RescuedProps  []string            `json:"rescuedProps"`
+		LiveProps     map[string]struct {
+			Listeners []struct {
+				Channel struct {
+					Name string `json:"name"`
+					Type string `json:"type"`
+				} `json:"channel"`
+				Events []string `json:"events"`
+			} `json:"listeners"`
+		} `json:"liveProps"`
+	}
+
+	// 1. Initial Inertia visit includes immediate live widget, defers broken_chart, and wires LiveOn for both.
+	initial := client.WithHeader("X-Inertia", "true").Get("/dashboard")
+	initial.AssertOK()
+
+	var page inertiaPage
+	if err := json.Unmarshal([]byte(initial.Body), &page); err != nil {
+		t.Fatalf("unmarshal initial Inertia page: %v body=%s", err, initial.Body)
+	}
+	if len(page.DeferredProps["widgets"]) != 1 || page.DeferredProps["widgets"][0] != "widget_broken_chart" {
+		t.Fatalf("expected widget_broken_chart deferred, got %+v", page.DeferredProps)
+	}
+
+	widgetsLive, ok := page.LiveProps["widgets"]
+	if !ok || len(widgetsLive.Listeners) != 1 {
+		t.Fatalf("expected liveProps.widgets listener, got %+v", page.LiveProps)
+	}
+	if widgetsLive.Listeners[0].Channel.Name != panelChannel || widgetsLive.Listeners[0].Channel.Type != "private" {
+		t.Fatalf("unexpected liveProps.widgets channel: %+v", widgetsLive.Listeners[0].Channel)
+	}
+	if len(widgetsLive.Listeners[0].Events) != 1 || widgetsLive.Listeners[0].Events[0] != "filago.resource.changed" {
+		t.Fatalf("unexpected liveProps.widgets events: %+v", widgetsLive.Listeners[0].Events)
+	}
+
+	deferredLive, ok := page.LiveProps["widget_broken_chart"]
+	if !ok || len(deferredLive.Listeners) != 1 || len(deferredLive.Listeners[0].Events) != 2 {
+		t.Fatalf("expected liveProps.widget_broken_chart with 2 events, got %+v", page.LiveProps)
+	}
+
+	// 2. Partial reload for the failing deferred widget is rescued instead of returning 500.
+	partial := client.
+		WithHeader("X-Inertia", "true").
+		WithHeader("X-Inertia-Partial-Component", "Filago/Dashboard").
+		WithHeader("X-Inertia-Partial-Data", "widget_broken_chart").
+		Get("/dashboard")
+	partial.AssertOK()
+
+	var partialPage inertiaPage
+	if err := json.Unmarshal([]byte(partial.Body), &partialPage); err != nil {
+		t.Fatalf("unmarshal partial Inertia page: %v", err)
+	}
+	if len(partialPage.RescuedProps) != 1 || partialPage.RescuedProps[0] != "widget_broken_chart" {
+		t.Fatalf("expected widget_broken_chart in rescuedProps, got %+v", partialPage.RescuedProps)
 	}
 }

@@ -2,29 +2,121 @@ package filago
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/filago/action"
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/notify"
 	"github.com/itbm-labs/filago/schema"
+	"github.com/itbm-labs/filago/security"
 	"github.com/itbm-labs/filago/table"
 	"github.com/itbm-labs/filago/widget"
 	"github.com/itbm-labs/filago/wire"
 )
 
-// CustomPageBuilder simplifies registering custom Inertia pages inside a Panel.
+const rootPageClaimKey = "_root"
+
+func pageClaimKey(slug string) string {
+	s := strings.Trim(slug, "/")
+	if s == "" {
+		return rootPageClaimKey
+	}
+	return s
+}
+
+func pageSlugFromClaim(claim string) string {
+	if claim == rootPageClaimKey {
+		return ""
+	}
+	return strings.Trim(claim, "/")
+}
+
+func signPageContextToken(r *web.Request, pageSlug, op string) string {
+	p, ok := CurrentPanel(r.Context())
+	if !ok || p.signer == nil {
+		return ""
+	}
+	uid := ""
+	if u, ok := CurrentUser(r.Context()); ok {
+		uid = u.FilagoID()
+	}
+	tok, _ := p.signer.Sign(security.ContextClaims{
+		PanelID:   p.id,
+		TenantID:  CurrentTenantID(r.Context()),
+		UserID:    uid,
+		SessionID: CurrentSessionID(r.Context()),
+		Page:      pageClaimKey(pageSlug),
+		Operation: op,
+	})
+	return tok
+}
+
+func evaluatePageActionDescriptors(ctx context.Context, acts []*action.Action, op string) []wire.ActionDescriptor {
+	if len(acts) == 0 {
+		return nil
+	}
+	ec := schema.NewEvalContext(ctx)
+	ec.Operation = op
+	ec.TenantID = CurrentTenantID(ctx)
+	if p, ok := CurrentPanel(ctx); ok {
+		ec.PanelID = p.ID()
+		ec.Locale = p.locale
+		ec.UploadStager = p.uploadStager
+	}
+	if u, ok := CurrentUser(ctx); ok {
+		ec.UserID = u.FilagoID()
+	}
+	out := make([]wire.ActionDescriptor, 0, len(acts))
+	for _, a := range acts {
+		if a == nil {
+			continue
+		}
+		if desc, ok := a.Descriptor(ec); ok {
+			out = append(out, desc)
+		}
+	}
+	return out
+}
+
+func resolveActionSchemaByOp(acts []*action.Action, op string) (*schema.Blueprint, bool) {
+	if len(acts) == 0 || op == "" {
+		return nil, false
+	}
+	reg := action.NewRegistry(acts...)
+	parts := strings.Split(op, ".")
+	frames := make([]wire.MountFrame, 0, len(parts))
+	for _, part := range parts {
+		frames = append(frames, wire.MountFrame{Action: part})
+	}
+	if act, err := reg.Resolve(frames); err == nil && act.Schema != nil {
+		return act.Schema, true
+	}
+	return nil, false
+}
+
+// CustomPageBuilder simplifies registering custom Inertia pages inside a Panel,
+// with optional reactive forms, form submission handling, lazy header actions,
+// and header/footer widgets.
 type CustomPageBuilder struct {
-	slug      string
-	title     string
-	component string
-	icon      string
-	group     string
-	cluster   string
-	sort      int
-	canAccess func(ctx context.Context, user PanelUser) bool
-	propsFn   func(r *web.Request) (inertia.Props, error)
+	slug           string
+	title          string
+	component      string
+	icon           string
+	group          string
+	cluster        string
+	sort           int
+	canAccess      func(ctx context.Context, user PanelUser) bool
+	propsFn        func(r *web.Request) (inertia.Props, error)
+	schemaBP       *schema.Blueprint
+	initialStateFn func(r *web.Request) (map[string]any, error)
+	onSubmitFn     func(r *web.Request, state map[string]any) error
+	actions        []*action.Action
+	headerWidgets  []widget.Widget
+	footerWidgets  []widget.Widget
 }
 
 // NewPage creates a CustomPageBuilder rendering component (default "Filago/CustomPage").
@@ -53,9 +145,49 @@ func (p *CustomPageBuilder) Props(fn func(r *web.Request) (inertia.Props, error)
 	return p
 }
 
+// WithSchema attaches an immutable reactive form/infolist schema.Blueprint to the page.
+func (p *CustomPageBuilder) WithSchema(bp *schema.Blueprint) *CustomPageBuilder {
+	p.schemaBP = bp
+	return p
+}
+
+// InitialState provides initial hydrated form state for the page's schema.
+func (p *CustomPageBuilder) InitialState(fn func(r *web.Request) (map[string]any, error)) *CustomPageBuilder {
+	p.initialStateFn = fn
+	return p
+}
+
+// OnSubmit configures the server-side handler executed after validating and committing
+// uploads on POST requests to the custom page route.
+func (p *CustomPageBuilder) OnSubmit(fn func(r *web.Request, state map[string]any) error) *CustomPageBuilder {
+	p.onSubmitFn = fn
+	return p
+}
+
+// WithActions registers lazy header/modal Actions exposed on the custom page.
+func (p *CustomPageBuilder) WithActions(acts ...*action.Action) *CustomPageBuilder {
+	p.actions = append(p.actions, acts...)
+	return p
+}
+
+// HeaderWidgets registers widgets displayed above the custom page content.
+func (p *CustomPageBuilder) HeaderWidgets(widgets ...widget.Widget) *CustomPageBuilder {
+	p.headerWidgets = append(p.headerWidgets, widgets...)
+	return p
+}
+
+// FooterWidgets registers widgets displayed below the custom page content.
+func (p *CustomPageBuilder) FooterWidgets(widgets ...widget.Widget) *CustomPageBuilder {
+	p.footerWidgets = append(p.footerWidgets, widgets...)
+	return p
+}
+
 func (p *CustomPageBuilder) Slug() string                   { return p.slug }
 func (p *CustomPageBuilder) Cluster() string                { return p.cluster }
 func (p *CustomPageBuilder) Title(_ context.Context) string { return p.title }
+func (p *CustomPageBuilder) Actions() []*action.Action      { return p.actions }
+func (p *CustomPageBuilder) FormSchema() *schema.Blueprint  { return p.schemaBP }
+func (p *CustomPageBuilder) hasFormRoute() bool             { return p.schemaBP != nil || p.onSubmitFn != nil }
 
 func (p *CustomPageBuilder) Navigation(_ context.Context, basePath string) wire.NavItem {
 	url := basePath
@@ -81,11 +213,80 @@ func (p *CustomPageBuilder) CanAccess(ctx context.Context, user PanelUser) bool 
 	return p.canAccess(ctx, user)
 }
 
+func (p *CustomPageBuilder) ResolvePageSchema(_ context.Context, op string) (*schema.Blueprint, map[string]any, error) {
+	if op != "" && op != "page" && op != "create" && op != "edit" {
+		if bp, ok := resolveActionSchemaByOp(p.actions, op); ok {
+			return bp, make(map[string]any), nil
+		}
+	}
+	if p.schemaBP == nil {
+		return nil, nil, action.ErrActionNotFound
+	}
+	return p.schemaBP, make(map[string]any), nil
+}
+
 func (p *CustomPageBuilder) Handle(r *web.Request) *web.Response {
 	props := inertia.Props{
 		"title":     p.title,
 		"component": p.component,
 	}
+
+	pageTok := signPageContextToken(r, p.slug, "page")
+	if pageTok != "" {
+		props["context_token"] = pageTok
+	}
+
+	if p.schemaBP != nil {
+		state := make(map[string]any)
+		if p.initialStateFn != nil {
+			var err error
+			state, err = p.initialStateFn(r)
+			if err != nil {
+				return web.Fail(err)
+			}
+		}
+		ec := schema.NewEvalContext(r.Context())
+		ec.Operation = "page"
+		ec.State = schema.CloneState(state)
+		ec.TenantID = CurrentTenantID(r.Context())
+		if panel, ok := CurrentPanel(r.Context()); ok {
+			ec.PanelID = panel.ID()
+			ec.Locale = panel.locale
+			ec.UploadStager = panel.uploadStager
+		}
+		if u, ok := CurrentUser(r.Context()); ok {
+			ec.UserID = u.FilagoID()
+		}
+		payload, err := schema.Evaluate(p.schemaBP, ec, pageTok, 1)
+		if err != nil {
+			return web.Fail(err)
+		}
+		props["schema"] = payload
+		props["submit_url"] = r.URL.Path
+		props["method"] = "post"
+		props["csrf_token"] = csrfToken(r)
+	}
+
+	if len(p.actions) > 0 {
+		props["header_actions"] = evaluatePageActionDescriptors(r.Context(), p.actions, "page")
+	}
+
+	widgetFilters := map[string]any{"tenant_id": CurrentTenantID(r.Context())}
+	if len(p.headerWidgets) > 0 {
+		hw, err := widget.EvaluateAll(r.Context(), p.headerWidgets, widgetFilters)
+		if err != nil {
+			return web.Fail(err)
+		}
+		props["header_widgets"] = hw
+	}
+	if len(p.footerWidgets) > 0 {
+		fw, err := widget.EvaluateAll(r.Context(), p.footerWidgets, widgetFilters)
+		if err != nil {
+			return web.Fail(err)
+		}
+		props["footer_widgets"] = fw
+	}
+
 	if p.propsFn != nil {
 		extra, err := p.propsFn(r)
 		if err != nil {
@@ -98,13 +299,86 @@ func (p *CustomPageBuilder) Handle(r *web.Request) *web.Response {
 	return inertia.Render(p.component, props)
 }
 
-// DashboardPage renders a customizable Dashboard with concurrent Widgets and optional HasFiltersForm.
+// HandleSubmit handles POST submissions for CustomPageBuilder pages configured with WithSchema / OnSubmit.
+func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
+	user, _ := CurrentUser(r.Context())
+	if !p.CanAccess(r.Context(), user) {
+		return web.Abort(http.StatusForbidden)
+	}
+
+	incoming, err := decodeStateBody(r)
+	if err != nil {
+		return web.Abort(http.StatusBadRequest)
+	}
+
+	panel, _ := CurrentPanel(r.Context())
+	var stager schema.TempUploadStager
+	if panel != nil {
+		stager = panel.UploadStager()
+	}
+
+	filtered := incoming
+	if p.schemaBP != nil {
+		ec := schema.NewEvalContext(r.Context())
+		ec.Operation = "page"
+		ec.State = schema.CloneState(incoming)
+		ec.TenantID = CurrentTenantID(r.Context())
+		ec.UploadStager = stager
+		if panel != nil {
+			ec.PanelID = panel.ID()
+			ec.Locale = panel.locale
+		}
+		if user != nil {
+			ec.UserID = user.FilagoID()
+		}
+
+		allowed, errs := schema.ValidateAndCollectDehydratable(p.schemaBP, ec)
+		if len(errs) > 0 {
+			return web.JSON(map[string]any{
+				"wire_version": wire.Version,
+				"errors":       errs,
+			}).WithStatus(http.StatusUnprocessableEntity)
+		}
+		filtered = filterAllowedState(ec.State, allowed)
+		if uploadErrs := schema.CommitUploads(r.Context(), p.schemaBP, stager, ec.UserID, filtered); len(uploadErrs) > 0 {
+			return web.JSON(map[string]any{
+				"wire_version": wire.Version,
+				"errors":       uploadErrs,
+			}).WithStatus(http.StatusUnprocessableEntity)
+		}
+	}
+
+	if p.onSubmitFn != nil {
+		if err := p.onSubmitFn(r, filtered); err != nil {
+			return web.JSON(map[string]any{
+				"wire_version": wire.Version,
+				"error":        err.Error(),
+			}).WithStatus(http.StatusUnprocessableEntity)
+		}
+	}
+
+	if panel != nil && panel.broadcaster != nil {
+		panel.broadcaster.SendFlash(r, notify.Success("Saved successfully").Build())
+	}
+	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+		return web.JSON(map[string]any{
+			"wire_version": wire.Version,
+			"ok":           true,
+			"state":        filtered,
+		})
+	}
+	return web.Redirect(r.URL.Path)
+}
+
+// DashboardPage renders a customizable Dashboard with concurrent Widgets, optional
+// HasFiltersForm, and optional lazy header Actions.
 type DashboardPage struct {
 	slug          string
 	title         string
 	icon          string
 	widgets       []widget.Widget
 	filtersSchema *schema.Blueprint
+	actions       []*action.Action
 }
 
 // NewDashboard constructs a customizable DashboardPage (mounted at panel root "" by default).
@@ -127,11 +401,30 @@ func (d *DashboardPage) WithFiltersSchema(bp *schema.Blueprint) *DashboardPage {
 	return d
 }
 
+// WithActions registers lazy header/modal Actions exposed on the DashboardPage.
+func (d *DashboardPage) WithActions(acts ...*action.Action) *DashboardPage {
+	d.actions = append(d.actions, acts...)
+	return d
+}
+
 func (d *DashboardPage) FiltersSchema() *schema.Blueprint { return d.filtersSchema }
+func (d *DashboardPage) Actions() []*action.Action        { return d.actions }
 func (d *DashboardPage) Slug() string                     { return d.slug }
 func (d *DashboardPage) Title(_ context.Context) string   { return d.title }
 func (d *DashboardPage) CanAccess(_ context.Context, _ PanelUser) bool {
 	return true
+}
+
+func (d *DashboardPage) ResolvePageSchema(_ context.Context, op string) (*schema.Blueprint, map[string]any, error) {
+	if op != "" && op != "filters" && op != "page" {
+		if bp, ok := resolveActionSchemaByOp(d.actions, op); ok {
+			return bp, make(map[string]any), nil
+		}
+	}
+	if d.filtersSchema == nil {
+		return nil, nil, action.ErrActionNotFound
+	}
+	return d.filtersSchema, make(map[string]any), nil
 }
 
 func (d *DashboardPage) Navigation(_ context.Context, basePath string) wire.NavItem {
@@ -149,23 +442,47 @@ func (d *DashboardPage) Navigation(_ context.Context, basePath string) wire.NavI
 
 func (d *DashboardPage) Handle(r *web.Request) *web.Response {
 	filters := extractDashboardFilters(r)
-	if tid := CurrentTenantID(r.Context()); tid != "" {
+	tid := CurrentTenantID(r.Context())
+	if tid != "" {
 		filters["tenant_id"] = tid
 	}
 
-	props, err := widget.BuildInertiaProps(r.Context(), d.widgets, filters)
+	panelChannel := ""
+	if panel, ok := CurrentPanel(r.Context()); ok {
+		panelChannel = notify.PanelChannel(panel.ID(), tid)
+	}
+
+	props, err := widget.BuildInertiaPropsWithLive(r.Context(), d.widgets, filters, panelChannel)
 	if err != nil {
 		return web.Fail(err)
 	}
 	props["title"] = d.title
 
+	pageTok := signPageContextToken(r, d.slug, "filters")
+	if pageTok != "" {
+		props["context_token"] = pageTok
+	}
+
 	if d.filtersSchema != nil {
 		ec := schema.NewEvalContext(r.Context())
-		ec.TenantID = CurrentTenantID(r.Context())
+		ec.Operation = "filters"
+		ec.TenantID = tid
 		ec.State = filters
-		if payload, err := schema.Evaluate(d.filtersSchema, ec, "", 1); err == nil {
+		if panel, ok := CurrentPanel(r.Context()); ok {
+			ec.PanelID = panel.ID()
+			ec.Locale = panel.locale
+			ec.UploadStager = panel.uploadStager
+		}
+		if u, ok := CurrentUser(r.Context()); ok {
+			ec.UserID = u.FilagoID()
+		}
+		if payload, err := schema.Evaluate(d.filtersSchema, ec, pageTok, 1); err == nil {
 			props["filters_schema"] = payload
 		}
+	}
+
+	if len(d.actions) > 0 {
+		props["header_actions"] = evaluatePageActionDescriptors(r.Context(), d.actions, "dashboard")
 	}
 
 	return inertia.Render("Filago/Dashboard", props)

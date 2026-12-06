@@ -17,6 +17,7 @@ type SharedProps struct {
 	Panel              PanelConfig                  `json:"panel"`
 	Auth               AuthProps                    `json:"auth"`
 	Navigation         []NavGroup                   `json:"navigation"`
+	SubNavigation      []NavItem                    `json:"sub_navigation,omitempty"`
 	UserMenu           []UserMenuItem               `json:"user_menu,omitempty"`
 	Breadcrumbs        []Breadcrumb                 `json:"breadcrumbs,omitempty"`
 	Cluster            *ClusterNav                  `json:"cluster,omitempty"`
@@ -24,23 +25,40 @@ type SharedProps struct {
 	FlashNotifications []Notification               `json:"flash_notifications,omitempty"`
 }
 
+// AuthURLConfig exposes enabled panel authentication, profile, and MFA route URLs.
+type AuthURLConfig struct {
+	Login             string `json:"login,omitempty"`
+	Logout            string `json:"logout,omitempty"`
+	Register          string `json:"register,omitempty"`
+	PasswordReset     string `json:"password_reset,omitempty"`
+	EmailVerify       string `json:"email_verify,omitempty"`
+	EmailVerifyResend string `json:"email_verify_resend,omitempty"`
+	Profile           string `json:"profile,omitempty"`
+	MFA               string `json:"mfa,omitempty"`
+}
+
 // PanelConfig carries immutable panel styling, locale, layout, and endpoint metadata.
 type PanelConfig struct {
-	ID                   string       `json:"id"`
-	Path                 string       `json:"path"`
-	BrandName            string       `json:"brand_name"`
-	BrandLogo            string       `json:"brand_logo,omitempty"`
-	Favicon              string       `json:"favicon,omitempty"`
-	ViteTheme            string       `json:"vite_theme,omitempty"`
-	Locale               string       `json:"locale"`
-	Dir                  string       `json:"dir"`       // "ltr" | "rtl"
-	DarkMode             string       `json:"dark_mode"` // "system" | "light" | "dark"
-	Colors               ColorPalette `json:"colors"`
-	Layout               LayoutConfig `json:"layout"`
-	UnsavedChangesAlerts bool         `json:"unsaved_changes_alerts,omitempty"`
-	GlobalSearchURL      string       `json:"global_search_url,omitempty"`
-	UploadStageURL       string       `json:"upload_stage_url,omitempty"`
-	Reverb               ReverbConfig `json:"reverb"`
+	ID                        string         `json:"id"`
+	Path                      string         `json:"path"`
+	BrandName                 string         `json:"brand_name"`
+	BrandLogo                 string         `json:"brand_logo,omitempty"`
+	Favicon                   string         `json:"favicon,omitempty"`
+	ViteTheme                 string         `json:"vite_theme,omitempty"`
+	Locale                    string         `json:"locale"`
+	Dir                       string         `json:"dir"`       // "ltr" | "rtl"
+	DarkMode                  string         `json:"dark_mode"` // "system" | "light" | "dark"
+	Colors                    ColorPalette   `json:"colors"`
+	Layout                    LayoutConfig   `json:"layout"`
+	SubNavigationPosition     string         `json:"sub_navigation_position,omitempty"` // "start" | "end" | "top"
+	UnsavedChangesAlerts      bool           `json:"unsaved_changes_alerts,omitempty"`
+	DatabaseNotifications     bool           `json:"database_notifications,omitempty"`
+	NotificationsPollInterval string         `json:"notifications_poll_interval,omitempty"`
+	UnreadNotificationsCount  int            `json:"unread_notifications_count,omitempty"`
+	GlobalSearchURL           string         `json:"global_search_url,omitempty"`
+	UploadStageURL            string         `json:"upload_stage_url,omitempty"`
+	AuthURLs                  *AuthURLConfig `json:"auth_urls,omitempty"`
+	Reverb                    ReverbConfig   `json:"reverb"`
 }
 
 // ColorPalette maps semantic roles to Tailwind v4 palette names or CSS color tokens.
@@ -68,9 +86,15 @@ type ReverbConfig struct {
 
 // AuthProps carries the authenticated user and optional active/available tenants.
 type AuthProps struct {
-	User    *UserSummary    `json:"user,omitempty"`
-	Tenant  *TenantSummary  `json:"tenant,omitempty"`
-	Tenants []TenantSummary `json:"tenants,omitempty"`
+	User                  *UserSummary    `json:"user,omitempty"`
+	Tenant                *TenantSummary  `json:"tenant,omitempty"`
+	Tenants               []TenantSummary `json:"tenants,omitempty"`
+	TenantRegistrationURL string          `json:"tenant_registration_url,omitempty"`
+	TenantProfileURL      string          `json:"tenant_profile_url,omitempty"`
+	TenantBillingURL      string          `json:"tenant_billing_url,omitempty"`
+	TenantMenu            []UserMenuItem  `json:"tenant_menu,omitempty"`
+	ProfileURL            string          `json:"profile_url,omitempty"`
+	LogoutURL             string          `json:"logout_url,omitempty"`
 }
 
 // UserSummary is the public representation of the authenticated PanelUser.
@@ -90,19 +114,23 @@ type TenantSummary struct {
 // NavGroup groups related navigation items in the panel sidebar or top bar.
 type NavGroup struct {
 	Group       string    `json:"group,omitempty"`
+	Icon        string    `json:"icon,omitempty"`
 	Collapsible bool      `json:"collapsible"`
+	Collapsed   bool      `json:"collapsed,omitempty"`
 	Items       []NavItem `json:"items"`
 }
 
 // NavItem represents a single navigation link with optional live badge metadata.
 type NavItem struct {
-	Label  string    `json:"label"`
-	URL    string    `json:"url"`
-	Icon   string    `json:"icon,omitempty"`
-	Active bool      `json:"active"`
-	Sort   int       `json:"-"`
-	Group  string    `json:"-"`
-	Badge  *NavBadge `json:"badge,omitempty"`
+	Label        string    `json:"label"`
+	URL          string    `json:"url"`
+	Icon         string    `json:"icon,omitempty"`
+	Active       bool      `json:"active"`
+	External     bool      `json:"external,omitempty"`
+	OpenInNewTab bool      `json:"open_in_new_tab,omitempty"`
+	Sort         int       `json:"-"`
+	Group        string    `json:"-"`
+	Badge        *NavBadge `json:"badge,omitempty"`
 }
 
 // NavBadge displays a dynamic pill count/status on a navigation item.
@@ -220,6 +248,7 @@ type SchemaEvalRequest struct {
 	TriggerPath  string         `json:"trigger_path"`
 	TriggerEvent string         `json:"trigger_event"` // "change" | "blur"
 	DirtyPaths   []string       `json:"dirty_paths,omitempty"`
+	PrevState    map[string]any `json:"prev_state,omitempty"`
 	State        map[string]any `json:"state"`
 }
 
@@ -231,6 +260,22 @@ type SchemaEvalResponse struct {
 	NodePatches       map[string]NodePatch `json:"node_patches,omitempty"`
 	Errors            map[string][]string  `json:"errors,omitempty"`
 	A11yAnnouncements []string             `json:"a11y_announcements,omitempty"`
+}
+
+// WizardValidateRequest is dispatched to POST /{panel}/_schema/validate-step.
+type WizardValidateRequest struct {
+	WireVersion  string         `json:"wire_version"`
+	ContextToken string         `json:"context_token"`
+	WizardID     string         `json:"wizard_id"`
+	StepIndex    int            `json:"step_index"`
+	State        map[string]any `json:"state"`
+}
+
+// WizardValidateResponse reports whether a wizard step passed server validation.
+type WizardValidateResponse struct {
+	WireVersion string              `json:"wire_version"`
+	Valid       bool                `json:"valid"`
+	Errors      map[string][]string `json:"errors,omitempty"`
 }
 
 // SchemaOptionsResponse is returned by GET /{panel}/_schema/options.
@@ -248,31 +293,49 @@ type NodePatch struct {
 	HelperText    *string        `json:"helper_text,omitempty"`
 	Options       []SelectOption `json:"options,omitempty"`
 	OptionsAppend []SelectOption `json:"options_append,omitempty"`
+	ClearOptions  bool           `json:"clear_options,omitempty"`
 	PropsPatch    map[string]any `json:"props_patch,omitempty"`
+	Children      []SchemaNode   `json:"children,omitempty"`
 }
 
 // -----------------------------------------------------------------------------
 // 3. Table Payload & Inline Cell Mutations
 // -----------------------------------------------------------------------------
 
+// TableEmptyState customizes the empty state shown when a table has zero matching rows.
+type TableEmptyState struct {
+	Heading     string             `json:"heading"`
+	Description string             `json:"description,omitempty"`
+	Icon        string             `json:"icon,omitempty"`
+	Actions     []ActionDescriptor `json:"actions,omitempty"`
+}
+
 // TablePayload is the complete serialized state for a Filago Table view.
 type TablePayload struct {
-	TableID          string                   `json:"table_id"`
-	ContextToken     string                   `json:"context_token"`
-	PersistSession   bool                     `json:"persist_session"`
-	CardGrid         *ResponsiveSpan          `json:"card_grid,omitempty"`
-	Reorderable      ReorderConfig            `json:"reorderable"`
-	Tabs             []TableTab               `json:"tabs,omitempty"`
-	Query            TableQueryState          `json:"query"`
-	ActiveIndicators []FilterIndicator        `json:"active_indicators,omitempty"`
-	Columns          []TableColumn            `json:"columns"`
-	FiltersSchema    *FiltersLayout           `json:"filters_schema,omitempty"`
-	HeaderActions    []ActionDescriptor       `json:"header_actions,omitempty"`
-	BulkActions      []ActionDescriptor       `json:"bulk_actions,omitempty"`
-	Rows             []TableRow               `json:"rows"`
-	Groups           []TableGroup             `json:"groups,omitempty"`
-	Summaries        map[string][]SummaryItem `json:"summaries,omitempty"`
-	Pagination       PaginationState          `json:"pagination"`
+	TableID              string                   `json:"table_id"`
+	ContextToken         string                   `json:"context_token"`
+	PersistSession       bool                     `json:"persist_session"`
+	DeferLoading         bool                     `json:"defer_loading,omitempty"`
+	DeferFilters         bool                     `json:"defer_filters,omitempty"`
+	Striped              bool                     `json:"striped,omitempty"`
+	PollInterval         string                   `json:"poll_interval,omitempty"`
+	SelectAllAcrossPages bool                     `json:"select_all_across_pages,omitempty"`
+	DeselectAfterBulk    bool                     `json:"deselect_after_bulk,omitempty"`
+	HiddenColumns        []string                 `json:"hidden_columns,omitempty"`
+	EmptyState           *TableEmptyState         `json:"empty_state,omitempty"`
+	CardGrid             *ResponsiveSpan          `json:"card_grid,omitempty"`
+	Reorderable          ReorderConfig            `json:"reorderable"`
+	Tabs                 []TableTab               `json:"tabs,omitempty"`
+	Query                TableQueryState          `json:"query"`
+	ActiveIndicators     []FilterIndicator        `json:"active_indicators,omitempty"`
+	Columns              []TableColumn            `json:"columns"`
+	FiltersSchema        *FiltersLayout           `json:"filters_schema,omitempty"`
+	HeaderActions        []ActionDescriptor       `json:"header_actions,omitempty"`
+	BulkActions          []ActionDescriptor       `json:"bulk_actions,omitempty"`
+	Rows                 []TableRow               `json:"rows"`
+	Groups               []TableGroup             `json:"groups,omitempty"`
+	Summaries            map[string][]SummaryItem `json:"summaries,omitempty"`
+	Pagination           PaginationState          `json:"pagination"`
 }
 
 // ReorderConfig indicates whether drag-and-drop row reordering is active.
@@ -322,21 +385,27 @@ type FiltersLayout struct {
 // TableColumn describes a table column's rendering kind and capabilities.
 type TableColumn struct {
 	Key        string         `json:"key"`
-	Kind       string         `json:"kind"` // "text" | "icon" | "image" | "color" | "custom" | "select_inline" | "toggle_inline" | "text_input_inline" | "checkbox_inline"
+	Kind       string         `json:"kind"` // "text" | "icon" | "image" | "color" | "split" | "stack" | "panel" | "custom" | "select_inline" | "toggle_inline" | "text_input_inline" | "checkbox_inline"
 	Label      string         `json:"label"`
 	Sortable   bool           `json:"sortable"`
 	Toggleable bool           `json:"toggleable"`
 	Visible    bool           `json:"visible"`
 	Copyable   bool           `json:"copyable,omitempty"`
+	Align      string         `json:"align,omitempty"` // "start" | "center" | "end"
+	Wrap       bool           `json:"wrap,omitempty"`
 	Props      map[string]any `json:"props,omitempty"`
+	Children   []TableColumn  `json:"children,omitempty"`
 }
 
 // TableRow represents a single serialized record row.
 type TableRow struct {
-	Key     string               `json:"key"`
-	Group   string               `json:"group,omitempty"`
-	Cells   map[string]CellValue `json:"cells"`
-	Actions []ActionDescriptor   `json:"actions,omitempty"`
+	Key          string               `json:"key"`
+	Group        string               `json:"group,omitempty"`
+	URL          string               `json:"url,omitempty"`
+	RecordAction string               `json:"record_action,omitempty"`
+	Trashed      bool                 `json:"trashed,omitempty"`
+	Cells        map[string]CellValue `json:"cells"`
+	Actions      []ActionDescriptor   `json:"actions,omitempty"`
 }
 
 // TableGroup describes an available grouping option and optional group header metadata.
@@ -349,13 +418,17 @@ type TableGroup struct {
 
 // CellValue holds the raw and display-formatted representation of a single table cell.
 type CellValue struct {
-	Value       any    `json:"value"`
-	Formatted   string `json:"formatted,omitempty"`
-	BadgeColor  string `json:"badge_color,omitempty"`
-	Icon        string `json:"icon,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Tooltip     string `json:"tooltip,omitempty"`
-	Description string `json:"description,omitempty"`
+	Value            any            `json:"value"`
+	Formatted        string         `json:"formatted,omitempty"`
+	BadgeColor       string         `json:"badge_color,omitempty"`
+	Icon             string         `json:"icon,omitempty"`
+	URL              string         `json:"url,omitempty"`
+	OpenInNewTab     bool           `json:"open_in_new_tab,omitempty"`
+	Tooltip          string         `json:"tooltip,omitempty"`
+	Description      string         `json:"description,omitempty"`
+	DescriptionAbove string         `json:"description_above,omitempty"`
+	DescriptionBelow string         `json:"description_below,omitempty"`
+	Extra            map[string]any `json:"extra,omitempty"`
 }
 
 // SummaryItem represents an aggregated footer metric for a table column.
@@ -417,6 +490,9 @@ type ActionDescriptor struct {
 	Color       string             `json:"color,omitempty"`
 	URL         string             `json:"url,omitempty"`
 	OpensModal  bool               `json:"opens_modal"`
+	Disabled    bool               `json:"disabled,omitempty"`
+	Badge       string             `json:"badge,omitempty"`
+	BadgeColor  string             `json:"badge_color,omitempty"`
 	KeyBindings []string           `json:"key_bindings,omitempty"`
 	A11yLabel   string             `json:"a11y_label,omitempty"`
 	Group       []ActionDescriptor `json:"group,omitempty"`
@@ -431,10 +507,12 @@ type MountFrame struct {
 
 // ActionMountRequest requests lazy hydration of an Action modal from POST /{panel}/_action/mount.
 type ActionMountRequest struct {
-	WireVersion    string       `json:"wire_version"`
-	ContextToken   string       `json:"context_token"`
-	MountStack     []MountFrame `json:"mount_stack"`
-	BulkRecordKeys []string     `json:"bulk_record_keys,omitempty"`
+	WireVersion    string           `json:"wire_version"`
+	ContextToken   string           `json:"context_token"`
+	MountStack     []MountFrame     `json:"mount_stack"`
+	BulkRecordKeys []string         `json:"bulk_record_keys,omitempty"`
+	SelectAll      bool             `json:"select_all,omitempty"`
+	TableQuery     *TableQueryState `json:"table_query,omitempty"`
 }
 
 // ActionMountResponse delivers the hydrated modal configuration, action token, and schema.
@@ -448,23 +526,30 @@ type ActionMountResponse struct {
 
 // ModalConfig defines accessible modal and slide-over chrome.
 type ModalConfig struct {
-	Heading      string `json:"heading"`
-	Description  string `json:"description,omitempty"`
-	Width        string `json:"width"` // "sm" | "md" | "lg" | "xl" | "2xl" | "screen"
-	SlideOver    bool   `json:"slide_over"`
-	SubmitLabel  string `json:"submit_label"`
-	CancelLabel  string `json:"cancel_label"`
-	CloseByClick bool   `json:"close_by_click"`
-	A11yRole     string `json:"a11y_role"` // "dialog" | "alertdialog"
+	Heading            string             `json:"heading"`
+	Description        string             `json:"description,omitempty"`
+	Icon               string             `json:"icon,omitempty"`
+	IconColor          string             `json:"icon_color,omitempty"`
+	Width              string             `json:"width"` // "sm" | "md" | "lg" | "xl" | "2xl" | "screen"
+	SlideOver          bool               `json:"slide_over"`
+	StickyHeader       bool               `json:"sticky_header,omitempty"`
+	StickyFooter       bool               `json:"sticky_footer,omitempty"`
+	SubmitLabel        string             `json:"submit_label"`
+	CancelLabel        string             `json:"cancel_label"`
+	CloseByClick       bool               `json:"close_by_click"`
+	A11yRole           string             `json:"a11y_role"` // "dialog" | "alertdialog"
+	ExtraFooterActions []ActionDescriptor `json:"extra_footer_actions,omitempty"`
 }
 
 // ActionSubmitRequest executes a mounted action via POST /{panel}/_action/submit.
 type ActionSubmitRequest struct {
-	WireVersion    string         `json:"wire_version"`
-	ActionToken    string         `json:"action_token"`
-	MountStack     []MountFrame   `json:"mount_stack"`
-	BulkRecordKeys []string       `json:"bulk_record_keys,omitempty"`
-	State          map[string]any `json:"state,omitempty"`
+	WireVersion    string           `json:"wire_version"`
+	ActionToken    string           `json:"action_token"`
+	MountStack     []MountFrame     `json:"mount_stack"`
+	BulkRecordKeys []string         `json:"bulk_record_keys,omitempty"`
+	SelectAll      bool             `json:"select_all,omitempty"`
+	TableQuery     *TableQueryState `json:"table_query,omitempty"`
+	State          map[string]any   `json:"state,omitempty"`
 }
 
 // ActionSubmitResponse carries the execution outcome or validation errors.
@@ -537,16 +622,18 @@ type ResourceChangedEvent struct {
 
 // JobProgressEvent is published on the private user Reverb channel during Import/Export jobs.
 type JobProgressEvent struct {
-	WireVersion   string  `json:"wire_version"`
-	Event         string  `json:"event"` // "filago.job.progress"
-	JobID         string  `json:"job_id"`
-	Kind          string  `json:"kind"` // "import" | "export"
-	Label         string  `json:"label"`
-	Status        string  `json:"status"` // "queued" | "running" | "completed" | "failed"
-	ProcessedRows int64   `json:"processed_rows"`
-	TotalRows     int64   `json:"total_rows"`
-	FailedRows    int64   `json:"failed_rows"`
-	DownloadURL   *string `json:"download_url"`
+	WireVersion    string  `json:"wire_version"`
+	Event          string  `json:"event"` // "filago.job.progress"
+	JobID          string  `json:"job_id"`
+	Kind           string  `json:"kind"` // "import" | "export"
+	Label          string  `json:"label"`
+	Status         string  `json:"status"` // "queued" | "running" | "completed" | "failed"
+	ProcessedRows  int64   `json:"processed_rows"`
+	SuccessfulRows int64   `json:"successful_rows,omitempty"`
+	TotalRows      int64   `json:"total_rows"`
+	FailedRows     int64   `json:"failed_rows"`
+	DownloadURL    *string `json:"download_url"`
+	FailedRowsURL  *string `json:"failed_rows_url,omitempty"`
 }
 
 // NotificationReceivedEvent is published on the private user Reverb channel for live notifications.

@@ -3,8 +3,10 @@ package data_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/itbm-labs/filago/data"
 )
@@ -15,14 +17,18 @@ type address struct {
 }
 
 type sampleOrder struct {
-	ID         string  `json:"id"`
-	TenantID   string  `json:"tenant_id"`
-	Number     string  `json:"number"`
-	Status     string  `json:"status"`
-	TotalCents int64   `json:"total_cents"`
-	SortOrder  int     `json:"sort_order"`
-	SecretNote string  `json:"secret_note"`
-	Shipping   address `json:"shipping"`
+	ID         string     `json:"id"`
+	TenantID   string     `json:"tenant_id"`
+	Number     string     `json:"number"`
+	Status     string     `json:"status"`
+	TotalCents int64      `json:"total_cents"`
+	SortOrder  int        `json:"sort_order"`
+	SecretNote string     `json:"secret_note"`
+	Flagged    bool       `json:"flagged"`
+	Note       *string    `json:"note"`
+	IssuedAt   time.Time  `json:"issued_at"`
+	DeletedAt  *time.Time `json:"deleted_at"`
+	Shipping   address    `json:"shipping"`
 }
 
 func TestFieldAccessorHydrateAndDehydrateSecurity(t *testing.T) {
@@ -74,6 +80,22 @@ func TestFieldAccessorHydrateAndDehydrateSecurity(t *testing.T) {
 	if target.SecretNote != "internal-only" {
 		t.Fatalf("disallowed field secret_note was mutated: %q", target.SecretNote)
 	}
+
+	// WritePath must properly handle non-nil pointers and typed-nil pointers.
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	if err := data.WritePath(&target, "deleted_at", &now); err != nil {
+		t.Fatalf("WritePath non-nil *time.Time: %v", err)
+	}
+	if target.DeletedAt == nil || !target.DeletedAt.Equal(now) {
+		t.Fatalf("expected DeletedAt=%v, got %v", now, target.DeletedAt)
+	}
+	var nilTime *time.Time
+	if err := data.WritePath(&target, "deleted_at", nilTime); err != nil {
+		t.Fatalf("WritePath typed-nil *time.Time: %v", err)
+	}
+	if target.DeletedAt != nil {
+		t.Fatalf("expected DeletedAt=nil after typed-nil write, got %v", target.DeletedAt)
+	}
 }
 
 func TestMemoryRepositoryQueriesAggregatesAndSoftDeletes(t *testing.T) {
@@ -93,6 +115,10 @@ func TestMemoryRepositoryQueriesAggregatesAndSoftDeletes(t *testing.T) {
 		sampleOrder{ID: "3", TenantID: "t1", Number: "INV-003", Status: "pending", TotalCents: 1500, SortOrder: 3},
 		sampleOrder{ID: "4", TenantID: "t2", Number: "INV-999", Status: "pending", TotalCents: 9999, SortOrder: 1},
 	)
+
+	// Compile-time interface assertions.
+	var _ data.Repository[sampleOrder] = repo
+	var _ data.TrashedFinder[sampleOrder] = repo
 
 	// Cross-tenant Find must fail with ErrNotFound.
 	if _, err := repo.Find(ctx, "4", "t1"); !errors.Is(err, data.ErrNotFound) {
@@ -141,19 +167,40 @@ func TestMemoryRepositoryQueriesAggregatesAndSoftDeletes(t *testing.T) {
 		t.Fatalf("expected sum 2500, got %v", res.Summaries["total_cents"]["sum"])
 	}
 
-	// Soft delete, trashed query, restore, reorder, force delete.
+	// Soft delete, trashed query, FindTrashed/IsTrashed, restore, reorder, force delete.
 	if err := repo.Delete(ctx, "1", "t1"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := repo.Find(ctx, "1", "t1"); !errors.Is(err, data.ErrNotFound) {
 		t.Fatalf("expected soft-deleted record hidden from Find")
 	}
+	rec1, trashed, err := repo.FindTrashed(ctx, "1", "t1")
+	if err != nil || !trashed || rec1.ID != "1" {
+		t.Fatalf("expected FindTrashed to locate soft-deleted record 1, got rec=%+v trashed=%v err=%v", rec1, trashed, err)
+	}
+	if !repo.IsTrashed(rec1) || !data.IsRecordTrashed[sampleOrder](repo, rec1) {
+		t.Fatalf("expected IsTrashed=true for soft-deleted record")
+	}
+	// Active record via FindIncludingTrashed reports isTrashed=false.
+	rec2, trashed2, err := data.FindIncludingTrashed[sampleOrder](ctx, repo, "2", "t1")
+	if err != nil || trashed2 || rec2.ID != "2" || repo.IsTrashed(rec2) {
+		t.Fatalf("expected active record 2 with isTrashed=false, got rec=%+v trashed=%v err=%v", rec2, trashed2, err)
+	}
+	// Cross-tenant FindTrashed must fail with ErrNotFound.
+	if _, _, err := repo.FindTrashed(ctx, "4", "t1"); !errors.Is(err, data.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for cross-tenant FindTrashed, got %v", err)
+	}
+
 	onlyTrashed, err := repo.Paginate(ctx, data.QuerySpec{TenantID: "t1", Trashed: "only"}, nil)
 	if err != nil || onlyTrashed.Total != 1 || onlyTrashed.Items[0].ID != "1" {
 		t.Fatalf("expected 1 trashed item, got %+v err=%v", onlyTrashed, err)
 	}
 	if err := repo.Restore(ctx, "1", "t1"); err != nil {
 		t.Fatalf("Restore: %v", err)
+	}
+	restored1, trashedAfterRestore, err := repo.FindTrashed(ctx, "1", "t1")
+	if err != nil || trashedAfterRestore || repo.IsTrashed(restored1) {
+		t.Fatalf("expected restored record 1 to have isTrashed=false, got trashed=%v err=%v", trashedAfterRestore, err)
 	}
 	if err := repo.Reorder(ctx, "sort_order", []string{"3", "1", "2"}, "t1"); err != nil {
 		t.Fatalf("Reorder: %v", err)
@@ -168,6 +215,252 @@ func TestMemoryRepositoryQueriesAggregatesAndSoftDeletes(t *testing.T) {
 	withTrashed, _ := repo.Paginate(ctx, data.QuerySpec{TenantID: "t1", Trashed: "with"}, nil)
 	if withTrashed.Total != 2 {
 		t.Fatalf("expected 2 remaining records after ForceDelete, got %d", withTrashed.Total)
+	}
+}
+
+func TestMemoryRepositoryExtendedFilterOperators(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	strPtr := func(s string) *string { return &s }
+
+	d1 := time.Date(2026, 1, 10, 9, 30, 0, 0, time.UTC)
+	d2 := time.Date(2026, 2, 15, 22, 45, 0, 0, time.UTC)
+	d3 := time.Date(2026, 3, 20, 0, 15, 0, 0, time.UTC)
+
+	repo := data.NewMemoryRepository(data.MemoryConfig[sampleOrder]{
+		KeyOf: func(o sampleOrder) string { return o.ID },
+	},
+		sampleOrder{ID: "1", Number: "ALPHA-001", Status: "pending", Flagged: true, Note: strPtr("vip customer"), IssuedAt: d1},
+		sampleOrder{ID: "2", Number: "BETA-002", Status: "paid", Flagged: false, Note: nil, IssuedAt: d2},
+		sampleOrder{ID: "3", Number: "ALPHA-999", Status: "refunded", Flagged: true, Note: strPtr("standard order"), IssuedAt: d3},
+	)
+
+	cases := []struct {
+		name   string
+		clause data.FilterClause
+		want   []string
+	}{
+		{
+			name:   "not_in",
+			clause: data.FilterClause{Key: "status", Operator: "not_in", Value: []string{"pending", "refunded"}},
+			want:   []string{"2"},
+		},
+		{
+			name:   "starts_with",
+			clause: data.FilterClause{Key: "number", Operator: "starts_with", Value: "alpha"},
+			want:   []string{"1", "3"},
+		},
+		{
+			name:   "ends_with",
+			clause: data.FilterClause{Key: "number", Operator: "ends_with", Value: "999"},
+			want:   []string{"3"},
+		},
+		{
+			name:   "not_contains",
+			clause: data.FilterClause{Key: "number", Operator: "not_contains", Value: "alpha"},
+			want:   []string{"2"},
+		},
+		{
+			name:   "not_contains_excludes_nil",
+			clause: data.FilterClause{Key: "note", Operator: "not_contains", Value: "vip"},
+			want:   []string{"3"},
+		},
+		{
+			name:   "date_eq_matches_same_calendar_day",
+			clause: data.FilterClause{Key: "issued_at", Operator: "date_eq", Value: "2026-02-15"},
+			want:   []string{"2"},
+		},
+		{
+			name:   "date_gt",
+			clause: data.FilterClause{Key: "issued_at", Operator: "date_gt", Value: "2026-02-15"},
+			want:   []string{"3"},
+		},
+		{
+			name:   "date_lt",
+			clause: data.FilterClause{Key: "issued_at", Operator: "date_lt", Value: "2026-02-15"},
+			want:   []string{"1"},
+		},
+		{
+			name:   "is_true",
+			clause: data.FilterClause{Key: "flagged", Operator: "is_true"},
+			want:   []string{"1", "3"},
+		},
+		{
+			name:   "is_false",
+			clause: data.FilterClause{Key: "flagged", Operator: "is_false"},
+			want:   []string{"2"},
+		},
+		{
+			name: "nested_or_with_extended_operators",
+			clause: data.FilterClause{
+				Combiner: "or",
+				Children: []data.FilterClause{
+					{Key: "number", Operator: "ends_with", Value: "001"},
+					{Key: "issued_at", Operator: "date_gt", Value: "2026-03-01"},
+				},
+			},
+			want: []string{"1", "3"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := repo.Paginate(ctx, data.QuerySpec{
+				Filters: []data.FilterClause{tc.clause},
+				Sorts:   []data.SortSpec{{Column: "id", Direction: "asc"}},
+			}, nil)
+			if err != nil {
+				t.Fatalf("Paginate(%s): %v", tc.name, err)
+			}
+			if len(res.Items) != len(tc.want) {
+				t.Fatalf("%s: got %d items (%+v), want %v", tc.name, len(res.Items), res.Items, tc.want)
+			}
+			for i, id := range tc.want {
+				if res.Items[i].ID != id {
+					t.Fatalf("%s: index %d got %s, want %s", tc.name, i, res.Items[i].ID, id)
+				}
+			}
+		})
+	}
+}
+
+func TestMemoryRepositoryOrderCleanupOnPermanentDelete(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// Hard delete mode (SoftDelete: false).
+	hardRepo := data.NewMemoryRepository(data.MemoryConfig[sampleOrder]{
+		KeyOf:      func(o sampleOrder) string { return o.ID },
+		SoftDelete: false,
+	},
+		sampleOrder{ID: "A", Number: "1"},
+		sampleOrder{ID: "B", Number: "2"},
+		sampleOrder{ID: "C", Number: "3"},
+	)
+
+	if err := hardRepo.Delete(ctx, "A", ""); err != nil {
+		t.Fatalf("Delete A: %v", err)
+	}
+	// Re-creating A must not duplicate A in r.order and must append A after C.
+	recreated := sampleOrder{ID: "A", Number: "1-recreated"}
+	if err := hardRepo.Create(ctx, &recreated); err != nil {
+		t.Fatalf("Create A again: %v", err)
+	}
+	page, err := hardRepo.Paginate(ctx, data.QuerySpec{Page: 1, PerPage: 10}, nil)
+	if err != nil {
+		t.Fatalf("Paginate: %v", err)
+	}
+	if page.Total != 3 || len(page.Items) != 3 {
+		t.Fatalf("expected 3 unique records, got total=%d len=%d", page.Total, len(page.Items))
+	}
+	if page.Items[0].ID != "B" || page.Items[1].ID != "C" || page.Items[2].ID != "A" {
+		t.Fatalf("expected order [B, C, A], got [%s, %s, %s]", page.Items[0].ID, page.Items[1].ID, page.Items[2].ID)
+	}
+
+	// Soft delete mode + ForceDelete cleanup.
+	softRepo := data.NewMemoryRepository(data.MemoryConfig[sampleOrder]{
+		KeyOf:      func(o sampleOrder) string { return o.ID },
+		SoftDelete: true,
+	},
+		sampleOrder{ID: "X", Number: "1"},
+		sampleOrder{ID: "Y", Number: "2"},
+	)
+	if err := softRepo.ForceDelete(ctx, "X", ""); err != nil {
+		t.Fatalf("ForceDelete X: %v", err)
+	}
+	recreatedX := sampleOrder{ID: "X", Number: "1-new"}
+	if err := softRepo.Create(ctx, &recreatedX); err != nil {
+		t.Fatalf("Create X again: %v", err)
+	}
+	page2, err := softRepo.Paginate(ctx, data.QuerySpec{Page: 1, PerPage: 10}, nil)
+	if err != nil {
+		t.Fatalf("Paginate softRepo: %v", err)
+	}
+	if page2.Total != 2 || len(page2.Items) != 2 || page2.Items[0].ID != "Y" || page2.Items[1].ID != "X" {
+		t.Fatalf("expected [Y, X] after ForceDelete+Create, got %+v", page2.Items)
+	}
+}
+
+func TestCollectMatchingKeys(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	initial := make([]sampleOrder, 0, 12)
+	for i := 1; i <= 12; i++ {
+		status := "pending"
+		if i%2 == 0 {
+			status = "paid"
+		}
+		initial = append(initial, sampleOrder{
+			ID:         fmt.Sprintf("ord_%02d", i),
+			TenantID:   "t1",
+			Status:     status,
+			TotalCents: int64(i * 100),
+		})
+	}
+	initial = append(initial, sampleOrder{ID: "other_tenant", TenantID: "t2", Status: "paid"})
+
+	repo := data.NewMemoryRepository(data.MemoryConfig[sampleOrder]{
+		KeyOf:    func(o sampleOrder) string { return o.ID },
+		TenantOf: func(o sampleOrder) string { return o.TenantID },
+	}, initial...)
+
+	// Offset pagination across multiple pages with filter.
+	keys, err := data.CollectMatchingKeys[sampleOrder](ctx, repo, data.QuerySpec{
+		TenantID: "t1",
+		Filters:  []data.FilterClause{{Key: "status", Operator: "eq", Value: "paid"}},
+		Sorts:    []data.SortSpec{{Column: "id", Direction: "asc"}},
+		PerPage:  2,
+	}, 100)
+	if err != nil {
+		t.Fatalf("CollectMatchingKeys offset: %v", err)
+	}
+	wantAll := []string{"ord_02", "ord_04", "ord_06", "ord_08", "ord_10", "ord_12"}
+	if len(keys) != len(wantAll) {
+		t.Fatalf("expected %d keys, got %v", len(wantAll), keys)
+	}
+	for i, w := range wantAll {
+		if keys[i] != w {
+			t.Fatalf("key[%d] = %s, want %s", i, keys[i], w)
+		}
+	}
+
+	// Cap at maxKeys.
+	capped, err := data.CollectMatchingKeys[sampleOrder](ctx, repo, data.QuerySpec{
+		TenantID: "t1",
+		Filters:  []data.FilterClause{{Key: "status", Operator: "eq", Value: "paid"}},
+		Sorts:    []data.SortSpec{{Column: "id", Direction: "asc"}},
+		PerPage:  2,
+	}, 3)
+	if err != nil {
+		t.Fatalf("CollectMatchingKeys capped: %v", err)
+	}
+	if len(capped) != 3 || capped[0] != "ord_02" || capped[2] != "ord_06" {
+		t.Fatalf("expected first 3 keys, got %v", capped)
+	}
+
+	// Cursor pagination mode.
+	cursorKeys, err := data.CollectMatchingKeys[sampleOrder](ctx, repo, data.QuerySpec{
+		TenantID:   "t1",
+		Pagination: "cursor",
+		Filters:    []data.FilterClause{{Key: "status", Operator: "eq", Value: "paid"}},
+		Sorts:      []data.SortSpec{{Column: "id", Direction: "asc"}},
+		PerPage:    2,
+	}, 100)
+	if err != nil {
+		t.Fatalf("CollectMatchingKeys cursor: %v", err)
+	}
+	if len(cursorKeys) != len(wantAll) {
+		t.Fatalf("cursor expected %d keys, got %v", len(wantAll), cursorKeys)
+	}
+
+	// Canceled context returns context error.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := data.CollectMatchingKeys[sampleOrder](canceledCtx, repo, data.QuerySpec{TenantID: "t1"}, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
 

@@ -204,6 +204,10 @@ func (w *TableWidget[T]) WithLiveEvents(events ...string) *TableWidget[T] {
 	w.liveEvents = append(w.liveEvents, events...)
 	return w
 }
+func (w *TableWidget[T]) WithPollInterval(interval string) *TableWidget[T] {
+	w.pollInterval = interval
+	return w
+}
 func (w *TableWidget[T]) WithParamsFn(fn func(ctx context.Context, filters map[string]any) table.RequestParams) *TableWidget[T] {
 	w.paramsFn = fn
 	return w
@@ -251,6 +255,10 @@ func (w *CustomWidget) WithDefer(v ...bool) *CustomWidget {
 }
 func (w *CustomWidget) WithLiveEvents(events ...string) *CustomWidget {
 	w.liveEvents = append(w.liveEvents, events...)
+	return w
+}
+func (w *CustomWidget) WithPollInterval(interval string) *CustomWidget {
+	w.pollInterval = interval
 	return w
 }
 

@@ -1,10 +1,12 @@
 import React, { createContext, useContext } from 'react';
-import type {
-  CellValue,
-  RenderHookEntry,
-  SchemaNode,
-  TableColumn,
-  WidgetPayload,
+import {
+  createDefaultRouter,
+  type CellValue,
+  type FilagoRouter,
+  type RenderHookEntry,
+  type SchemaNode,
+  type TableColumn,
+  type WidgetPayload,
 } from '@filago/core';
 
 export interface CustomFieldProps {
@@ -30,45 +32,59 @@ export type FilagoColumnComponent = React.ComponentType<CustomColumnProps>;
 export type FilagoWidgetComponent = React.ComponentType<CustomWidgetProps>;
 export type FilagoPageComponent = React.ComponentType<Record<string, unknown>>;
 export type FilagoHookComponent = React.ComponentType<Record<string, unknown>>;
+export type FilagoIconComponent = React.ComponentType<{ className?: string }>;
 
 export interface FilagoRegistryConfig {
   fields?: Record<string, FilagoFieldComponent>;
+  entries?: Record<string, FilagoFieldComponent>;
   columns?: Record<string, FilagoColumnComponent>;
   widgets?: Record<string, FilagoWidgetComponent>;
   pages?: Record<string, FilagoPageComponent>;
   hooks?: Record<string, FilagoHookComponent>;
+  icons?: Record<string, FilagoIconComponent>;
+  router?: Partial<FilagoRouter>;
 }
 
 export interface FilagoAppRegistry {
   fields: Record<string, FilagoFieldComponent>;
+  entries: Record<string, FilagoFieldComponent>;
   columns: Record<string, FilagoColumnComponent>;
   widgets: Record<string, FilagoWidgetComponent>;
   pages: Record<string, FilagoPageComponent>;
   hooks: Record<string, FilagoHookComponent>;
+  icons: Record<string, FilagoIconComponent>;
+  router: FilagoRouter;
   resolvePage: (name: string) => FilagoPageComponent | undefined;
 }
 
 const defaultRegistry: FilagoAppRegistry = {
   fields: {},
+  entries: {},
   columns: {},
   widgets: {},
   pages: {},
   hooks: {},
+  icons: {},
+  router: createDefaultRouter(),
   resolvePage: () => undefined,
 };
 
 const RegistryContext = createContext<FilagoAppRegistry>(defaultRegistry);
 
 /**
- * Registers custom fields, columns, widgets, pages, and render hooks without forking @filago/react.
+ * Registers custom fields, entries, columns, widgets, pages, icons, router,
+ * and render hooks without forking @filago/react.
  *
  * @example
  * const filago = createFilagoApp({
  *   fields: { SignaturePad },
+ *   entries: { MapEntry },
  *   columns: { SparklineColumn },
  *   widgets: { LiveMapWidget },
  *   pages: { CustomAnalyticsPage },
+ *   icons: { 'brand-logo': BrandLogoIcon },
  *   hooks: { 'panels::topbar.end': EnvironmentBadge },
+ *   router,
  * });
  */
 export function createFilagoApp(
@@ -81,10 +97,13 @@ export function createFilagoApp(
   };
   return {
     fields: { ...(config.fields ?? {}) },
+    entries: { ...(config.entries ?? {}) },
     columns: { ...(config.columns ?? {}) },
     widgets: { ...(config.widgets ?? {}) },
     pages: mergedPages,
     hooks: { ...(config.hooks ?? {}) },
+    icons: { ...(config.icons ?? {}) },
+    router: createDefaultRouter(config.router),
     resolvePage(name: string) {
       return mergedPages[name];
     },
@@ -103,6 +122,15 @@ export function FilagoProvider({
 
 export function useFilagoRegistry(): FilagoAppRegistry {
   return useContext(RegistryContext);
+}
+
+/**
+ * Returns the active SPA FilagoRouter configured on the registry (falling back
+ * to `createDefaultRouter` when no Inertia v3 router was injected).
+ */
+export function useFilagoRouter(): FilagoRouter {
+  const registry = useFilagoRegistry();
+  return registry.router ?? createDefaultRouter();
 }
 
 /**

@@ -7,7 +7,12 @@ import {
   type TableCellMutationResponse,
   type TableReorderRequest,
 } from './wire.js';
-import type { FetchFn } from './schemaClient.js';
+import {
+  extractErrorMessage,
+  formatHttpError,
+  safeParseJson,
+  type FetchFn,
+} from './schemaClient.js';
 
 export type CellMutationOutcome =
   | { ok: true; cell: CellValue; notifications?: Notification[] }
@@ -46,20 +51,20 @@ export async function mutateTableCell(params: {
   });
 
   if (res.ok) {
-    const okBody = (await res.json()) as TableCellMutationResponse;
+    const okBody = await safeParseJson<TableCellMutationResponse>(res);
     return {
       ok: true,
-      cell: okBody.cell,
+      cell: okBody.cell ?? { value: null },
       notifications: okBody.notifications,
     };
   }
 
-  const errBody = (await res.json()) as TableCellMutationError;
+  const errBody = await safeParseJson<TableCellMutationError>(res);
   return {
     ok: false,
     status: res.status,
-    error: errBody.error ?? `HTTP ${res.status}`,
-    previousCell: errBody.previous_cell,
+    error: extractErrorMessage(errBody, res.status),
+    previousCell: errBody.previous_cell ?? { value: null },
   };
 }
 
@@ -90,6 +95,7 @@ export async function reorderTableRows(params: {
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`Filago table reorder failed: HTTP ${res.status}`);
+    const errBody = await safeParseJson(res);
+    throw new Error(formatHttpError('Filago table reorder failed', errBody, res.status));
   }
 }

@@ -3,12 +3,29 @@ package widget
 import (
 	"context"
 	"sort"
+	"strings"
 
+	"go.laravel.com/broadcast"
 	"go.laravel.com/inertia"
 	"go.laravel.com/task"
 
 	"github.com/itbm-labs/filago/wire"
 )
+
+// liveEvent adapts a string event name declared on Widget.LiveEvents() to
+// go.laravel.com/broadcast.Event for inertia.Prop.LiveOn.
+type liveEvent struct {
+	channel broadcast.Channel
+	name    string
+}
+
+func (e liveEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{e.channel}
+}
+
+func (e liveEvent) BroadcastAs() string {
+	return e.name
+}
 
 // EvaluateAll filters authorized widgets, orders them by Sort(), and fetches their
 // Data(ctx, filters) concurrently via go.laravel.com/task.Map.
@@ -29,11 +46,24 @@ func EvaluateAll(ctx context.Context, widgets []Widget, filters map[string]any) 
 }
 
 // BuildInertiaProps splits immediate and deferred widgets into Inertia v3 props,
-// wrapping Defer() widgets in inertia.Defer so initial page loads stay fast while
-// skeleton loaders hydrate asynchronously.
+// wrapping Defer() widgets in inertia.Defer(...).Rescue() so initial page loads stay
+// fast and a failing deferred widget never crashes the dashboard.
 func BuildInertiaProps(ctx context.Context, widgets []Widget, filters map[string]any) (inertia.Props, error) {
+	return BuildInertiaPropsWithLive(ctx, widgets, filters, "")
+}
+
+// BuildInertiaPropsWithLive builds Inertia v3 props for immediate and deferred widgets,
+// chaining .Rescue() on deferred props and wiring inertia.LiveOn(broadcast.Private(panelChannel), ...)
+// whenever panelChannel is non-empty and widgets declare LiveEvents().
+func BuildInertiaPropsWithLive(ctx context.Context, widgets []Widget, filters map[string]any, panelChannel string) (inertia.Props, error) {
 	visible := filterAndSort(ctx, widgets)
 	props := inertia.Props{}
+
+	channelName := strings.TrimPrefix(strings.TrimSpace(panelChannel), "private-")
+	var liveChannel broadcast.Channel
+	if channelName != "" {
+		liveChannel = broadcast.Private(channelName)
+	}
 
 	var immediate []Widget
 	var deferred []Widget
@@ -50,7 +80,17 @@ func BuildInertiaProps(ctx context.Context, widgets []Widget, filters map[string
 		if err != nil {
 			return nil, err
 		}
-		props["widgets"] = evaluated
+		if channelName != "" {
+			if evts := collectLiveEvents(liveChannel, immediate); len(evts) > 0 {
+				props["widgets"] = inertia.Lazy(func(context.Context) ([]wire.WidgetPayload, error) {
+					return evaluated, nil
+				}).LiveOn(liveChannel, evts...)
+			} else {
+				props["widgets"] = evaluated
+			}
+		} else {
+			props["widgets"] = evaluated
+		}
 	} else {
 		props["widgets"] = []wire.WidgetPayload{}
 	}
@@ -58,12 +98,46 @@ func BuildInertiaProps(ctx context.Context, widgets []Widget, filters map[string
 	for _, w := range deferred {
 		dw := w
 		key := "widget_" + dw.ID()
-		props[key] = inertia.Defer(func(dctx context.Context) (wire.WidgetPayload, error) {
+		prop := inertia.Defer(func(dctx context.Context) (wire.WidgetPayload, error) {
 			return evaluateOne(dctx, dw, filters)
-		}, "widgets")
+		}, "widgets").Rescue()
+		if channelName != "" {
+			if evts := toLiveEvents(liveChannel, dw.LiveEvents()); len(evts) > 0 {
+				prop = prop.LiveOn(liveChannel, evts...)
+			}
+		}
+		props[key] = prop
 	}
 
 	return props, nil
+}
+
+func collectLiveEvents(ch broadcast.Channel, widgets []Widget) []broadcast.Event {
+	var names []string
+	for _, w := range widgets {
+		names = append(names, w.LiveEvents()...)
+	}
+	return toLiveEvents(ch, names)
+}
+
+func toLiveEvents(ch broadcast.Channel, names []string) []broadcast.Event {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]broadcast.Event, 0, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, liveEvent{channel: ch, name: name})
+	}
+	return out
 }
 
 func filterAndSort(ctx context.Context, widgets []Widget) []Widget {

@@ -1,10 +1,13 @@
 package action
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"fmt"
 	"io"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -76,11 +79,15 @@ func ExportCSV[T any](
 		Label:       label,
 		Status:      "running",
 	}
+	trackDB := hasTransferTable(ctx, "filago_exports")
 
 	for {
 		pageRes, err := repo.Paginate(ctx, spec, nil)
 		if err != nil {
 			evt.Status = "failed"
+			if trackDB {
+				_ = updateExportProgress(ctx, jobID, evt, "")
+			}
 			if reporter != nil {
 				reporter(ctx, evt)
 			}
@@ -101,14 +108,24 @@ func ExportCSV[T any](
 			}
 			if err := cw.Write(rowBuf); err != nil {
 				evt.Status = "failed"
+				if trackDB {
+					_ = updateExportProgress(ctx, jobID, evt, "")
+				}
 				return evt, fmt.Errorf("filago/action: write CSV row: %w", err)
 			}
 			evt.ProcessedRows++
+			evt.SuccessfulRows++
 		}
 		cw.Flush()
 		if err := cw.Error(); err != nil {
 			evt.Status = "failed"
+			if trackDB {
+				_ = updateExportProgress(ctx, jobID, evt, "")
+			}
 			return evt, err
+		}
+		if trackDB {
+			_ = updateExportProgress(ctx, jobID, evt, "")
 		}
 		if reporter != nil {
 			reporter(ctx, evt)
@@ -121,6 +138,9 @@ func ExportCSV[T any](
 	}
 
 	evt.Status = "completed"
+	if trackDB {
+		_ = updateExportProgress(ctx, jobID, evt, "")
+	}
 	if reporter != nil {
 		reporter(ctx, evt)
 	}
@@ -131,13 +151,15 @@ func ExportCSV[T any](
 type ImportColumn struct {
 	Key      string
 	Label    string
+	Example  string
 	Required bool
 	Validate func(val string) error
 }
 
-// ImportRowError records a failed row number and reason during streaming CSV import.
+// ImportRowError records a failed row number, optional captured values, and reason during streaming CSV import.
 type ImportRowError struct {
 	Row     int
+	Data    map[string]string
 	Message string
 }
 
@@ -145,6 +167,73 @@ type ImportRowError struct {
 type ImportResult struct {
 	Event  wire.JobProgressEvent
 	Errors []ImportRowError
+}
+
+// SampleCSV generates a downloadable CSV template containing headers (and an example row
+// when any ImportColumn defines an Example value).
+func SampleCSV(columns []ImportColumn) []byte {
+	var buf bytes.Buffer
+	cw := csv.NewWriter(&buf)
+
+	headers := make([]string, len(columns))
+	examples := make([]string, len(columns))
+	hasExamples := false
+	for i, c := range columns {
+		if c.Label != "" {
+			headers[i] = c.Label
+		} else {
+			headers[i] = c.Key
+		}
+		examples[i] = c.Example
+		if c.Example != "" {
+			hasExamples = true
+		}
+	}
+	_ = cw.Write(headers)
+	if hasExamples {
+		_ = cw.Write(examples)
+	}
+	cw.Flush()
+	return buf.Bytes()
+}
+
+// WriteFailedRowsCSV writes failed import rows to w as CSV containing row, error,
+// and any captured column values sorted deterministically by column key.
+func WriteFailedRowsCSV(w io.Writer, errs []ImportRowError) error {
+	cw := csv.NewWriter(w)
+
+	keySet := make(map[string]struct{})
+	for _, e := range errs {
+		for k := range e.Data {
+			keySet[k] = struct{}{}
+		}
+	}
+	dataKeys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		dataKeys = append(dataKeys, k)
+	}
+	sort.Strings(dataKeys)
+
+	header := make([]string, 0, 2+len(dataKeys))
+	header = append(header, "row", "error")
+	header = append(header, dataKeys...)
+	if err := cw.Write(header); err != nil {
+		return fmt.Errorf("filago/action: write failed rows CSV header: %w", err)
+	}
+
+	rowBuf := make([]string, len(header))
+	for _, e := range errs {
+		rowBuf[0] = strconv.Itoa(e.Row)
+		rowBuf[1] = e.Message
+		for i, k := range dataKeys {
+			rowBuf[2+i] = e.Data[k]
+		}
+		if err := cw.Write(rowBuf); err != nil {
+			return fmt.Errorf("filago/action: write failed rows CSV row: %w", err)
+		}
+	}
+	cw.Flush()
+	return cw.Error()
 }
 
 // ImportCSV streams CSV rows from r, validates columns, calls handleRow for each valid row,
@@ -155,6 +244,23 @@ func ImportCSV(
 	label string,
 	r io.Reader,
 	columns []ImportColumn,
+	handleRow func(ctx context.Context, row map[string]string) error,
+	reporter ProgressReporter,
+) (ImportResult, error) {
+	return ImportCSVWithMapping(ctx, jobID, label, r, columns, nil, handleRow, reporter)
+}
+
+// ImportCSVWithMapping streams CSV rows from r using an optional columnMap mapping
+// CSV header names to ImportColumn keys (falling back to Key/Label matching), validates
+// columns, populates SuccessfulRows and FailedRowsURL when errors occur, and updates DB
+// tracking when filago_imports is available.
+func ImportCSVWithMapping(
+	ctx context.Context,
+	jobID string,
+	label string,
+	r io.Reader,
+	columns []ImportColumn,
+	columnMap map[string]string,
 	handleRow func(ctx context.Context, row map[string]string) error,
 	reporter ProgressReporter,
 ) (ImportResult, error) {
@@ -175,11 +281,24 @@ func ImportCSV(
 	}
 
 	colIndex := make(map[string]int, len(columns))
+	for csvHeader, colKey := range columnMap {
+		colKey = strings.TrimSpace(colKey)
+		if colKey == "" {
+			continue
+		}
+		normHeader := strings.ToLower(strings.TrimSpace(csvHeader))
+		if idx, ok := headerIndex[normHeader]; ok {
+			colIndex[colKey] = idx
+		}
+	}
 	for _, c := range columns {
-		if idx, ok := headerIndex[strings.ToLower(c.Key)]; ok {
+		if _, mapped := colIndex[c.Key]; mapped {
+			continue
+		}
+		if idx, ok := headerIndex[strings.ToLower(strings.TrimSpace(c.Key))]; ok {
 			colIndex[c.Key] = idx
 		} else if c.Label != "" {
-			if idx, ok := headerIndex[strings.ToLower(c.Label)]; ok {
+			if idx, ok := headerIndex[strings.ToLower(strings.TrimSpace(c.Label))]; ok {
 				colIndex[c.Key] = idx
 			}
 		}
@@ -193,12 +312,20 @@ func ImportCSV(
 		Label:       label,
 		Status:      "running",
 	}
+	trackDB := hasTransferTable(ctx, "filago_imports")
 	var rowErrors []ImportRowError
 	rowNum := 1 // 1-based data row index (excluding header)
 
 	for {
 		if err := ctx.Err(); err != nil {
 			evt.Status = "failed"
+			if evt.FailedRows > 0 {
+				u := failedRowsURL(jobID)
+				evt.FailedRowsURL = &u
+			}
+			if trackDB {
+				_ = updateImportProgress(ctx, jobID, evt)
+			}
 			return ImportResult{Event: evt, Errors: rowErrors}, err
 		}
 
@@ -208,6 +335,7 @@ func ImportCSV(
 		}
 		if err != nil {
 			evt.FailedRows++
+			evt.TotalRows++
 			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Message: err.Error()})
 			rowNum++
 			continue
@@ -220,40 +348,56 @@ func ImportCSV(
 			if idx, ok := colIndex[c.Key]; ok && idx < len(record) {
 				val = strings.TrimSpace(record[idx])
 			}
-			if c.Required && val == "" {
-				validationErr = fmt.Sprintf("column %q is required", c.Key)
-				break
-			}
-			if c.Validate != nil && val != "" {
-				if verr := c.Validate(val); verr != nil {
-					validationErr = fmt.Sprintf("column %q: %v", c.Key, verr)
-					break
+			rowMap[c.Key] = val
+			if validationErr == "" {
+				if c.Required && val == "" {
+					validationErr = fmt.Sprintf("column %q is required", c.Key)
+				} else if c.Validate != nil && val != "" {
+					if verr := c.Validate(val); verr != nil {
+						validationErr = fmt.Sprintf("column %q: %v", c.Key, verr)
+					}
 				}
 			}
-			rowMap[c.Key] = val
 		}
 
 		if validationErr != "" {
 			evt.FailedRows++
-			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Message: validationErr})
+			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Data: rowMap, Message: validationErr})
 		} else if err := handleRow(ctx, rowMap); err != nil {
 			evt.FailedRows++
-			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Message: err.Error()})
+			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Data: rowMap, Message: err.Error()})
 		} else {
 			evt.ProcessedRows++
+			evt.SuccessfulRows++
 		}
 		evt.TotalRows++
-		if reporter != nil && evt.TotalRows%50 == 0 {
-			reporter(ctx, evt)
+		if evt.TotalRows%50 == 0 {
+			if trackDB {
+				_ = updateImportProgress(ctx, jobID, evt)
+			}
+			if reporter != nil {
+				reporter(ctx, evt)
+			}
 		}
 		rowNum++
 	}
 
 	evt.Status = "completed"
+	if evt.FailedRows > 0 {
+		u := failedRowsURL(jobID)
+		evt.FailedRowsURL = &u
+	}
+	if trackDB {
+		_ = updateImportProgress(ctx, jobID, evt)
+	}
 	if reporter != nil {
 		reporter(ctx, evt)
 	}
 	return ImportResult{Event: evt, Errors: rowErrors}, nil
+}
+
+func failedRowsURL(jobID string) string {
+	return fmt.Sprintf("/_imports/%s/failed-rows", jobID)
 }
 
 // ExportAction builds a standard Filament-style Export header Action with modal confirmation.
@@ -266,6 +410,40 @@ func ExportAction(name, label string, dispatch func(ec *schema.EvalContext, form
 		WithModal(wire.ModalConfig{
 			Heading:     label,
 			Description: "Export matching records as a CSV file.",
+			Width:       "md",
+			SubmitLabel: "Start Export",
+			CancelLabel: "Cancel",
+		}).
+		WithRun(dispatch)
+}
+
+// ExportActionWithColumns builds an Export header Action whose modal presents a
+// CheckboxList allowing users to pick which columns to include in the export.
+func ExportActionWithColumns(
+	name, label string,
+	cols []wire.SelectOption,
+	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
+) *Action {
+	defaults := make([]string, 0, len(cols))
+	for _, c := range cols {
+		defaults = append(defaults, c.Value)
+	}
+	return New(name).
+		WithLabel(label).
+		WithIcon("heroicon-o-arrow-down-tray").
+		WithColor("gray").
+		AsHeader().
+		WithSchema(schema.NewBlueprint(
+			schema.CheckboxList("columns").
+				Label("Columns").
+				HelperText("Choose the columns to include in the exported CSV.").
+				Options(cols...).
+				Default(defaults).
+				Required(),
+		)).
+		WithModal(wire.ModalConfig{
+			Heading:     label,
+			Description: "Choose columns and export matching records as a CSV file.",
 			Width:       "md",
 			SubmitLabel: "Start Export",
 			CancelLabel: "Cancel",
@@ -294,4 +472,118 @@ func ImportAction(name, label string, dispatch func(ec *schema.EvalContext, form
 			CancelLabel: "Cancel",
 		}).
 		WithRun(dispatch)
+}
+
+// ImportActionWithMapping builds an Import header Action presenting a CSV FileUpload field,
+// optional sample CSV download link, and optional column-mapping inputs (CSV header -> column key).
+func ImportActionWithMapping(
+	name, label string,
+	cols []ImportColumn,
+	sampleURL string,
+	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
+) *Action {
+	var nodes []schema.Node
+	if sampleURL != "" {
+		nodes = append(nodes,
+			schema.Callout("Sample CSV", "Download a sample CSV file with the expected column headers.").
+				Icon("heroicon-o-document-arrow-down").
+				Prop("url", sampleURL),
+		)
+	}
+
+	nodes = append(nodes,
+		schema.FileUpload("file").
+			Label("CSV File").
+			AcceptedFileTypes("text/csv", "application/vnd.ms-excel").
+			Required(),
+	)
+
+	targetCols := make([]wire.SelectOption, 0, len(cols))
+	for _, c := range cols {
+		lbl := c.Label
+		if lbl == "" {
+			lbl = c.Key
+		}
+		targetCols = append(targetCols, wire.SelectOption{
+			Value: c.Key,
+			Label: lbl,
+		})
+	}
+	mappingField := schema.KeyValue("column_map").
+		Label("Column Mapping").
+		HelperText("Optionally map custom CSV column headers to import column keys.").
+		Prop("key_label", "CSV Header").
+		Prop("value_label", "Column Key").
+		Prop("target_columns", targetCols)
+
+	nodes = append(nodes,
+		schema.Section("Column Mapping", mappingField).
+			Description("Leave empty to automatically match CSV headers by column key or label.").
+			Collapsible(true),
+	)
+
+	act := New(name).
+		WithLabel(label).
+		WithIcon("heroicon-o-arrow-up-tray").
+		WithColor("gray").
+		AsHeader().
+		WithSchema(schema.NewBlueprint(nodes...)).
+		WithModal(wire.ModalConfig{
+			Heading:     label,
+			Description: "Upload a CSV file and optionally map column headers before importing.",
+			Width:       "lg",
+			SubmitLabel: "Start Import",
+			CancelLabel: "Cancel",
+		}).
+		WithRun(dispatch)
+
+	if sampleURL != "" {
+		act.WithExtraModalFooterActions(wire.ActionDescriptor{
+			Name:  "download_sample_csv",
+			Label: "Download Sample CSV",
+			Icon:  "heroicon-o-arrow-down-tray",
+			Color: "gray",
+			URL:   sampleURL,
+		})
+	}
+	return act
+}
+
+// ExtractColumnMap converts formData["column_map"] (map[string]string or map[string]any)
+// into a clean map[string]string suitable for ImportCSVWithMapping.
+func ExtractColumnMap(formData map[string]any) map[string]string {
+	if formData == nil {
+		return nil
+	}
+	raw, ok := formData["column_map"]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch m := raw.(type) {
+	case map[string]string:
+		if len(m) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	case map[string]any:
+		if len(m) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				out[k] = strings.TrimSpace(s)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
+	}
 }

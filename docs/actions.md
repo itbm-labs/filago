@@ -7,26 +7,42 @@ Filago unifies Page Header Actions, Table Row Actions, Bulk Toolbar Actions, For
 Table rows only serialize lightweight `wire.ActionDescriptor` objects—never inline modal schemas.
 
 1. Clicking an action triggers `POST /{panel}/_action/mount` with `mount_stack` (e.g., `[{action: "edit", record_key: "ord_104"}, {action: "createOption", component_path: "customer_id"}]`).
-2. The server verifies `Action.Authorize`, executes `FillForm`, evaluates `Action.Schema`, signs a scoped `action_token`, and returns `wire.ActionMountResponse`.
-3. Submitting the modal calls `POST /{panel}/_action/submit`. The server verifies `action_token`, re-evaluates schema visibility/validation, runs `Before` → `Run` → `After`, and returns an `action.Outcome`:
+2. The server verifies `Visible`, `Authorize`, and `Disabled`, executes `FillForm`, evaluates `Action.Schema`, signs a scoped `action_token`, and returns `wire.ActionMountResponse`.
+3. Submitting the modal calls `POST /{panel}/_action/submit` (`action.Submit` or `action.SubmitWithOptions`). The server verifies `action_token`, re-evaluates schema visibility/validation, promotes staged `FileUpload` tokens ONLY after authorization and validation succeed (`SubmitOptions.CommitUploads`), optionally resolves all matching keys across pages (`SubmitOptions.ResolveBulkKeys` when `SelectAll` is true), runs `Before` → `Run` (or `RunBulkChunk`) → `After`, and returns an `action.Outcome`:
    - `action.Close()` (optionally `.PatchParentState(k, v)`, `.PatchParentNode(id, patch)`, `.WithReload("table")`, `.WithNotification(...)`)
    - `action.Halt()` — keeps the modal open (matching Filament's `Action::halt()`)
    - `action.PushModal(frame)` — opens another modal layer on top
    - `action.Redirect(url)`, `action.Reload(props...)`, `action.Download(url)`
 
-## Nested Sub-Actions (e.g., Select `createOption`)
+### Modal & Button Customization
 
-Register nested actions on a parent action via `.RegisterSubAction("customer_id", createCustomerAction)`. When the child modal closes with `.PatchParentState("customer_id", id)` and `.PatchParentNode("field_customer_id", wire.NodePatch{OptionsAppend: ...})`, `@filago/core`'s `ActionStackClient` automatically updates the parent modal without a page reload.
+Fluent modifiers on `*action.Action`:
+- Button metadata: `.WithLabel`, `.WithLabelFn`, `.WithIcon`, `.WithColor`, `.WithURL`, `.WithKeyBindings("mod+s")`, `.WithVisible`, `.WithAuthorize`, `.WithDisabled`, `.WithBadge`, `.WithBadgeColor`.
+- Modal presentation: `.WithModal(cfg)`, `.SlideOver()`, `.WithModalIcon(icon, color)`, `.WithStickyModalHeader()`, `.WithStickyModalFooter()`, `.WithExtraModalFooterActions(...)`, `.RequiresConfirmation(heading, description)`, and `.RequiresPasswordConfirmation()` (injects a required `current_password` field verified against `filago.PasswordVerifier`).
+
+## Nested Sub-Actions (e.g., Select `createOption` / `editOption`)
+
+- Register nested actions inside a parent action via `.RegisterSubAction("customer_id", createCustomerAction)`, or on standard Resource Create/Edit pages by implementing `filago.FormSubActionsResource` (`FormSubActions() map[string]*action.Action`).
+- When the child modal closes with `.PatchParentState("customer_id", id)` and `.PatchParentNode("field_customer_id", wire.NodePatch{OptionsAppend: ...})`, `@filago/core`'s `ActionStackClient` automatically updates the parent modal—or returns the patches for the host form page to apply in place.
 
 ## Built-in Actions, ActionGroup & Bulk Chunking
 
 - Built-in factories: `CreateAction`, `EditAction`, `ViewAction`, `DeleteAction`, `RestoreAction`, `ForceDeleteAction`, `ReplicateAction`, `AttachAction`, `DetachAction`, `AssociateAction`, `DissociateAction`, `BulkDeleteAction`.
-- Surface registered actions with `.AsRow()` (default), `.AsHeader()`, or `.AsBulk()`. `Resource.Index` injects the appropriate descriptors automatically; no duplicate table definitions are required.
-- Group actions into a dropdown menu via `action.ActionGroup(...)`.
-- For bulk operations over large selections, configure `.ChunkSelectedRecords(100, fn)` so records process in bounded batches.
+- Surface registered actions with `.AsRow()` (default), `.AsHeader()`, or `.AsBulk()`. `Resource.Index` injects the appropriate descriptors automatically.
+- Group actions into a dropdown menu via `action.ActionGroup(name, label, icon, ec, actions...)`.
+- For bulk operations over large selections (or `SelectAllAcrossPages`), configure `.ChunkSelectedRecords(100, fn)` so records process in bounded batches.
 
-## Streaming CSV Import & Export (`action/transfer.go`)
+## Streaming & Queued CSV Import / Export (`action/transfer.go`, `action/jobs.go`)
 
-- **`action.ExportCSV`**: Streams paginated chunks from any `data.Repository[T]` directly into an `io.Writer`, emitting `wire.JobProgressEvent` updates via `action.ReverbProgressReporter(channel)`.
-- **`action.ImportCSV`**: Streams CSV rows, validates required/custom column rules per row without aborting valid rows, returns detailed `[]action.ImportRowError`, and broadcasts progress.
-- Pair with `action.ExportAction(...)` and `action.ImportAction(...)` to mount background CSV modals in any table header.
+- **Streaming helpers:**
+  - `action.ExportCSV`: streams paginated chunks from any `data.Repository[T]` directly into an `io.Writer`, emitting `wire.JobProgressEvent` updates via `action.ReverbProgressReporter(channel)`.
+  - `action.ImportCSV` and `action.ImportCSVWithMapping`: stream CSV rows (with optional header-to-column mapping via `action.ExtractColumnMap(formData)`), validate per-column rules without aborting valid rows, populate `SuccessfulRows` and `FailedRowsURL`, and return `action.ImportResult` (`Event`, `Errors`).
+  - `action.SampleCSV(columns)` generates a downloadable template CSV with headers and optional `ImportColumn.Example` row; `action.WriteFailedRowsCSV(w, errs)` writes a downloadable CSV report of failed rows.
+- **Modal Action factories:**
+  - `action.ExportAction` and `action.ExportActionWithColumns` (presents a `CheckboxList` for column selection).
+  - `action.ImportAction` and `action.ImportActionWithMapping` (presents a CSV `FileUpload`, optional sample CSV link, and column-mapping inputs).
+- **Queue Jobs & DB Tracking (`filago_exports` / `filago_imports`):**
+  - `filago.Package(...)` automatically registers `action.Jobs()` (`action.ExportJob` and `action.ImportJob`) on `go.laravel.com/queue`.
+  - Register named handlers with `action.RegisterExportJobHandler(name, fn)` and `action.RegisterImportJobHandler(name, fn)`, then dispatch via `action.DispatchExportJob(ctx, job)` / `action.DispatchImportJob(ctx, job)` (falls back to inline execution when no queue is active).
+  - Tracking helpers: `CreateExportRecord`, `UpdateExportRecord`, `FindExport`, `ListExports`, `CreateImportRecord`, `UpdateImportRecord`, `FindImport`, `ListImports`.
+  - Authenticated users download completed exports via `GET /{panel}/_exports/download?id=...` and failed import rows via `GET /{panel}/_imports/failed?id=...` (or `/_imports/{id}/failed-rows`), strictly scoped to `(UserID, TenantID)`.

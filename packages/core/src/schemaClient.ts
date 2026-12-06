@@ -6,9 +6,66 @@ import {
   type SchemaNode,
   type SchemaOptionsResponse,
   type SelectOption,
+  type WizardValidateRequest,
+  type WizardValidateResponse,
 } from './wire.js';
 
 export type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Safely parses an HTTP Response body as JSON without throwing SyntaxError on
+ * empty bodies or HTML error pages (e.g., 403/404/500 responses).
+ */
+export async function safeParseJson<T = Record<string, unknown>>(res: Response): Promise<Partial<T>> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return {} as Partial<T>;
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return {} as Partial<T>;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Partial<T>;
+    }
+    return {} as Partial<T>;
+  } catch {
+    return {} as Partial<T>;
+  }
+}
+
+/**
+ * Extracts a human-readable error message from a parsed JSON body, falling back
+ * to `HTTP <status>` when the payload has no error/message string.
+ */
+export function extractErrorMessage(body: unknown, fallbackStatus: number): string {
+  if (body && typeof body === 'object') {
+    const rec = body as Record<string, unknown>;
+    if (typeof rec.error === 'string' && rec.error.trim().length > 0) {
+      return rec.error.trim();
+    }
+    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
+      return rec.message.trim();
+    }
+  }
+  return `HTTP ${fallbackStatus}`;
+}
+
+/**
+ * Formats an HTTP error message incorporating both status code and any server-returned
+ * error string without throwing on non-JSON responses.
+ */
+export function formatHttpError(prefix: string, body: unknown, status: number): string {
+  const msg = extractErrorMessage(body, status);
+  if (msg === `HTTP ${status}`) {
+    return `${prefix}: HTTP ${status}`;
+  }
+  return `${prefix} (HTTP ${status}): ${msg}`;
+}
 
 /**
  * Reads a dot-notation path (e.g. "shipping.city" or "items.<uuid>.qty") from state.
@@ -78,6 +135,9 @@ export function applyNodePatches(
 
     if (patch) {
       const nextProps: Record<string, unknown> = { ...(node.props ?? {}) };
+      if (patch.clear_options === true) {
+        nextProps.options = [];
+      }
       if (patch.options) {
         nextProps.options = patch.options;
       }
@@ -99,6 +159,7 @@ export function applyNodePatches(
         label: patch.label !== undefined ? patch.label : node.label,
         helper_text: patch.helper_text !== undefined ? patch.helper_text : node.helper_text,
         props: Object.keys(nextProps).length > 0 ? nextProps : node.props,
+        children: patch.children !== undefined ? patch.children : node.children,
       };
     }
 
@@ -116,8 +177,55 @@ export function applyNodePatches(
 export interface SchemaEvaluatorOptions {
   evaluateUrl: string;
   optionsUrl?: string;
+  validateStepUrl?: string;
   fetchImpl?: FetchFn;
   headers?: Record<string, string>;
+}
+
+/**
+ * Validates a single Wizard step on the server via POST /{panel}/_schema/validate-step.
+ */
+export async function validateWizardStep(params: {
+  contextToken: string;
+  wizardId: string;
+  stepIndex: number;
+  state: Record<string, unknown>;
+  validateStepUrl?: string;
+  fetchImpl?: FetchFn;
+  headers?: Record<string, string>;
+}): Promise<WizardValidateResponse> {
+  const fetchImpl = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const url = params.validateStepUrl ?? '/_schema/validate-step';
+  const req: WizardValidateRequest = {
+    wire_version: WIRE_VERSION,
+    context_token: params.contextToken,
+    wizard_id: params.wizardId,
+    step_index: params.stepIndex,
+    state: params.state,
+  };
+
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...params.headers,
+    },
+    body: JSON.stringify(req),
+  });
+
+  const parsed = await safeParseJson<WizardValidateResponse>(res);
+  if (!res.ok && res.status !== 422) {
+    throw new Error(formatHttpError('Filago wizard step validation failed', parsed, res.status));
+  }
+
+  return {
+    wire_version: parsed.wire_version ?? WIRE_VERSION,
+    valid:
+      parsed.valid ??
+      (res.ok && (!parsed.errors || Object.keys(parsed.errors).length === 0)),
+    ...(parsed.errors !== undefined ? { errors: parsed.errors } : {}),
+  };
 }
 
 /**
@@ -165,6 +273,7 @@ export class SchemaEvaluatorClient {
     triggerPath: string;
     triggerEvent: 'change' | 'blur';
     dirtyPaths?: string[];
+    prevState?: Record<string, unknown>;
     state: Record<string, unknown>;
     debounceMs?: number;
   }): Promise<SchemaEvalResponse | null> {
@@ -190,6 +299,7 @@ export class SchemaEvaluatorClient {
         trigger_path: params.triggerPath,
         trigger_event: params.triggerEvent,
         dirty_paths: params.dirtyPaths,
+        prev_state: params.prevState,
         state: params.state,
       };
 
@@ -206,7 +316,8 @@ export class SchemaEvaluatorClient {
         });
 
         if (!res.ok) {
-          throw new Error(`Filago schema evaluate failed: HTTP ${res.status}`);
+          const errBody = await safeParseJson(res);
+          throw new Error(formatHttpError('Filago schema evaluate failed', errBody, res.status));
         }
 
         const data = (await res.json()) as SchemaEvalResponse;
@@ -243,7 +354,9 @@ export class SchemaEvaluatorClient {
     path: string,
     search: string,
   ): Promise<SelectOption[]> {
-    const base = this.opts.optionsUrl ?? this.opts.evaluateUrl.replace('/_schema/evaluate', '/_schema/options');
+    const base =
+      this.opts.optionsUrl ??
+      this.opts.evaluateUrl.replace('/_schema/evaluate', '/_schema/options');
     const url = new URL(base, 'http://filago.local');
     url.searchParams.set('context_token', contextToken);
     url.searchParams.set('path', path);
@@ -255,9 +368,32 @@ export class SchemaEvaluatorClient {
       headers: { Accept: 'application/json', ...this.opts.headers },
     });
     if (!res.ok) {
-      throw new Error(`Filago schema options failed: HTTP ${res.status}`);
+      const errBody = await safeParseJson(res);
+      throw new Error(formatHttpError('Filago schema options failed', errBody, res.status));
     }
     const payload = (await res.json()) as SchemaOptionsResponse;
     return payload.options ?? [];
+  }
+
+  /**
+   * Validates a single Wizard step via POST /{panel}/_schema/validate-step.
+   */
+  async validateWizardStep(params: {
+    contextToken: string;
+    wizardId: string;
+    stepIndex: number;
+    state: Record<string, unknown>;
+    validateStepUrl?: string;
+  }): Promise<WizardValidateResponse> {
+    const url =
+      params.validateStepUrl ??
+      this.opts.validateStepUrl ??
+      this.opts.evaluateUrl.replace('/_schema/evaluate', '/_schema/validate-step');
+    return validateWizardStep({
+      ...params,
+      validateStepUrl: url,
+      fetchImpl: this.fetchImpl,
+      headers: this.opts.headers,
+    });
   }
 }

@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
 
+	"github.com/itbm-labs/filago/action"
 	"github.com/itbm-labs/filago/notify"
 	"github.com/itbm-labs/filago/schema"
 )
@@ -74,6 +75,7 @@ func From(ctx context.Context) *FilagoPackage {
 // may call Register multiple times (e.g., during laravel.Migrations).
 func (fp *FilagoPackage) Register(app *laravel.Registrar) error {
 	app.Services(fp)
+	app.Jobs(action.Jobs()...)
 
 	if fp.cfg.IncludeMigrations {
 		app.Migrations(notify.Migrations()...)

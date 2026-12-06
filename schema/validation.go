@@ -1,13 +1,20 @@
 package schema
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"net"
 	"net/mail"
 	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
 )
 
 // Rule validates a single field value and returns a human-readable error message
@@ -157,6 +164,195 @@ func Max(maxVal float64) Rule {
 	}
 }
 
+// Between validates that a numeric value falls inclusively between min and max.
+func Between(min, max float64) Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		n, ok := asFloat(value)
+		if !ok || n < min || n > max {
+			return fmt.Sprintf("The %s field must be between %g and %g.", label, min, max)
+		}
+		return ""
+	}
+}
+
+// Integer validates that value is an integral number (int, integral float, or base-10 integer string).
+func Integer() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		if !isIntegerValue(value) {
+			return fmt.Sprintf("The %s field must be an integer.", label)
+		}
+		return ""
+	}
+}
+
+// Boolean validates that value is a boolean (bool, 0/1, "0"/"1", "true"/"false").
+func Boolean() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if value == nil {
+			return ""
+		}
+		if s, ok := value.(string); ok && strings.TrimSpace(s) == "" {
+			return ""
+		}
+		switch v := value.(type) {
+		case bool:
+			return ""
+		case int:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case int64:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case int32:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case uint:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case uint64:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case float64:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case float32:
+			if v == 0 || v == 1 {
+				return ""
+			}
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "true", "false", "1", "0":
+				return ""
+			}
+		}
+		return fmt.Sprintf("The %s field must be true or false.", label)
+	}
+}
+
+// Alpha validates that value contains only Unicode letters.
+func Alpha() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		s := fmt.Sprint(value)
+		for _, r := range s {
+			if !unicode.IsLetter(r) {
+				return fmt.Sprintf("The %s field must only contain letters.", label)
+			}
+		}
+		return ""
+	}
+}
+
+// AlphaNum validates that value contains only Unicode letters and digits.
+func AlphaNum() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		s := fmt.Sprint(value)
+		for _, r := range s {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				return fmt.Sprintf("The %s field must only contain letters and numbers.", label)
+			}
+		}
+		return ""
+	}
+}
+
+// UUID validates that value parses as a valid UUID.
+func UUID() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		if _, err := uuid.Parse(strings.TrimSpace(fmt.Sprint(value))); err != nil {
+			return fmt.Sprintf("The %s field must be a valid UUID.", label)
+		}
+		return ""
+	}
+}
+
+// IP validates that value parses as a valid IPv4 or IPv6 address.
+func IP() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		if net.ParseIP(strings.TrimSpace(fmt.Sprint(value))) == nil {
+			return fmt.Sprintf("The %s field must be a valid IP address.", label)
+		}
+		return ""
+	}
+}
+
+// JSON validates that value is a valid JSON string or byte slice.
+func JSON() Rule {
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		switch v := value.(type) {
+		case string:
+			if json.Valid([]byte(v)) {
+				return ""
+			}
+		case []byte:
+			if json.Valid(v) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("The %s field must be a valid JSON string.", label)
+	}
+}
+
+// StartsWith validates that value begins with at least one of the supplied prefixes.
+func StartsWith(prefixes ...string) Rule {
+	list := append([]string(nil), prefixes...)
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) || len(list) == 0 {
+			return ""
+		}
+		s := fmt.Sprint(value)
+		for _, p := range list {
+			if strings.HasPrefix(s, p) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("The %s field must start with one of the following: %s.", label, strings.Join(list, ", "))
+	}
+}
+
+// EndsWith validates that value ends with at least one of the supplied suffixes.
+func EndsWith(suffixes ...string) Rule {
+	list := append([]string(nil), suffixes...)
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) || len(list) == 0 {
+			return ""
+		}
+		s := fmt.Sprint(value)
+		for _, suf := range list {
+			if strings.HasSuffix(s, suf) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("The %s field must end with one of the following: %s.", label, strings.Join(list, ", "))
+	}
+}
+
 // In validates that value matches one of the allowed string choices.
 func In(allowed ...string) Rule {
 	set := make(map[string]struct{}, len(allowed))
@@ -169,6 +365,231 @@ func In(allowed ...string) Rule {
 		}
 		if _, ok := set[fmt.Sprint(value)]; !ok {
 			return fmt.Sprintf("The selected %s is invalid.", label)
+		}
+		return ""
+	}
+}
+
+// NotIn validates that value does not match any of the disallowed string choices.
+func NotIn(disallowed ...string) Rule {
+	set := make(map[string]struct{}, len(disallowed))
+	for _, d := range disallowed {
+		set[d] = struct{}{}
+	}
+	return func(_ *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		if _, banned := set[fmt.Sprint(value)]; banned {
+			return fmt.Sprintf("The selected %s is invalid.", label)
+		}
+		return ""
+	}
+}
+
+// Confirmed verifies that value matches its confirmation field (default "<path>_confirmation",
+// or an explicit path supplied via otherPath).
+func Confirmed(otherPath ...string) Rule {
+	explicit := ""
+	if len(otherPath) > 0 {
+		explicit = otherPath[0]
+	}
+	return func(ec *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		target := explicit
+		if target == "" {
+			if ec != nil && ec.currentPath != "" {
+				target = ec.currentPath + "_confirmation"
+			} else {
+				target = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(label), " ", "_")) + "_confirmation"
+			}
+		}
+		if ec == nil {
+			return fmt.Sprintf("The %s field confirmation does not match.", label)
+		}
+		other := ec.Get(target)
+		if other == nil || !valuesEqual(value, other) {
+			return fmt.Sprintf("The %s field confirmation does not match.", label)
+		}
+		return ""
+	}
+}
+
+// Same validates that value matches the value at otherPath in EvalContext.
+func Same(otherPath string) Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		if ec == nil || !valuesEqual(value, ec.Get(otherPath)) {
+			return fmt.Sprintf("The %s field must match %s.", label, otherPath)
+		}
+		return ""
+	}
+}
+
+// Different validates that value differs from the value at otherPath in EvalContext.
+func Different(otherPath string) Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if isEmptyValue(value) || ec == nil {
+			return ""
+		}
+		other := ec.Get(otherPath)
+		if !isEmptyValue(other) && valuesEqual(value, other) {
+			return fmt.Sprintf("The %s field and %s must be different.", label, otherPath)
+		}
+		return ""
+	}
+}
+
+// RequiredIf requires value when ec.Get(otherPath) equals expected.
+func RequiredIf(otherPath string, expected any) Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if ec != nil && valuesEqual(ec.Get(otherPath), expected) && isEmptyValue(value) {
+			return fmt.Sprintf("The %s field is required when %s is %v.", label, otherPath, expected)
+		}
+		return ""
+	}
+}
+
+// RequiredUnless requires value unless ec.Get(otherPath) equals expected.
+func RequiredUnless(otherPath string, expected any) Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if (ec == nil || !valuesEqual(ec.Get(otherPath), expected)) && isEmptyValue(value) {
+			return fmt.Sprintf("The %s field is required unless %s is %v.", label, otherPath, expected)
+		}
+		return ""
+	}
+}
+
+// RequiredWith requires value when any of paths is present (non-empty) in EvalContext.
+func RequiredWith(paths ...string) Rule {
+	list := append([]string(nil), paths...)
+	return func(ec *EvalContext, label string, value any) string {
+		if !isEmptyValue(value) || ec == nil {
+			return ""
+		}
+		for _, p := range list {
+			if !isEmptyValue(ec.Get(p)) {
+				return fmt.Sprintf("The %s field is required when %s is present.", label, strings.Join(list, ", "))
+			}
+		}
+		return ""
+	}
+}
+
+// RequiredWithout requires value when any of paths is empty or missing in EvalContext.
+func RequiredWithout(paths ...string) Rule {
+	list := append([]string(nil), paths...)
+	return func(ec *EvalContext, label string, value any) string {
+		if !isEmptyValue(value) {
+			return ""
+		}
+		for _, p := range list {
+			if ec == nil || isEmptyValue(ec.Get(p)) {
+				return fmt.Sprintf("The %s field is required when %s is not present.", label, strings.Join(list, ", "))
+			}
+		}
+		return ""
+	}
+}
+
+// After validates that a date/time value is strictly after target (a date literal,
+// "now"/"today"/"tomorrow"/"yesterday", or another field path in EvalContext).
+func After(target string) Rule {
+	return compareDateRule(target, func(val, ref time.Time) bool { return val.After(ref) }, "after")
+}
+
+// AfterOrEqual validates that a date/time value is on or after target.
+func AfterOrEqual(target string) Rule {
+	return compareDateRule(target, func(val, ref time.Time) bool { return !val.Before(ref) }, "after or equal to")
+}
+
+// Before validates that a date/time value is strictly before target.
+func Before(target string) Rule {
+	return compareDateRule(target, func(val, ref time.Time) bool { return val.Before(ref) }, "before")
+}
+
+// BeforeOrEqual validates that a date/time value is on or before target.
+func BeforeOrEqual(target string) Rule {
+	return compareDateRule(target, func(val, ref time.Time) bool { return !val.After(ref) }, "before or equal to")
+}
+
+func compareDateRule(target string, cmp func(val, ref time.Time) bool, desc string) Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		valTime, ok := parseDateTime(value)
+		if !ok {
+			return fmt.Sprintf("The %s field must be a valid date.", label)
+		}
+		refTime, ok := resolveTargetDateTime(ec, target)
+		if !ok {
+			return ""
+		}
+		if !cmp(valTime, refTime) {
+			return fmt.Sprintf("The %s field must be a date %s %s.", label, desc, target)
+		}
+		return ""
+	}
+}
+
+// Distinct validates that a slice/array contains no duplicate items, or (when applied
+// to a field inside a Repeater/Builder) that no sibling item shares the same value.
+func Distinct() Rule {
+	return func(ec *EvalContext, label string, value any) string {
+		if isEmptyValue(value) {
+			return ""
+		}
+		rv := reflect.ValueOf(value)
+		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+			seen := make(map[string]struct{}, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				key := canonicalDistinctKey(rv.Index(i).Interface())
+				if _, dup := seen[key]; dup {
+					return fmt.Sprintf("The %s field has a duplicate value.", label)
+				}
+				seen[key] = struct{}{}
+			}
+			return ""
+		}
+
+		// Repeater / Builder sibling check when evaluated inside an item EvalContext.
+		if ec != nil && ec.Parent != nil && ec.itemContainerPath != "" && ec.currentPath != "" {
+			container := ec.Parent.Get(ec.itemContainerPath)
+			targetKey := canonicalDistinctKey(value)
+			matches := 0
+			checkItem := func(raw any) {
+				m, ok := raw.(map[string]any)
+				if !ok {
+					return
+				}
+				src := m
+				if dataMap, hasData := m["data"].(map[string]any); hasData {
+					src = dataMap
+				}
+				itemEC := &EvalContext{State: src}
+				v := itemEC.Get(ec.currentPath)
+				if !isEmptyValue(v) && canonicalDistinctKey(v) == targetKey {
+					matches++
+				}
+			}
+			switch items := container.(type) {
+			case map[string]any:
+				for _, item := range items {
+					checkItem(item)
+				}
+			case []any:
+				for _, item := range items {
+					checkItem(item)
+				}
+			}
+			if matches > 1 {
+				return fmt.Sprintf("The %s field has a duplicate value.", label)
+			}
 		}
 		return ""
 	}
@@ -247,23 +668,150 @@ func isEmptyValue(v any) bool {
 func asFloat(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
 		return n, true
 	case float32:
-		return float64(n), true
+		f := float64(n)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
 	case int:
 		return float64(n), true
-	case int64:
+	case int8:
+		return float64(n), true
+	case int16:
 		return float64(n), true
 	case int32:
 		return float64(n), true
+	case int64:
+		return float64(n), true
 	case uint:
+		return float64(n), true
+	case uint8:
+		return float64(n), true
+	case uint16:
+		return float64(n), true
+	case uint32:
 		return float64(n), true
 	case uint64:
 		return float64(n), true
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
-		return f, err == nil
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
 	default:
 		return 0, false
 	}
+}
+
+func isIntegerValue(v any) bool {
+	switch n := v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return true
+	case float64:
+		return !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n
+	case float32:
+		f := float64(n)
+		return !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f
+	case string:
+		_, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return err == nil
+	default:
+		return false
+	}
+}
+
+func valuesEqual(a, b any) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	if fa, okA := asFloat(a); okA {
+		if fb, okB := asFloat(b); okB {
+			return fa == fb
+		}
+	}
+	rva := reflect.ValueOf(a)
+	rvb := reflect.ValueOf(b)
+	if rva.Kind() == reflect.String && rvb.Kind() == reflect.String {
+		return rva.String() == rvb.String()
+	}
+	return false
+}
+
+var dateTimeLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02T15:04:05",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+}
+
+func parseDateTime(v any) (time.Time, bool) {
+	switch t := v.(type) {
+	case time.Time:
+		if t.IsZero() {
+			return time.Time{}, false
+		}
+		return t, true
+	case *time.Time:
+		if t == nil || t.IsZero() {
+			return time.Time{}, false
+		}
+		return *t, true
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return time.Time{}, false
+		}
+		for _, layout := range dateTimeLayouts {
+			if parsed, err := time.Parse(layout, s); err == nil {
+				return parsed, true
+			}
+		}
+		return time.Time{}, false
+	default:
+		return time.Time{}, false
+	}
+}
+
+func resolveTargetDateTime(ec *EvalContext, target string) (time.Time, bool) {
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	switch strings.ToLower(strings.TrimSpace(target)) {
+	case "now":
+		return now, true
+	case "today":
+		return today, true
+	case "tomorrow":
+		return today.AddDate(0, 0, 1), true
+	case "yesterday":
+		return today.AddDate(0, 0, -1), true
+	}
+	if parsed, ok := parseDateTime(target); ok {
+		return parsed, true
+	}
+	if ec != nil {
+		return parseDateTime(ec.Get(target))
+	}
+	return time.Time{}, false
+}
+
+func canonicalDistinctKey(v any) string {
+	if encoded, err := json.Marshal(v); err == nil {
+		return string(encoded)
+	}
+	return fmt.Sprint(v)
 }

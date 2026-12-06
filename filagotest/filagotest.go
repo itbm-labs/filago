@@ -12,6 +12,8 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
@@ -39,6 +41,7 @@ type Option func(*harnessConfig)
 type harnessConfig struct {
 	laravelOpts []laraveltest.Option
 	migrations  bool
+	useSQLite   bool
 }
 
 // WithLaravelOptions forwards options such as laraveltest.RefreshDatabase or laraveltest.FakeDisk.
@@ -52,6 +55,13 @@ func WithLaravelOptions(opts ...laraveltest.Option) Option {
 func WithMigrations() Option {
 	return func(c *harnessConfig) {
 		c.migrations = true
+	}
+}
+
+// WithSQLite configures an isolated in-memory SQLite database with laraveltest.RefreshDatabase.
+func WithSQLite() Option {
+	return func(c *harnessConfig) {
+		c.useSQLite = true
 	}
 }
 
@@ -72,10 +82,18 @@ func New(t testing.TB, panel *filago.Panel, opts ...Option) *Harness {
 	}
 
 	if !panel.IsBooted() {
-		panel.UserResolver(func(_ *web.Request) (filago.PanelUser, bool) {
+		ap := panel.AuthProvider()
+		panel.UserResolver(func(r *web.Request) (filago.PanelUser, bool) {
 			h.mu.RLock()
-			defer h.mu.RUnlock()
-			return h.user, h.user != nil
+			u := h.user
+			h.mu.RUnlock()
+			if u != nil {
+				return u, true
+			}
+			if ap != nil {
+				return ap.ResolveUser(r)
+			}
+			return nil, false
 		})
 	}
 
@@ -84,12 +102,18 @@ func New(t testing.TB, panel *filago.Panel, opts ...Option) *Harness {
 		pkg = pkg.WithoutMigrations()
 	}
 
+	appCfg := laraveltest.Config()
 	appOpts := laravel.Options{
-		Config:   laraveltest.Config(),
+		Config:   appCfg,
 		Packages: []laravel.Package{pkg},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			m.Web.Append(inertia.Middleware{})
 		},
+	}
+	if cfg.useSQLite {
+		appCfg.Database.URL = "sqlite::memory:"
+		appOpts.Drivers = []db.Driver{sqlite.Driver}
+		cfg.laravelOpts = append(cfg.laravelOpts, laraveltest.RefreshDatabase)
 	}
 
 	h.client = laraveltest.New(t, appOpts, cfg.laravelOpts...)
@@ -171,6 +195,28 @@ func (h *Harness) VisitEdit(slug, recordKey string) *webtest.Response {
 	return h.Visit(slug + "/" + recordKey + "/edit")
 }
 
+// VisitProfile visits the authenticated user's Profile page (`GET {base}/profile`).
+func (h *Harness) VisitProfile() *webtest.Response {
+	h.t.Helper()
+	return h.Visit("profile")
+}
+
+// Login posts JSON credentials to `POST {panel}/login`.
+func (h *Harness) Login(email, password string) *webtest.Response {
+	h.t.Helper()
+	return h.client.PostJSON(h.basePath+"/login", filago.LoginInput{
+		Email:    email,
+		Password: password,
+	})
+}
+
+// Logout posts to `POST {panel}/logout` and clears any ActingAs override.
+func (h *Harness) Logout() *webtest.Response {
+	h.t.Helper()
+	h.Guest()
+	return h.client.PostJSON(h.basePath+"/logout", map[string]any{})
+}
+
 // StoreResource submits a JSON state payload to POST /{panel}/{slug}.
 func (h *Harness) StoreResource(slug string, state map[string]any) *webtest.Response {
 	h.t.Helper()
@@ -204,6 +250,15 @@ func (h *Harness) EvaluateSchema(req wire.SchemaEvalRequest) *webtest.Response {
 	return h.client.PostJSON(h.prefix()+"/_schema/evaluate", req)
 }
 
+// ValidateWizardStep dispatches POST /{panel}/_schema/validate-step.
+func (h *Harness) ValidateWizardStep(req wire.WizardValidateRequest) *webtest.Response {
+	h.t.Helper()
+	if req.WireVersion == "" {
+		req.WireVersion = wire.Version
+	}
+	return h.client.PostJSON(h.prefix()+"/_schema/validate-step", req)
+}
+
 // MutateCell dispatches PATCH /{panel}/_table/cell.
 func (h *Harness) MutateCell(req wire.TableCellMutationRequest) *webtest.Response {
 	h.t.Helper()
@@ -211,6 +266,21 @@ func (h *Harness) MutateCell(req wire.TableCellMutationRequest) *webtest.Respons
 		req.WireVersion = wire.Version
 	}
 	return h.client.PatchJSON(h.prefix()+"/_table/cell", req)
+}
+
+// FetchRelationTable fetches GET /{panel}/_relation/table for a parent resource's relation manager.
+func (h *Harness) FetchRelationTable(resourceSlug, recordKey, relationKey string, extraQuery ...string) *webtest.Response {
+	h.t.Helper()
+	u := fmt.Sprintf("%s/_relation/table?resource=%s&record=%s&relation=%s",
+		h.prefix(),
+		strings.Trim(resourceSlug, "/"),
+		recordKey,
+		relationKey,
+	)
+	if len(extraQuery) > 0 && extraQuery[0] != "" {
+		u += "&" + strings.TrimPrefix(extraQuery[0], "?")
+	}
+	return h.client.GetJSON(u)
 }
 
 // MountAction dispatches POST /{panel}/_action/mount.
@@ -239,6 +309,12 @@ func (h *Harness) StageUpload(filename string, content []byte) *webtest.Response
 		Name:    filename,
 		Content: content,
 	})
+}
+
+// DeleteUpload sends DELETE /{panel}/_uploads/{token} to remove a staged temporary upload.
+func (h *Harness) DeleteUpload(token string) *webtest.Response {
+	h.t.Helper()
+	return h.client.DeleteJSON(h.prefix() + "/_uploads/" + token)
 }
 
 // --- Domain Assertion Helpers ---

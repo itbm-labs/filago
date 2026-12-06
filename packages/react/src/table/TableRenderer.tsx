@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   ActionDescriptor,
   CellValue,
@@ -6,8 +6,21 @@ import type {
   SelectOption,
   TableColumn,
   TablePayload,
+  TableRow,
 } from '@filago/core';
-import { useFilagoRegistry } from '../registry.js';
+import { useFilagoRegistry, useFilagoRouter } from '../registry.js';
+import { FilagoIcon } from '../components/Icon.js';
+import {
+  copyTextToClipboard,
+  parsePollIntervalMs,
+  renderSafeMarkdown,
+  semanticColorText,
+} from '../utils/helpers.js';
+import { SchemaRenderer } from '../schema/SchemaRenderer.js';
+
+export interface TableActionClickOptions {
+  selectAll?: boolean;
+}
 
 export interface TableRendererProps {
   table: TablePayload;
@@ -19,7 +32,254 @@ export interface TableRendererProps {
   onPerPageChange?: (perPage: number) => void;
   onCursorChange?: (cursor: string) => void;
   onInlineCellChange?: (recordKey: string, column: string, value: unknown) => Promise<void> | void;
-  onActionClick?: (action: ActionDescriptor, frame: MountFrame, bulkKeys?: string[]) => void;
+  onActionClick?: (
+    action: ActionDescriptor,
+    frame: MountFrame,
+    bulkKeys?: string[],
+    options?: TableActionClickOptions,
+  ) => void;
+  onFiltersChange?: (filters: Record<string, unknown>) => void;
+  onResetFilters?: () => void;
+  onGroupByChange?: (groupBy: string) => void;
+  onReorderRows?: (orderedKeys: string[]) => Promise<void> | void;
+  onHiddenColumnsChange?: (hiddenColumns: string[]) => void;
+  onRowNavigate?: (url: string) => void;
+  onPoll?: () => void;
+}
+
+function deriveHiddenColumns(table: TablePayload): string[] {
+  const hidden = new Set<string>(table.hidden_columns ?? []);
+  const walk = (cols: TableColumn[]) => {
+    for (const c of cols) {
+      if (!c.visible) hidden.add(c.key);
+      if (c.children?.length) walk(c.children);
+    }
+  };
+  walk(table.columns);
+  return Array.from(hidden);
+}
+
+function collectToggleableColumns(cols: TableColumn[]): TableColumn[] {
+  const out: TableColumn[] = [];
+  for (const c of cols) {
+    if (c.toggleable) out.push(c);
+    if (c.children?.length) out.push(...collectToggleableColumns(c.children));
+  }
+  return out;
+}
+
+function CellCopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="fg-ac-btn fg-icon-btn fg-btn-xs"
+      aria-label={copied ? 'Copied' : 'Copy value'}
+      title={copied ? 'Copied!' : 'Copy'}
+      onClick={(e) => {
+        e.stopPropagation();
+        void copyTextToClipboard(text).then((ok) => {
+          if (ok) {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1400);
+          }
+        });
+      }}
+    >
+      <FilagoIcon
+        name={copied ? 'heroicon-o-clipboard-document-check' : 'heroicon-o-clipboard'}
+        size={13}
+      />
+    </button>
+  );
+}
+
+function InlineTextCell({
+  label,
+  recordKey,
+  value,
+  onCommit,
+}: {
+  label: string;
+  recordKey: string;
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+
+  // Sync controlled draft whenever authoritative cell value changes (including rollback!)
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  return (
+    <input
+      type="text"
+      className="fg-fo-input"
+      aria-label={`${label} for ${recordKey}`}
+      value={draft}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        if (draft !== value) onCommit(draft);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (draft !== value) onCommit(draft);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(value);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+function ActionButtonOrGroup({
+  action,
+  recordKey,
+  bulkKeys,
+  bulkCountLabel,
+  selectAll,
+  onActionClick,
+  onNavigate,
+}: {
+  action: ActionDescriptor;
+  recordKey?: string;
+  bulkKeys?: string[];
+  bulkCountLabel?: string;
+  selectAll?: boolean;
+  onActionClick?: TableRendererProps['onActionClick'];
+  onNavigate: (url: string) => void;
+}) {
+  const trigger = (act: ActionDescriptor) => {
+    if (act.disabled) return;
+    if (act.url && !act.opens_modal) {
+      onNavigate(act.url);
+      return;
+    }
+    onActionClick?.(
+      act,
+      { action: act.name, ...(recordKey ? { record_key: recordKey } : {}) },
+      bulkKeys,
+      selectAll ? { selectAll: true } : undefined,
+    );
+  };
+
+  if (action.group && action.group.length > 0) {
+    return (
+      <details className="fg-dropdown" onClick={(e) => e.stopPropagation()}>
+        <summary
+          className="fg-ac-btn fg-btn-xs"
+          data-color={action.color}
+          aria-label={action.a11y_label ?? action.label}
+        >
+          <FilagoIcon name={action.icon || 'heroicon-m-ellipsis-vertical'} size={15} />
+          {action.label && <span>{action.label}</span>}
+          {action.badge && (
+            <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
+              {action.badge}
+            </span>
+          )}
+        </summary>
+        <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
+          {action.group.map((sub) =>
+            sub.url && !sub.opens_modal && !sub.disabled ? (
+              <a
+                key={sub.name}
+                href={sub.url}
+                className="fg-dropdown-item"
+                data-color={sub.color}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNavigate(sub.url!);
+                }}
+              >
+                {sub.icon && <FilagoIcon name={sub.icon} size={15} />}
+                <span>{sub.label}</span>
+                {sub.badge && (
+                  <span className="fg-ta-badge" data-color={sub.badge_color ?? 'primary'}>
+                    {sub.badge}
+                  </span>
+                )}
+              </a>
+            ) : (
+              <button
+                key={sub.name}
+                type="button"
+                className="fg-dropdown-item"
+                data-color={sub.color}
+                disabled={sub.disabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  trigger(sub);
+                }}
+              >
+                {sub.icon && <FilagoIcon name={sub.icon} size={15} />}
+                <span>{sub.label}</span>
+                {sub.badge && (
+                  <span className="fg-ta-badge" data-color={sub.badge_color ?? 'primary'}>
+                    {sub.badge}
+                  </span>
+                )}
+              </button>
+            ),
+          )}
+        </div>
+      </details>
+    );
+  }
+
+  if (action.url && !action.opens_modal && !action.disabled) {
+    return (
+      <a
+        href={action.url}
+        className="fg-ac-btn"
+        data-color={action.color}
+        aria-label={action.a11y_label}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+            e.preventDefault();
+            onNavigate(action.url!);
+          }
+        }}
+      >
+        {action.icon && <FilagoIcon name={action.icon} size={15} />}
+        <span>{bulkCountLabel ? `${action.label} (${bulkCountLabel})` : action.label}</span>
+        {action.badge && (
+          <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
+            {action.badge}
+          </span>
+        )}
+      </a>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="fg-ac-btn"
+      data-color={action.color}
+      disabled={action.disabled}
+      aria-label={action.a11y_label}
+      onClick={(e) => {
+        e.stopPropagation();
+        trigger(action);
+      }}
+    >
+      {action.icon && <FilagoIcon name={action.icon} size={15} />}
+      <span>{bulkCountLabel ? `${action.label} (${bulkCountLabel})` : action.label}</span>
+      {action.badge && (
+        <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
+          {action.badge}
+        </span>
+      )}
+    </button>
+  );
 }
 
 export function TableRenderer({
@@ -33,27 +293,203 @@ export function TableRenderer({
   onCursorChange,
   onInlineCellChange,
   onActionClick,
+  onFiltersChange,
+  onResetFilters,
+  onGroupByChange,
+  onReorderRows,
+  onHiddenColumnsChange,
+  onRowNavigate,
+  onPoll,
 }: TableRendererProps) {
   const registry = useFilagoRegistry();
-  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [searchDraft, setSearchDraft] = useState(table.query.search ?? '');
-  const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+  const router = useFilagoRouter();
 
-  const visibleColumns = table.columns.filter((c) => c.visible && !hiddenColumns.includes(c.key));
-  const allSelected = table.rows.length > 0 && selectedKeys.length === table.rows.length;
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [selectAllAcross, setSelectAllAcross] = useState(false);
+  const [searchDraft, setSearchDraft] = useState(table.query.search ?? '');
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => deriveHiddenColumns(table));
+  const [filterDraft, setFilterDraft] = useState<Record<string, unknown>>(
+    () => table.query.filters ?? {},
+  );
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [orderedRows, setOrderedRows] = useState<TableRow[]>(table.rows);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [expandedPanels, setExpandedPanels] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setOrderedRows(table.rows);
+  }, [table.rows]);
+
+  useEffect(() => {
+    setSearchDraft(table.query.search ?? '');
+  }, [table.query.search]);
+
+  useEffect(() => {
+    setFilterDraft(table.query.filters ?? {});
+  }, [table.query.filters]);
+
+  const hiddenKeySig = useMemo(
+    () => (table.hidden_columns ?? []).join('|'),
+    [table.hidden_columns],
+  );
+  useEffect(() => {
+    setHiddenColumns(deriveHiddenColumns(table));
+  }, [hiddenKeySig, table.table_id]);
+
+  // Table polling support
+  useEffect(() => {
+    const ms = parsePollIntervalMs(table.poll_interval);
+    if (!ms || !onPoll) return;
+    const timer = setInterval(() => {
+      onPoll();
+    }, ms);
+    return () => clearInterval(timer);
+  }, [table.poll_interval, onPoll]);
+
+  const navigateUrl = (url: string) => {
+    if (onRowNavigate) onRowNavigate(url);
+    else router.visit(url);
+  };
+
+  const toggleableColumns = useMemo(() => collectToggleableColumns(table.columns), [table.columns]);
+  const visibleColumns = table.columns.filter((c) => !hiddenColumns.includes(c.key));
+  const hasBulk = Boolean(table.bulk_actions && table.bulk_actions.length > 0);
+  const isReorderable = Boolean(table.reorderable?.enabled);
+  const totalRecords = table.pagination.total ?? orderedRows.length;
+  const allPageSelected =
+    orderedRows.length > 0 && orderedRows.every((r) => selectedKeys.includes(r.key));
 
   const toggleAll = () => {
-    setSelectedKeys(allSelected ? [] : table.rows.map((r) => r.key));
+    if (allPageSelected) {
+      setSelectedKeys([]);
+      setSelectAllAcross(false);
+    } else {
+      setSelectedKeys(orderedRows.map((r) => r.key));
+      setSelectAllAcross(false);
+    }
   };
 
   const toggleRow = (key: string) => {
+    setSelectAllAcross(false);
     setSelectedKeys((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     );
   };
 
-  const renderCell = (col: TableColumn, cell: CellValue | undefined, recordKey: string) => {
-    const safeCell: CellValue = cell ?? { value: '' };
+  const handleBulkActionClick = (
+    action: ActionDescriptor,
+    frame: MountFrame,
+    bulkKeys?: string[],
+    opts?: TableActionClickOptions,
+  ) => {
+    onActionClick?.(action, frame, bulkKeys, opts);
+    if (table.deselect_after_bulk) {
+      setSelectedKeys([]);
+      setSelectAllAcross(false);
+    }
+  };
+
+  const commitReorder = (nextRows: TableRow[]) => {
+    setOrderedRows(nextRows);
+    void onReorderRows?.(nextRows.map((r) => r.key));
+  };
+
+  const moveRow = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= orderedRows.length) return;
+    const next = [...orderedRows];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    commitReorder(next);
+  };
+
+  const handleRowDrop = (targetKey: string) => {
+    if (!dragKey || dragKey === targetKey) return;
+    const fromIdx = orderedRows.findIndex((r) => r.key === dragKey);
+    const toIdx = orderedRows.findIndex((r) => r.key === targetKey);
+    setDragKey(null);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...orderedRows];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    commitReorder(next);
+  };
+
+  const handleColumnToggle = (colKey: string, checked: boolean) => {
+    const next = checked
+      ? hiddenColumns.filter((k) => k !== colKey)
+      : hiddenColumns.includes(colKey)
+        ? hiddenColumns
+        : [...hiddenColumns, colKey];
+    setHiddenColumns(next);
+    onHiddenColumnsChange?.(next);
+  };
+
+  const renderCell = (col: TableColumn, row: TableRow): React.ReactNode => {
+    const recordKey = row.key;
+
+    // Layout columns: split, stack, panel
+    if (col.kind === 'split' || col.kind === 'stack' || col.kind === 'panel') {
+      const childCols = (col.children ?? []).filter((c) => !hiddenColumns.includes(c.key));
+      if (col.kind === 'panel') {
+        const panelKey = `${recordKey}::${col.key}`;
+        const defaultCollapsed = col.props?.collapsed !== false;
+        const isExpanded =
+          expandedPanels[panelKey] !== undefined ? expandedPanels[panelKey] : !defaultCollapsed;
+        return (
+          <div className="fg-col-panel" onClick={(e) => e.stopPropagation()}>
+            {col.props?.collapsible !== false && (
+              <button
+                type="button"
+                className="fg-ac-btn fg-btn-xs"
+                aria-expanded={isExpanded}
+                onClick={() =>
+                  setExpandedPanels((prev) => ({ ...prev, [panelKey]: !isExpanded }))
+                }
+              >
+                <FilagoIcon
+                  name={isExpanded ? 'heroicon-o-chevron-down' : 'heroicon-o-chevron-right'}
+                  size={14}
+                />
+                <span>{col.label || 'Details'}</span>
+              </button>
+            )}
+            {isExpanded && (
+              <div className="fg-col-panel-body">
+                {childCols.map((child) => (
+                  <div key={child.key} className="fg-col-panel-row">
+                    {child.label && <small className="fg-in-label">{child.label}</small>}
+                    <div>{renderCell(child, row)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const space = typeof col.props?.space === 'number' ? `${col.props.space * 0.25}rem` : '0.5rem';
+      return (
+        <div
+          className={col.kind === 'split' ? 'fg-col-split' : 'fg-col-stack'}
+          style={{ gap: space }}
+        >
+          {childCols.map((child) => (
+            <div
+              key={child.key}
+              style={{
+                flex: child.props?.grow === false ? '0 0 auto' : col.kind === 'split' ? '1 1 0%' : undefined,
+              }}
+            >
+              {renderCell(child, row)}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const safeCell: CellValue = row.cells[col.key] ?? { value: '' };
 
     if (col.kind === 'custom' && typeof col.props?.component === 'string') {
       const CustomCol = registry.columns[col.props.component];
@@ -62,6 +498,7 @@ export function TableRenderer({
       }
     }
 
+    // Inline editable columns
     if (col.kind === 'select_inline') {
       const options = (col.props?.options as SelectOption[] | undefined) ?? [];
       return (
@@ -69,10 +506,11 @@ export function TableRenderer({
           className="fg-fo-input"
           aria-label={`${col.label} for ${recordKey}`}
           value={String(safeCell.value ?? '')}
-          onChange={(e) => onInlineCellChange?.(recordKey, col.key, e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => void onInlineCellChange?.(recordKey, col.key, e.target.value)}
         >
           {options.map((opt) => (
-            <option key={opt.value} value={opt.value}>
+            <option key={opt.value} value={opt.value} disabled={opt.disabled}>
               {opt.label}
             </option>
           ))}
@@ -80,44 +518,336 @@ export function TableRenderer({
       );
     }
 
-    if (col.kind === 'toggle_inline' || col.kind === 'checkbox_inline') {
+    if (col.kind === 'toggle_inline') {
+      const checked = Boolean(safeCell.value);
+      return (
+        <label
+          className="fg-switch"
+          data-checked={String(checked)}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <input
+            type="checkbox"
+            role="switch"
+            aria-checked={checked}
+            aria-label={`${col.label} for ${recordKey}`}
+            checked={checked}
+            onChange={(e) => void onInlineCellChange?.(recordKey, col.key, e.target.checked)}
+          />
+          <span className="fg-switch-track">
+            <span className="fg-switch-thumb" />
+          </span>
+        </label>
+      );
+    }
+
+    if (col.kind === 'checkbox_inline') {
       return (
         <input
           type="checkbox"
           aria-label={`${col.label} for ${recordKey}`}
           checked={Boolean(safeCell.value)}
-          onChange={(e) => onInlineCellChange?.(recordKey, col.key, e.target.checked)}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => void onInlineCellChange?.(recordKey, col.key, e.target.checked)}
         />
       );
     }
 
     if (col.kind === 'text_input_inline') {
       return (
-        <input
-          type="text"
-          className="fg-fo-input"
-          aria-label={`${col.label} for ${recordKey}`}
-          defaultValue={String(safeCell.value ?? '')}
-          onBlur={(e) => onInlineCellChange?.(recordKey, col.key, e.target.value)}
+        <InlineTextCell
+          label={col.label}
+          recordKey={recordKey}
+          value={String(safeCell.value ?? '')}
+          onCommit={(val) => void onInlineCellChange?.(recordKey, col.key, val)}
         />
       );
     }
 
-    const text = safeCell.formatted ?? String(safeCell.value ?? '');
-    if (safeCell.badge_color || col.props?.badge) {
+    // Icon column
+    if (col.kind === 'icon') {
+      const iconName =
+        safeCell.icon ||
+        (col.props?.boolean
+          ? safeCell.value
+            ? 'heroicon-o-check-circle'
+            : 'heroicon-o-x-circle'
+          : safeCell.formatted || String(safeCell.value ?? ''));
       return (
-        <span className="fg-ta-badge" data-color={safeCell.badge_color ?? 'gray'}>
-          {text}
+        <span
+          title={safeCell.tooltip}
+          style={{ color: semanticColorText(safeCell.badge_color), display: 'inline-flex' }}
+        >
+          <FilagoIcon name={iconName} size={20} aria-label={safeCell.formatted || col.label} />
         </span>
       );
     }
-    return <span>{text}</span>;
+
+    // Image column
+    if (col.kind === 'image') {
+      const circular = Boolean(col.props?.circular);
+      const square = Boolean(col.props?.square);
+      const stacked = Boolean(col.props?.stacked);
+      const sizePx = typeof col.props?.size === 'number' ? col.props.size : stacked ? 34 : 40;
+      const ring = typeof col.props?.ring === 'number' ? col.props.ring : stacked ? 2 : 0;
+      const fallback =
+        typeof col.props?.default_image_url === 'string' ? col.props.default_image_url : '';
+      const extraImages = Array.isArray(safeCell.extra?.images)
+        ? (safeCell.extra?.images as string[])
+        : null;
+      const remaining =
+        typeof safeCell.extra?.remaining_count === 'number' ? safeCell.extra.remaining_count : 0;
+      const list =
+        extraImages && extraImages.length > 0
+          ? extraImages
+          : safeCell.formatted
+            ? [safeCell.formatted]
+            : safeCell.value
+              ? [String(safeCell.value)]
+              : fallback
+                ? [fallback]
+                : [];
+      if (list.length === 0) return <span style={{ opacity: 0.55 }}>—</span>;
+      return (
+        <div className={stacked ? 'fg-image-stack' : 'fg-image-row'} title={safeCell.tooltip}>
+          {list.map((src, i) => (
+            <img
+              key={`${src}-${i}`}
+              src={src}
+              alt={col.label}
+              style={{
+                width:
+                  typeof col.props?.width === 'string'
+                    ? col.props.width
+                    : `${sizePx}px`,
+                height:
+                  typeof col.props?.height === 'string'
+                    ? col.props.height
+                    : square || circular || stacked
+                      ? `${sizePx}px`
+                      : 'auto',
+                objectFit: 'cover',
+                borderRadius: circular ? '9999px' : '0.375rem',
+                boxShadow: ring > 0 ? `0 0 0 ${ring}px var(--fg-surface)` : undefined,
+              }}
+            />
+          ))}
+          {remaining > 0 && (
+            <span className="fg-ta-badge" data-color="gray">
+              +{remaining}
+            </span>
+          )}
+        </div>
+      );
+    }
+
+    // Color column
+    if (col.kind === 'color') {
+      const hex = safeCell.formatted ?? String(safeCell.value ?? '');
+      return (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }} title={safeCell.tooltip}>
+          <span className="fg-color-swatch" style={{ backgroundColor: hex || 'transparent' }} />
+          <span>{hex || '—'}</span>
+          {col.copyable && hex && <CellCopyButton text={hex} />}
+        </span>
+      );
+    }
+
+    // Text column (default)
+    const text = safeCell.formatted ?? String(safeCell.value ?? '');
+    const items = Array.isArray(safeCell.extra?.items) ? (safeCell.extra?.items as string[]) : null;
+    const weight = typeof col.props?.weight === 'string' ? col.props.weight : undefined;
+    const fontWeight =
+      weight === 'bold' ? 700 : weight === 'semibold' ? 600 : weight === 'medium' ? 500 : undefined;
+
+    let main: React.ReactNode;
+    if (items && items.length > 0 && col.props?.bulleted) {
+      main = (
+        <ul style={{ margin: 0, paddingInlineStart: '1.1rem' }}>
+          {items.map((it, i) => (
+            <li key={i}>{it}</li>
+          ))}
+        </ul>
+      );
+    } else if (items && items.length > 0 && col.props?.list_with_line_breaks) {
+      main = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.1rem' }}>
+          {items.map((it, i) => (
+            <span key={i}>{it}</span>
+          ))}
+        </div>
+      );
+    } else if (col.props?.markdown && text) {
+      main = (
+        <div
+          className="fg-markdown-inline"
+          dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(text) }}
+        />
+      );
+    } else if (col.props?.html && text) {
+      main = <div dangerouslySetInnerHTML={{ __html: text }} />;
+    } else if (safeCell.badge_color || col.props?.badge) {
+      main = (
+        <span className="fg-ta-badge" data-color={safeCell.badge_color ?? 'gray'}>
+          {safeCell.icon && <FilagoIcon name={safeCell.icon} size={13} />}
+          <span>{text}</span>
+        </span>
+      );
+    } else {
+      main = (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight }}>
+          {safeCell.icon && <FilagoIcon name={safeCell.icon} size={15} />}
+          <span>{text}</span>
+        </span>
+      );
+    }
+
+    if (safeCell.url) {
+      const openNew = Boolean(safeCell.open_in_new_tab || col.props?.open_in_new_tab);
+      main = (
+        <a
+          href={safeCell.url}
+          className="fg-link"
+          target={openNew ? '_blank' : undefined}
+          rel={openNew ? 'noopener noreferrer' : undefined}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!openNew && !e.metaKey && !e.ctrlKey && e.button === 0) {
+              e.preventDefault();
+              navigateUrl(safeCell.url!);
+            }
+          }}
+        >
+          {main}
+        </a>
+      );
+    }
+
+    const descBelow = safeCell.description_below ?? safeCell.description;
+
+    return (
+      <div
+        className="fg-cell-text"
+        title={safeCell.tooltip}
+        style={{
+          whiteSpace: col.wrap ? 'normal' : undefined,
+        }}
+      >
+        {safeCell.description_above && (
+          <small className="fg-cell-desc">{safeCell.description_above}</small>
+        )}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+          {main}
+          {col.copyable && text && <CellCopyButton text={text} />}
+        </div>
+        {descBelow && <small className="fg-cell-desc">{descBelow}</small>}
+      </div>
+    );
   };
+
+  const handleRowClick = (row: TableRow, e: React.MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a,button,input,select,textarea,label,summary,details')) {
+      return;
+    }
+    if (row.url) {
+      navigateUrl(row.url);
+    } else if (row.record_action) {
+      onActionClick?.(
+        { name: row.record_action, label: row.record_action, opens_modal: true },
+        { action: row.record_action, record_key: row.key },
+      );
+    }
+  };
+
+  const filterSchema = table.filters_schema;
+  const hasFilters = Boolean(filterSchema && filterSchema.nodes.length > 0);
+  const filterLayout = filterSchema?.layout ?? 'dropdown';
+  const activeFilterCount = table.active_indicators?.length ?? 0;
+
+  const renderFiltersBody = (closeAfter?: () => void) => {
+    if (!filterSchema) return null;
+    return (
+      <div className="fg-filters-body">
+        <SchemaRenderer
+          nodes={filterSchema.nodes}
+          state={filterDraft}
+          onChange={(_path, _val, next) => {
+            setFilterDraft(next);
+            if (!table.defer_filters) {
+              onFiltersChange?.(next);
+            }
+          }}
+        />
+        <div className="fg-filters-footer">
+          <button
+            type="button"
+            className="fg-ac-btn fg-btn-xs"
+            onClick={() => {
+              setFilterDraft({});
+              if (onResetFilters) onResetFilters();
+              else onFiltersChange?.({});
+              closeAfter?.();
+            }}
+          >
+            Reset
+          </button>
+          {table.defer_filters && (
+            <button
+              type="button"
+              className="fg-ac-btn fg-btn-xs"
+              data-color="primary"
+              onClick={() => {
+                onFiltersChange?.(filterDraft);
+                closeAfter?.();
+              }}
+            >
+              Apply filters
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const activeGroupConfig = table.groups?.find((g) => g.key === table.query.group_by);
+
+  const renderEmptyState = () => {
+    const es = table.empty_state;
+    return (
+      <div className="fg-empty-state" style={{ padding: '2.5rem 1.5rem' }}>
+        <FilagoIcon name={es?.icon || 'heroicon-o-table-cells'} size={32} />
+        <strong style={{ marginTop: '0.5rem', display: 'block', fontSize: '1rem' }}>
+          {es?.heading || 'No records found.'}
+        </strong>
+        {es?.description && (
+          <p style={{ margin: '0.35rem 0 0', opacity: 0.75, fontSize: '0.875rem' }}>
+            {es.description}
+          </p>
+        )}
+        {es?.actions && es.actions.length > 0 && (
+          <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+            {es.actions.map((act) => (
+              <ActionButtonOrGroup
+                key={act.name}
+                action={act}
+                onActionClick={onActionClick}
+                onNavigate={navigateUrl}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const colSpanTotal =
+    visibleColumns.length + (hasBulk ? 1 : 0) + (isReorderable ? 1 : 0) + 1;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       {table.tabs && table.tabs.length > 0 && (
-        <div role="tablist" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div role="tablist" className="fg-tablist">
           {table.tabs.map((tab) => (
             <button
               key={tab.key}
@@ -125,62 +855,132 @@ export function TableRenderer({
               role="tab"
               aria-selected={tab.active}
               className="fg-ac-btn"
-              data-color={tab.active ? 'primary' : undefined}
+              data-color={tab.active ? (tab.color ?? 'primary') : undefined}
               onClick={() => onTabChange?.(tab.key)}
             >
+              {tab.icon && <FilagoIcon name={tab.icon} size={15} />}
               <span>{tab.label}</span>
-              {tab.badge && <span className="fg-ta-badge">{tab.badge}</span>}
+              {tab.badge && (
+                <span className="fg-ta-badge" data-color={tab.color ?? 'gray'}>
+                  {tab.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>
       )}
 
+      {hasFilters && filterLayout === 'above_content' && (
+        <div className="fg-fo-section" aria-label="Table filters">
+          {renderFiltersBody()}
+        </div>
+      )}
+
+      {hasFilters && filterLayout === 'collapsible' && (
+        <details className="fg-fo-section">
+          <summary className="fg-collapsible-summary">
+            <FilagoIcon name="heroicon-o-funnel" size={16} />
+            <span>Filters</span>
+            {activeFilterCount > 0 && (
+              <span className="fg-ta-badge" data-color="primary">
+                {activeFilterCount}
+              </span>
+            )}
+          </summary>
+          <div style={{ marginTop: '1rem' }}>{renderFiltersBody()}</div>
+        </details>
+      )}
+
       <div className="fg-ta-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', gap: '0.75rem', borderBottom: '1px solid var(--fg-border)', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <input
-              type="search"
-              className="fg-fo-input"
-              aria-label="Search table"
-              placeholder="Search..."
-              value={searchDraft}
-              onChange={(e) => {
-                setSearchDraft(e.target.value);
-                onSearchChange?.(e.target.value);
-              }}
-            />
-            {selectedKeys.length > 0 && table.bulk_actions?.map((act) => (
-              <button
-                key={act.name}
-                type="button"
-                className="fg-ac-btn"
-                data-color={act.color}
-                onClick={() => onActionClick?.(act, { action: act.name }, selectedKeys)}
-              >
-                {act.label} ({selectedKeys.length})
-              </button>
-            ))}
+        <div className="fg-ta-toolbar">
+          <div className="fg-ta-toolbar-group">
+            <div className="fg-search-inline">
+              <FilagoIcon name="heroicon-o-magnifying-glass" size={15} />
+              <input
+                type="search"
+                className="fg-fo-input"
+                aria-label="Search table"
+                placeholder="Search..."
+                value={searchDraft}
+                onChange={(e) => {
+                  setSearchDraft(e.target.value);
+                  onSearchChange?.(e.target.value);
+                }}
+              />
+            </div>
+
+            {table.groups && table.groups.length > 0 && onGroupByChange && (
+              <label className="fg-toolbar-inline-label">
+                <span>Group</span>
+                <select
+                  className="fg-fo-input"
+                  aria-label="Group records by"
+                  value={table.query.group_by ?? ''}
+                  onChange={(e) => onGroupByChange(e.target.value)}
+                >
+                  <option value="">None</option>
+                  {table.groups.map((g) => (
+                    <option key={g.key} value={g.key}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {(selectedKeys.length > 0 || selectAllAcross) &&
+              table.bulk_actions?.map((act) => (
+                <ActionButtonOrGroup
+                  key={act.name}
+                  action={act}
+                  bulkKeys={selectedKeys}
+                  bulkCountLabel={selectAllAcross ? String(totalRecords) : String(selectedKeys.length)}
+                  selectAll={selectAllAcross}
+                  onActionClick={handleBulkActionClick}
+                  onNavigate={navigateUrl}
+                />
+              ))}
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            {table.columns.some((c) => c.toggleable) && (
-              <details>
-                <summary className="fg-ac-btn" style={{ listStyle: 'none', cursor: 'pointer' }}>
-                  Columns
+          <div className="fg-ta-toolbar-group">
+            {hasFilters && (filterLayout === 'dropdown' || filterLayout === 'modal') && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className="fg-ac-btn"
+                  aria-expanded={filterOpen}
+                  aria-label="Toggle table filters"
+                  onClick={() => setFilterOpen((o) => !o)}
+                >
+                  <FilagoIcon name="heroicon-o-funnel" size={16} />
+                  <span>Filters</span>
+                  {activeFilterCount > 0 && (
+                    <span className="fg-ta-badge" data-color="primary">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+                {filterOpen && filterLayout === 'dropdown' && (
+                  <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section fg-filters-popover">
+                    {renderFiltersBody(() => setFilterOpen(false))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {toggleableColumns.length > 0 && (
+              <details className="fg-dropdown">
+                <summary className="fg-ac-btn" style={{ listStyle: 'none' }}>
+                  <FilagoIcon name="heroicon-o-table-cells" size={15} />
+                  <span>Columns</span>
                 </summary>
-                <div className="fg-fo-section" style={{ position: 'absolute', zIndex: 20, marginTop: '0.35rem' }}>
-                  {table.columns.filter((c) => c.toggleable).map((col) => (
-                    <label key={col.key} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
+                  {toggleableColumns.map((col) => (
+                    <label key={col.key} className="fg-checkbox-item" style={{ padding: '0.25rem 0.35rem' }}>
                       <input
                         type="checkbox"
                         checked={!hiddenColumns.includes(col.key)}
-                        onChange={(e) => {
-                          setHiddenColumns((prev) =>
-                            e.target.checked
-                              ? prev.filter((key) => key !== col.key)
-                              : [...prev, col.key],
-                          );
-                        }}
+                        onChange={(e) => handleColumnToggle(col.key, e.target.checked)}
                       />
                       <span>{col.label}</span>
                     </label>
@@ -188,176 +988,383 @@ export function TableRenderer({
                 </div>
               </details>
             )}
+
             {table.header_actions?.map((act) => (
-              <button
+              <ActionButtonOrGroup
                 key={act.name}
-                type="button"
-                className="fg-ac-btn"
-                data-color={act.color}
-                onClick={() => onActionClick?.(act, { action: act.name })}
-              >
-                {act.label}
-              </button>
+                action={act}
+                onActionClick={onActionClick}
+                onNavigate={navigateUrl}
+              />
             ))}
           </div>
         </div>
 
+        {/* Bulk "Select all N records across all pages" banner */}
+        {hasBulk &&
+          table.select_all_across_pages &&
+          allPageSelected &&
+          totalRecords > orderedRows.length && (
+            <div className="fg-ta-select-banner" role="status">
+              {selectAllAcross ? (
+                <>
+                  <span>All {totalRecords} matching records are selected.</span>
+                  <button
+                    type="button"
+                    className="fg-ac-btn fg-btn-xs"
+                    onClick={() => {
+                      setSelectedKeys([]);
+                      setSelectAllAcross(false);
+                    }}
+                  >
+                    Clear selection
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span>
+                    All {orderedRows.length} records on this page are selected.
+                  </span>
+                  <button
+                    type="button"
+                    className="fg-ac-btn fg-btn-xs"
+                    data-color="primary"
+                    onClick={() => setSelectAllAcross(true)}
+                  >
+                    Select all {totalRecords} records
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
         {table.active_indicators && table.active_indicators.length > 0 && (
-          <div style={{ display: 'flex', gap: '0.5rem', padding: '0.5rem 1rem', borderBottom: '1px solid var(--fg-border)', flexWrap: 'wrap' }}>
+          <div className="fg-ta-indicators">
             {table.active_indicators.map((ind) => (
               <button
                 key={ind.remove_key}
                 type="button"
-                className="fg-ta-badge"
+                className="fg-ta-badge fg-indicator-btn"
+                data-color="primary"
                 onClick={() => onRemoveIndicator?.(ind.remove_key)}
               >
-                {ind.label} ×
+                <span>{ind.label}</span>
+                <span aria-hidden="true">×</span>
               </button>
             ))}
           </div>
         )}
 
-        <div style={{ overflowX: 'auto' }}>
-          <table className="fg-ta-table">
-            <thead>
-              <tr>
-                {table.bulk_actions && table.bulk_actions.length > 0 && (
-                  <th style={{ width: '2.5rem' }}>
-                    <input
-                      type="checkbox"
-                      aria-label="Select all rows"
-                      checked={allSelected}
-                      onChange={toggleAll}
-                    />
-                  </th>
-                )}
-                {visibleColumns.map((col) => {
-                  const isSorted = table.query.sort?.column === col.key;
-                  const nextDir: 'asc' | 'desc' =
-                    isSorted && table.query.sort?.direction === 'asc' ? 'desc' : 'asc';
-                  return (
-                    <th key={col.key}>
-                      {col.sortable ? (
-                        <button
-                          type="button"
-                          style={{ background: 'none', border: 0, cursor: 'pointer', fontWeight: 600, color: 'inherit', padding: 0 }}
-                          onClick={() => onSortChange?.(col.key, nextDir)}
-                        >
-                          {col.label}
-                          {isSorted ? (table.query.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
-                        </button>
-                      ) : (
-                        col.label
+        {/* CardGrid mode OR standard Data Table */}
+        {table.card_grid ? (
+          orderedRows.length === 0 ? (
+            renderEmptyState()
+          ) : (
+            <div
+              className="fg-card-grid"
+              style={{
+                gridTemplateColumns: `repeat(${Math.max(1, table.card_grid.lg ?? table.card_grid.md ?? table.card_grid.default ?? 3)}, minmax(0, 1fr))`,
+              }}
+            >
+              {orderedRows.map((row, rIdx) => (
+                <article
+                  key={row.key}
+                  className="fg-fo-section fg-ta-card-item"
+                  data-clickable={String(Boolean(row.url || row.record_action))}
+                  data-trashed={row.trashed ? 'true' : undefined}
+                  draggable={isReorderable}
+                  onDragStart={() => setDragKey(row.key)}
+                  onDragOver={(e) => {
+                    if (isReorderable) e.preventDefault();
+                  }}
+                  onDrop={() => handleRowDrop(row.key)}
+                  onClick={(e) => handleRowClick(row, e)}
+                >
+                  <div className="fg-card-item-header">
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                      {hasBulk && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select row ${row.key}`}
+                          checked={selectAllAcross || selectedKeys.includes(row.key)}
+                          onChange={() => toggleRow(row.key)}
+                        />
                       )}
-                    </th>
-                  );
-                })}
-                <th style={{ textAlign: 'end' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {table.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={visibleColumns.length + 2} style={{ textAlign: 'center', padding: '2rem', opacity: 0.7 }}>
-                    No records found.
-                  </td>
-                </tr>
-              ) : (
-                (() => {
-                  let lastGroup: string | undefined;
-                  return table.rows.map((row) => {
-                    const showGroup = Boolean(table.query.group_by) && row.group !== lastGroup;
-                    lastGroup = row.group;
-                    return (
-                      <React.Fragment key={row.key}>
-                        {showGroup && (
-                          <tr>
-                            <td
-                              colSpan={visibleColumns.length + (table.bulk_actions?.length ? 2 : 1)}
-                              style={{ fontWeight: 700, background: 'var(--fg-surface-muted)' }}
-                            >
-                              {row.group || 'Ungrouped'}
-                            </td>
-                          </tr>
+                      {row.trashed && (
+                        <span className="fg-ta-badge" data-color="danger">
+                          Trashed
+                        </span>
+                      )}
+                    </div>
+                    {isReorderable && (
+                      <div style={{ display: 'inline-flex', gap: '0.25rem' }}>
+                        <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move row up" disabled={rIdx === 0} onClick={() => moveRow(rIdx, -1)}>
+                          ↑
+                        </button>
+                        <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move row down" disabled={rIdx === orderedRows.length - 1} onClick={() => moveRow(rIdx, 1)}>
+                          ↓
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="fg-card-item-body">
+                    {visibleColumns.map((col) => (
+                      <div key={col.key} className="fg-card-item-field">
+                        {col.kind !== 'split' && col.kind !== 'stack' && col.kind !== 'panel' && (
+                          <span className="fg-in-label">{col.label}</span>
                         )}
-                        <tr>
-                          {table.bulk_actions && table.bulk_actions.length > 0 && (
-                            <td>
-                              <input
-                                type="checkbox"
-                                aria-label={`Select row ${row.key}`}
-                                checked={selectedKeys.includes(row.key)}
-                                onChange={() => toggleRow(row.key)}
-                              />
-                            </td>
-                          )}
-                          {visibleColumns.map((col) => (
-                            <td key={col.key}>{renderCell(col, row.cells[col.key], row.key)}</td>
-                          ))}
-                          <td style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>
-                            <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                              {row.actions?.map((act) =>
-                                act.url && !act.opens_modal ? (
-                                  <a key={act.name} href={act.url} className="fg-ac-btn" data-color={act.color}>
-                                    {act.label}
-                                  </a>
-                                ) : (
-                                  <button
-                                    key={act.name}
-                                    type="button"
-                                    className="fg-ac-btn"
-                                    data-color={act.color}
-                                    onClick={() =>
-                                      onActionClick?.(act, { action: act.name, record_key: row.key })
-                                    }
-                                  >
-                                    {act.label}
-                                  </button>
-                                ),
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      </React.Fragment>
-                    );
-                  });
-                })()
-              )}
-            </tbody>
-            {table.summaries && Object.keys(table.summaries).length > 0 && (
-              <tfoot>
+                        <div>{renderCell(col, row)}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {row.actions && row.actions.length > 0 && (
+                    <div className="fg-card-item-actions">
+                      {row.actions.map((act) => (
+                        <ActionButtonOrGroup
+                          key={act.name}
+                          action={act}
+                          recordKey={row.key}
+                          onActionClick={onActionClick}
+                          onNavigate={navigateUrl}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="fg-ta-table" data-striped={String(Boolean(table.striped))}>
+              <thead>
                 <tr>
-                  {table.bulk_actions && table.bulk_actions.length > 0 && <td />}
+                  {isReorderable && <th style={{ width: '4.5rem' }} aria-label="Reorder" />}
+                  {hasBulk && (
+                    <th style={{ width: '2.5rem' }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all rows"
+                        checked={allPageSelected}
+                        onChange={toggleAll}
+                      />
+                    </th>
+                  )}
                   {visibleColumns.map((col) => {
-                    const items = table.summaries?.[col.key] ?? [];
+                    const isSorted = table.query.sort?.column === col.key;
+                    const nextDir: 'asc' | 'desc' =
+                      isSorted && table.query.sort?.direction === 'asc' ? 'desc' : 'asc';
                     return (
-                      <td key={col.key} style={{ fontWeight: 600 }}>
-                        {items.map((item) => (
-                          <div key={item.key}>
-                            <small style={{ opacity: 0.7 }}>{item.label}: </small>
-                            {item.formatted}
-                          </div>
-                        ))}
-                      </td>
+                      <th
+                        key={col.key}
+                        style={{ textAlign: col.align }}
+                      >
+                        {col.sortable ? (
+                          <button
+                            type="button"
+                            className="fg-ta-sort-btn"
+                            onClick={() => onSortChange?.(col.key, nextDir)}
+                          >
+                            <span>{col.label}</span>
+                            {isSorted && (
+                              <span>{table.query.sort?.direction === 'asc' ? '↑' : '↓'}</span>
+                            )}
+                          </button>
+                        ) : (
+                          col.label
+                        )}
+                      </th>
                     );
                   })}
-                  <td />
+                  <th style={{ textAlign: 'end' }}>Actions</th>
                 </tr>
-              </tfoot>
-            )}
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {orderedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={colSpanTotal} style={{ padding: 0 }}>
+                      {renderEmptyState()}
+                    </td>
+                  </tr>
+                ) : (
+                  (() => {
+                    let lastGroup: string | undefined;
+                    return orderedRows.map((row, rIdx) => {
+                      const groupName = row.group || 'Ungrouped';
+                      const hasGrouping = Boolean(table.query.group_by);
+                      const showGroup = hasGrouping && row.group !== lastGroup;
+                      lastGroup = row.group;
+                      const isGroupCollapsed = Boolean(
+                        hasGrouping && activeGroupConfig?.collapsible && collapsedGroups[groupName],
+                      );
+                      return (
+                        <React.Fragment key={row.key}>
+                          {showGroup && (
+                            <tr className="fg-ta-group-row">
+                              <td colSpan={colSpanTotal}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                                  <div>
+                                    <strong>{groupName}</strong>
+                                    {activeGroupConfig?.description && (
+                                      <small style={{ marginInlineStart: '0.5rem', opacity: 0.75 }}>
+                                        {activeGroupConfig.description}
+                                      </small>
+                                    )}
+                                  </div>
+                                  {activeGroupConfig?.collapsible && (
+                                    <button
+                                      type="button"
+                                      className="fg-ac-btn fg-btn-xs"
+                                      aria-expanded={!isGroupCollapsed}
+                                      onClick={() =>
+                                        setCollapsedGroups((prev) => ({
+                                          ...prev,
+                                          [groupName]: !prev[groupName],
+                                        }))
+                                      }
+                                    >
+                                      <FilagoIcon
+                                        name={
+                                          isGroupCollapsed
+                                            ? 'heroicon-o-chevron-right'
+                                            : 'heroicon-o-chevron-down'
+                                        }
+                                        size={14}
+                                      />
+                                      <span>{isGroupCollapsed ? 'Expand' : 'Collapse'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                          {!isGroupCollapsed && (
+                            <tr
+                              data-clickable={String(Boolean(row.url || row.record_action))}
+                              data-trashed={row.trashed ? 'true' : undefined}
+                              draggable={isReorderable}
+                              onDragStart={() => setDragKey(row.key)}
+                              onDragOver={(e) => {
+                                if (isReorderable) e.preventDefault();
+                              }}
+                              onDrop={() => handleRowDrop(row.key)}
+                              onClick={(e) => handleRowClick(row, e)}
+                            >
+                              {isReorderable && (
+                                <td style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+                                    <span className="fg-drag-handle" aria-hidden="true" title="Drag to reorder">
+                                      <FilagoIcon name="heroicon-o-arrows-up-down" size={14} />
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="fg-ac-btn fg-btn-xs"
+                                      aria-label={`Move row ${row.key} up`}
+                                      disabled={rIdx === 0}
+                                      onClick={() => moveRow(rIdx, -1)}
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="fg-ac-btn fg-btn-xs"
+                                      aria-label={`Move row ${row.key} down`}
+                                      disabled={rIdx === orderedRows.length - 1}
+                                      onClick={() => moveRow(rIdx, 1)}
+                                    >
+                                      ↓
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                              {hasBulk && (
+                                <td onClick={(e) => e.stopPropagation()}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select row ${row.key}`}
+                                    checked={selectAllAcross || selectedKeys.includes(row.key)}
+                                    onChange={() => toggleRow(row.key)}
+                                  />
+                                </td>
+                              )}
+                              {visibleColumns.map((col, cIdx) => (
+                                <td
+                                  key={col.key}
+                                  style={{
+                                    textAlign: col.align,
+                                    whiteSpace: col.wrap ? 'normal' : undefined,
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', justifyContent: col.align === 'end' ? 'flex-end' : col.align === 'center' ? 'center' : 'flex-start' }}>
+                                    {renderCell(col, row)}
+                                    {cIdx === 0 && row.trashed && (
+                                      <span className="fg-ta-badge" data-color="danger">
+                                        Trashed
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                              ))}
+                              <td style={{ textAlign: 'end', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                                <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                                  {row.actions?.map((act) => (
+                                    <ActionButtonOrGroup
+                                      key={act.name}
+                                      action={act}
+                                      recordKey={row.key}
+                                      onActionClick={onActionClick}
+                                      onNavigate={navigateUrl}
+                                    />
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    });
+                  })()
+                )}
+              </tbody>
+              {table.summaries && Object.keys(table.summaries).length > 0 && (
+                <tfoot>
+                  <tr>
+                    {isReorderable && <td />}
+                    {hasBulk && <td />}
+                    {visibleColumns.map((col) => {
+                      const items = table.summaries?.[col.key] ?? [];
+                      return (
+                        <td key={col.key} style={{ fontWeight: 600, textAlign: col.align }}>
+                          {items.map((item) => (
+                            <div key={item.key}>
+                              <small style={{ opacity: 0.7 }}>{item.label}: </small>
+                              {item.formatted}
+                            </div>
+                          ))}
+                        </td>
+                      );
+                    })}
+                    <td />
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', fontSize: '0.875rem', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div className="fg-ta-footer">
           <span>
-            Showing {table.rows.length} of {table.pagination.total ?? table.rows.length} results
+            Showing {orderedRows.length} of {totalRecords} results
           </span>
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
             {table.pagination.per_page_options && table.pagination.per_page_options.length > 0 && (
               <label style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
                 <span>Per page</span>
                 <select
                   className="fg-fo-input"
+                  style={{ width: 'auto' }}
                   value={table.pagination.per_page}
                   onChange={(e) => onPerPageChange?.(Number(e.target.value))}
                 >
@@ -405,6 +1412,34 @@ export function TableRenderer({
           </div>
         </div>
       </div>
+
+      {/* Modal filter layout */}
+      {hasFilters && filterLayout === 'modal' && filterOpen && (
+        <div
+          className="fg-ac-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Table filters"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setFilterOpen(false);
+          }}
+        >
+          <div className="fg-ac-modal" data-width="lg">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <h2 style={{ margin: 0, fontSize: '1.125rem' }}>Filters</h2>
+              <button
+                type="button"
+                className="fg-ac-btn fg-icon-btn"
+                aria-label="Close filters"
+                onClick={() => setFilterOpen(false)}
+              >
+                <FilagoIcon name="heroicon-o-x-mark" size={16} />
+              </button>
+            </div>
+            {renderFiltersBody(() => setFilterOpen(false))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

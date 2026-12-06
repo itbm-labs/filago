@@ -11,21 +11,25 @@ import (
 // Grid, Section, Tabs, Tab, Wizard, WizardStep, Fieldset, Split, Flex, Callout,
 // EmptyState, Group, Text, Image, Icon, UnorderedList, and EmbeddedActions.
 type LayoutNode struct {
-	id           string
-	kind         string
-	label        string
-	labelFn      func(*EvalContext) string
-	description  string
-	icon         string
-	color        string
-	collapsible  bool
-	collapsed    bool
-	relationship string
-	columns      *wire.ResponsiveSpan
-	columnSpan   *wire.ResponsiveSpan
-	visibleFn    func(*EvalContext) bool
-	props        map[string]any
-	children     []Node
+	id            string
+	kind          string
+	label         string
+	labelFn       func(*EvalContext) string
+	badgeFn       func(*EvalContext) string
+	description   string
+	icon          string
+	color         string
+	collapsible   bool
+	collapsed     bool
+	relationship  string
+	columns       *wire.ResponsiveSpan
+	columnSpan    *wire.ResponsiveSpan
+	visibleFn     func(*EvalContext) bool
+	headerActions []InlineActionRef
+	footerActions []InlineActionRef
+	actions       []InlineActionRef
+	props         map[string]any
+	children      []Node
 }
 
 func newLayout(kind, id, label string) *LayoutNode {
@@ -60,6 +64,7 @@ func (l *LayoutNode) ID() string       { return l.id }
 func (l *LayoutNode) Kind() string     { return l.kind }
 func (l *LayoutNode) Path() string     { return "" }
 func (l *LayoutNode) Children() []Node { return l.children }
+func (l *LayoutNode) setID(id string)  { l.id = id }
 
 // IsVisible evaluates container visibility without mutating the AST.
 func (l *LayoutNode) IsVisible(ec *EvalContext) bool {
@@ -156,6 +161,135 @@ func (l *LayoutNode) VisibleFn(fn func(*EvalContext) bool) *LayoutNode {
 	return l
 }
 
+// Hidden hides the layout statically.
+func (l *LayoutNode) Hidden(h ...bool) *LayoutNode {
+	v := true
+	if len(h) > 0 {
+		v = h[0]
+	}
+	return l.Visible(!v)
+}
+
+// HiddenFn hides the layout dynamically per request.
+func (l *LayoutNode) HiddenFn(fn func(*EvalContext) bool) *LayoutNode {
+	l.visibleFn = func(ec *EvalContext) bool { return !fn(ec) }
+	return l
+}
+
+// StartOnStep sets the initial Wizard step (e.g. 1-based or 0-based as configured).
+func (l *LayoutNode) StartOnStep(step int) *LayoutNode {
+	l.props["start_on_step"] = step
+	return l
+}
+
+// Skippable permits jumping across Wizard steps without strict sequential completion.
+func (l *LayoutNode) Skippable(enabled ...bool) *LayoutNode {
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	l.props["skippable"] = v
+	return l
+}
+
+// SubmitAction configures a custom submit action button rendered on the final Wizard step.
+func (l *LayoutNode) SubmitAction(act InlineActionRef) *LayoutNode {
+	l.props["submit_action"] = act
+	return l
+}
+
+// PersistStepInQueryString syncs the active Wizard step with a URL query parameter (default "step").
+func (l *LayoutNode) PersistStepInQueryString(param ...string) *LayoutNode {
+	key := "step"
+	if len(param) > 0 && param[0] != "" {
+		key = param[0]
+	}
+	l.props["persist_step_in_query_string"] = key
+	return l
+}
+
+// PersistTabInQueryString syncs the active Tab with a URL query parameter (default "tab").
+func (l *LayoutNode) PersistTabInQueryString(param ...string) *LayoutNode {
+	key := "tab"
+	if len(param) > 0 && param[0] != "" {
+		key = param[0]
+	}
+	l.props["persist_tab_in_query_string"] = key
+	return l
+}
+
+// ActiveTab selects the initial active tab index inside Tabs(...).
+func (l *LayoutNode) ActiveTab(index int) *LayoutNode {
+	l.props["active_tab"] = index
+	return l
+}
+
+// Contained toggles the outer card container styling on Tabs or Sections.
+func (l *LayoutNode) Contained(enabled ...bool) *LayoutNode {
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	l.props["contained"] = v
+	return l
+}
+
+// Badge sets a static badge label (commonly used on Tab or WizardStep).
+func (l *LayoutNode) Badge(badge string) *LayoutNode {
+	l.badgeFn = func(*EvalContext) string { return badge }
+	return l
+}
+
+// BadgeFn computes a dynamic badge label per request.
+func (l *LayoutNode) BadgeFn(fn func(*EvalContext) string) *LayoutNode {
+	l.badgeFn = fn
+	return l
+}
+
+// BadgeColor sets the semantic color token for a layout badge.
+func (l *LayoutNode) BadgeColor(color string) *LayoutNode {
+	l.props["badge_color"] = color
+	return l
+}
+
+// Aside renders a Section heading and description alongside its content in a two-column split.
+func (l *LayoutNode) Aside(enabled ...bool) *LayoutNode {
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	l.props["aside"] = v
+	return l
+}
+
+// Compact reduces internal padding on a Section or container.
+func (l *LayoutNode) Compact(enabled ...bool) *LayoutNode {
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	l.props["compact"] = v
+	return l
+}
+
+// HeaderActions attaches action buttons to the header of a Section or container.
+func (l *LayoutNode) HeaderActions(actions ...InlineActionRef) *LayoutNode {
+	l.headerActions = append(l.headerActions, actions...)
+	return l
+}
+
+// FooterActions attaches action buttons to the footer of a Section or container.
+func (l *LayoutNode) FooterActions(actions ...InlineActionRef) *LayoutNode {
+	l.footerActions = append(l.footerActions, actions...)
+	return l
+}
+
+// Actions attaches inline action buttons (used on Callout, EmptyState, and EmbeddedActions).
+func (l *LayoutNode) Actions(actions ...InlineActionRef) *LayoutNode {
+	l.actions = append(l.actions, actions...)
+	return l
+}
+
 // Prop attaches an arbitrary serializable UI property.
 func (l *LayoutNode) Prop(key string, val any) *LayoutNode {
 	l.props[key] = val
@@ -170,13 +304,17 @@ func (l *LayoutNode) Schema(children ...Node) *LayoutNode {
 
 // Evaluate produces a fresh wire.SchemaNode without mutating LayoutNode.
 func (l *LayoutNode) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
+	return l.evaluateWithPrefix(ec, "")
+}
+
+func (l *LayoutNode) evaluateWithPrefix(ec *EvalContext, relPrefix string) (wire.SchemaNode, error) {
 	label := l.label
 	if l.labelFn != nil {
 		label = l.labelFn(ec)
 	}
 	visible := l.IsVisible(ec)
 
-	props := make(map[string]any, len(l.props)+4)
+	props := make(map[string]any, len(l.props)+8)
 	for k, v := range l.props {
 		props[k] = v
 	}
@@ -195,8 +333,26 @@ func (l *LayoutNode) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
 	if l.relationship != "" {
 		props["relationship"] = l.relationship
 	}
+	if l.badgeFn != nil {
+		if b := l.badgeFn(ec); b != "" {
+			props["badge"] = b
+		}
+	}
+	if len(l.headerActions) > 0 {
+		props["header_actions"] = l.headerActions
+	}
+	if len(l.footerActions) > 0 {
+		props["footer_actions"] = l.footerActions
+	}
+	if len(l.actions) > 0 {
+		props["actions"] = l.actions
+	}
 
-	children, err := evaluateNodes(l.children, ec)
+	childRel := relPrefix
+	if l.relationship != "" {
+		childRel = prefixPathIfNeeded(relPrefix, l.relationship)
+	}
+	children, err := evaluateNodesWithPrefix(l.children, ec, childRel)
 	if err != nil {
 		return wire.SchemaNode{}, err
 	}
@@ -266,8 +422,52 @@ func ValidateWizardStep(wizard *LayoutNode, stepIndex int, ec *EvalContext) map[
 		return errs
 	}
 	allowed := make(map[string]struct{})
-	walkDehydratable([]Node{wizard.children[stepIndex]}, ec, true, allowed, errs)
+	walkDehydratablePrefixed([]Node{wizard.children[stepIndex]}, ec, true, "", wizard.relationship, allowed, errs)
 	return errs
+}
+
+// ValidateWizardStepByID locates a Wizard node by ID inside bp and validates only the
+// reactive fields within stepIndex (0-based), honoring any enclosing Relationship prefix.
+func ValidateWizardStepByID(bp *Blueprint, wizardID string, stepIndex int, ec *EvalContext) map[string][]string {
+	errs := make(map[string][]string)
+	if bp == nil || wizardID == "" || stepIndex < 0 {
+		return errs
+	}
+	wiz, relPrefix := findWizardWithPrefix(bp.Nodes(), wizardID, "")
+	if wiz == nil || stepIndex >= len(wiz.children) {
+		return errs
+	}
+	if wiz.relationship != "" {
+		relPrefix = prefixPathIfNeeded(relPrefix, wiz.relationship)
+	}
+	allowed := make(map[string]struct{})
+	walkDehydratablePrefixed([]Node{wiz.children[stepIndex]}, ec, true, "", relPrefix, allowed, errs)
+	return errs
+}
+
+func findWizardWithPrefix(nodes []Node, wizardID string, relPrefix string) (*LayoutNode, string) {
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if l, ok := n.(*LayoutNode); ok {
+			if l.kind == "wizard" && l.id == wizardID {
+				return l, relPrefix
+			}
+			childRel := relPrefix
+			if l.relationship != "" {
+				childRel = prefixPathIfNeeded(relPrefix, l.relationship)
+			}
+			if found, prefix := findWizardWithPrefix(l.children, wizardID, childRel); found != nil {
+				return found, prefix
+			}
+		} else if children := n.Children(); len(children) > 0 {
+			if found, prefix := findWizardWithPrefix(children, wizardID, relPrefix); found != nil {
+				return found, prefix
+			}
+		}
+	}
+	return nil, ""
 }
 
 // Fieldset creates an HTML <fieldset> with legend.
@@ -330,5 +530,5 @@ func UnorderedListPrime(id string, items ...string) *LayoutNode {
 // EmbeddedActions renders a row of Action trigger buttons inline inside a Form or Infolist.
 func EmbeddedActions(id string, actions ...InlineActionRef) *LayoutNode {
 	return newLayout("actions", "actions_"+slugifyID(id), "").
-		Prop("actions", actions)
+		Actions(actions...)
 }

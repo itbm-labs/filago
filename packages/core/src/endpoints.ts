@@ -5,14 +5,22 @@ export interface FilagoEndpoints {
   search: string;
   schemaEvaluate: string;
   schemaOptions: string;
+  schemaValidateStep: string;
   tableCell: string;
   tableReorder: string;
+  relationTable: string;
   actionMount: string;
   actionSubmit: string;
   uploadsStage: string;
   uploadsPreview: string;
+  uploadsDelete: string;
+  exportDownload: string;
+  importFailed: string;
   notifications: string;
   notificationsRead: string;
+  logout: string;
+  profile: string;
+  mfa: string;
 }
 
 /**
@@ -21,21 +29,33 @@ export interface FilagoEndpoints {
  * server-side URL props.
  */
 export function createFilagoEndpoints(panel: PanelConfig, auth?: AuthProps): FilagoEndpoints {
+  const panelPath = panel.path.replace(/\/$/, '');
   const tenant = auth?.tenant?.slug ? `/${auth.tenant.slug}` : '';
-  const base = `${panel.path.replace(/\/$/, '')}${tenant}`;
+  const fallbackBase = `${panelPath}${tenant}`;
+  const base = panel.upload_stage_url?.endsWith('/_uploads/stage')
+    ? panel.upload_stage_url.slice(0, -'/_uploads/stage'.length)
+    : fallbackBase;
   return {
     base,
     search: panel.global_search_url || `${base}/_search`,
     schemaEvaluate: `${base}/_schema/evaluate`,
     schemaOptions: `${base}/_schema/options`,
+    schemaValidateStep: `${base}/_schema/validate-step`,
     tableCell: `${base}/_table/cell`,
     tableReorder: `${base}/_table/reorder`,
+    relationTable: `${base}/_relation/table`,
     actionMount: `${base}/_action/mount`,
     actionSubmit: `${base}/_action/submit`,
-    uploadsStage: `${base}/_uploads/stage`,
+    uploadsStage: panel.upload_stage_url || `${base}/_uploads/stage`,
     uploadsPreview: `${base}/_uploads/preview`,
+    uploadsDelete: `${base}/_uploads`,
+    exportDownload: `${base}/_exports/download`,
+    importFailed: `${base}/_imports/failed`,
     notifications: `${base}/_notifications`,
     notificationsRead: `${base}/_notifications/read`,
+    logout: auth?.logout_url || panel.auth_urls?.logout || `${panelPath}/logout`,
+    profile: auth?.profile_url || panel.auth_urls?.profile || `${base}/profile`,
+    mfa: panel.auth_urls?.mfa || `${panelPath}/mfa`,
   };
 }
 

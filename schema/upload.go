@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +52,12 @@ type TempUploadStager interface {
 // UploadPreviewer is optionally implemented by TempUploadStager to authorize and stream previews.
 type UploadPreviewer interface {
 	Preview(ctx context.Context, ownerID string, token string) (io.ReadCloser, wire.FileMeta, error)
+}
+
+// UploadInspector is optionally implemented by TempUploadStager to verify owner/expiry
+// and return signed FileMeta for per-field AcceptedFileTypes and MaxSizeKB validation.
+type UploadInspector interface {
+	Inspect(ownerID string, token string) (wire.FileMeta, error)
 }
 
 // UploadPruner is optionally implemented by TempUploadStager for filago:prune-tmp-uploads.
@@ -158,10 +167,10 @@ func NewDiskUploadStager(disk *storage.Disk, secret []byte, opts ...UploadStager
 }
 
 // Stage writes an uploaded stream into filago-tmp/ and returns an owner-bound HMAC token.
+// Actual file content bytes are sniffed with http.DetectContentType so spoofed or
+// executable uploads cannot bypass MIME validation.
 func (s *DiskUploadStager) Stage(ctx context.Context, ownerID string, filename string, mime string, r io.Reader) (string, wire.FileMeta, error) {
-	if !s.isMIMEAllowed(mime) {
-		return "", wire.FileMeta{}, ErrUploadDisallowedMIME
-	}
+	safeName := sanitizeFilename(filename)
 
 	limited := io.LimitReader(r, s.maxBytes+1)
 	buf, err := io.ReadAll(limited)
@@ -172,7 +181,14 @@ func (s *DiskUploadStager) Stage(ctx context.Context, ownerID string, filename s
 		return "", wire.FileMeta{}, ErrUploadTooLarge
 	}
 
-	safeName := sanitizeFilename(filename)
+	verifiedMIME, err := resolveVerifiedMIME(safeName, mime, buf)
+	if err != nil {
+		return "", wire.FileMeta{}, err
+	}
+	if !s.isMIMEAllowed(verifiedMIME) {
+		return "", wire.FileMeta{}, ErrUploadDisallowedMIME
+	}
+
 	id := uuid.NewString()
 	ext := filepath.Ext(safeName)
 	tempPath := path.Join(s.tempPrefix, id+ext)
@@ -187,7 +203,7 @@ func (s *DiskUploadStager) Stage(ctx context.Context, ownerID string, filename s
 		OwnerID:   ownerID,
 		TempPath:  tempPath,
 		Name:      safeName,
-		MIME:      mime,
+		MIME:      verifiedMIME,
 		SizeBytes: int64(len(buf)),
 		ExpiresAt: s.now().Add(s.ttl).Unix(),
 	}
@@ -199,12 +215,29 @@ func (s *DiskUploadStager) Stage(ctx context.Context, ownerID string, filename s
 	meta := wire.FileMeta{
 		Name:      safeName,
 		SizeBytes: claims.SizeBytes,
-		MIME:      mime,
+		MIME:      verifiedMIME,
 	}
 	if s.previewBaseURL != "" {
 		meta.PreviewURL = s.previewBaseURL + "/" + token
 	}
 	return token, meta, nil
+}
+
+// Inspect verifies token signature, expiration, and ownerID, returning the verified FileMeta.
+func (s *DiskUploadStager) Inspect(ownerID string, token string) (wire.FileMeta, error) {
+	claims, err := s.verifyToken(token, ownerID)
+	if err != nil {
+		return wire.FileMeta{}, err
+	}
+	meta := wire.FileMeta{
+		Name:      claims.Name,
+		SizeBytes: claims.SizeBytes,
+		MIME:      claims.MIME,
+	}
+	if s.previewBaseURL != "" {
+		meta.PreviewURL = s.previewBaseURL + "/" + token
+	}
+	return meta, nil
 }
 
 // Commit verifies token ownership and expiration before promoting the file out of filago-tmp/.
@@ -306,7 +339,7 @@ func (s *DiskUploadStager) isMIMEAllowed(mime string) bool {
 	if len(s.allowedMIMEs) == 0 {
 		return true
 	}
-	m := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	m := normalizeMIME(mime)
 	if _, ok := s.allowedMIMEs[m]; ok {
 		return true
 	}
@@ -314,6 +347,138 @@ func (s *DiskUploadStager) isMIMEAllowed(mime string) bool {
 		wildcard := m[:slash] + "/*"
 		if _, ok := s.allowedMIMEs[wildcard]; ok {
 			return true
+		}
+	}
+	return false
+}
+
+func normalizeMIME(mime string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+}
+
+func mimeMatchesList(mime string, filename string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	m := normalizeMIME(mime)
+	ext := strings.ToLower(filepath.Ext(filename))
+	for _, entry := range allowed {
+		rule := strings.ToLower(strings.TrimSpace(entry))
+		if rule == "" {
+			continue
+		}
+		if rule == m {
+			return true
+		}
+		if strings.HasSuffix(rule, "/*") {
+			prefix := strings.TrimSuffix(rule, "*")
+			if strings.HasPrefix(m, prefix) {
+				return true
+			}
+		}
+		if strings.HasPrefix(rule, ".") && ext != "" && rule == ext {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveVerifiedMIME(filename, declaredRaw string, buf []byte) (string, error) {
+	declared := normalizeMIME(declaredRaw)
+	if hasExecutableMagic(buf) {
+		return "", ErrUploadDisallowedMIME
+	}
+	if len(buf) == 0 {
+		if declared == "" {
+			return "application/octet-stream", nil
+		}
+		return declared, nil
+	}
+
+	sniffed := normalizeMIME(http.DetectContentType(buf))
+	ext := strings.ToLower(filepath.Ext(filename))
+
+	if declared == "" || declared == "application/octet-stream" {
+		if sniffed == "text/plain" {
+			switch ext {
+			case ".csv":
+				return "text/csv", nil
+			case ".json":
+				if json.Valid(buf) {
+					return "application/json", nil
+				}
+			}
+		}
+		return sniffed, nil
+	}
+
+	canonicalDeclared := declared
+	if canonicalDeclared == "image/jpg" {
+		canonicalDeclared = "image/jpeg"
+	}
+	if sniffed == canonicalDeclared {
+		return canonicalDeclared, nil
+	}
+
+	switch sniffed {
+	case "text/plain":
+		switch canonicalDeclared {
+		case "text/csv", "text/tab-separated-values", "text/markdown", "text/calendar", "text/css":
+			return canonicalDeclared, nil
+		case "application/vnd.ms-excel":
+			if ext == ".csv" {
+				return "text/csv", nil
+			}
+		case "application/json":
+			if json.Valid(buf) {
+				return "application/json", nil
+			}
+			return "", ErrUploadDisallowedMIME
+		}
+	case "application/zip":
+		if canonicalDeclared == "application/x-zip-compressed" ||
+			strings.HasPrefix(canonicalDeclared, "application/vnd.openxmlformats-officedocument.") ||
+			strings.HasPrefix(canonicalDeclared, "application/vnd.oasis.opendocument.") {
+			return canonicalDeclared, nil
+		}
+	case "text/xml":
+		if canonicalDeclared == "application/xml" || canonicalDeclared == "image/svg+xml" {
+			return canonicalDeclared, nil
+		}
+	}
+
+	return "", ErrUploadDisallowedMIME
+}
+
+func hasExecutableMagic(buf []byte) bool {
+	if len(buf) < 2 {
+		return false
+	}
+	// ELF binary
+	if bytes.HasPrefix(buf, []byte{0x7f, 'E', 'L', 'F'}) {
+		return true
+	}
+	// Mach-O / Universal binary
+	if len(buf) >= 4 {
+		switch {
+		case bytes.HasPrefix(buf, []byte{0xfe, 0xed, 0xfa, 0xce}),
+			bytes.HasPrefix(buf, []byte{0xce, 0xfa, 0xed, 0xfe}),
+			bytes.HasPrefix(buf, []byte{0xfe, 0xed, 0xfa, 0xcf}),
+			bytes.HasPrefix(buf, []byte{0xcf, 0xfa, 0xed, 0xfe}),
+			bytes.HasPrefix(buf, []byte{0xca, 0xfe, 0xba, 0xbe}):
+			return true
+		}
+	}
+	// PE/DOS executable (MZ followed by non-text/control bytes such as MZ\x90\x00)
+	if buf[0] == 'M' && buf[1] == 'Z' && len(buf) >= 4 {
+		limit := len(buf)
+		if limit > 64 {
+			limit = 64
+		}
+		for _, b := range buf[2:limit] {
+			if b == 0x00 || b == 0x90 {
+				return true
+			}
 		}
 	}
 	return false
@@ -373,78 +538,219 @@ func sanitizeFilename(name string) string {
 	return base
 }
 
-// CommitUploads promotes every staged FileUpload token in state to its final
-// destination and replaces the token with the committed path. It is called by
-// resource Store/Update handlers after server-side validation so abandoned
-// temp files remain untouched.
+// CommitUploads recursively walks bp.Nodes() (including nested sections, relationship
+// prefixes, repeaters, and builder blocks), validates per-field upload constraints via
+// UploadInspector when available, promotes every staged FileUpload token to its final
+// destination, and replaces the token with the committed path via EvalContext.Get/Set.
 func CommitUploads(ctx context.Context, bp *Blueprint, stager TempUploadStager, ownerID string, state map[string]any) map[string][]string {
 	errs := make(map[string][]string)
 	if bp == nil || state == nil {
 		return errs
 	}
-	for _, node := range bp.ReactiveNodes() {
-		field, ok := node.(*Field)
-		if !ok {
-			continue
-		}
-		disk, directory, isUpload := field.UploadTarget()
-		if !isUpload || field.Path() == "" {
-			continue
-		}
-		raw, exists := state[field.Path()]
-		if !exists || raw == nil {
-			continue
-		}
-		if stager == nil {
-			errs[field.Path()] = append(errs[field.Path()], "Upload staging is not configured.")
-			continue
-		}
+	rootEC := &EvalContext{
+		Ctx:          ctx,
+		UserID:       ownerID,
+		State:        state,
+		UploadStager: stager,
+	}
+	commitUploadsWalk(ctx, bp.Nodes(), rootEC, rootEC, stager, ownerID, "", "", errs)
+	return errs
+}
 
-		commitOne := func(token string) (string, error) {
-			if !strings.HasPrefix(token, "up_") {
-				return token, nil
+func commitUploadsWalk(
+	ctx context.Context,
+	nodes []Node,
+	currEC *EvalContext,
+	rootEC *EvalContext,
+	stager TempUploadStager,
+	ownerID string,
+	itemPrefix string,
+	relPrefix string,
+	errs map[string][]string,
+) {
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if l, ok := n.(*LayoutNode); ok {
+			childRel := relPrefix
+			if l.relationship != "" {
+				childRel = prefixPathIfNeeded(relPrefix, l.relationship)
 			}
-			return stager.Commit(ctx, ownerID, token, disk, directory)
+			if len(l.children) > 0 {
+				commitUploadsWalk(ctx, l.children, currEC, rootEC, stager, ownerID, itemPrefix, childRel, errs)
+			}
+			continue
 		}
 
-		switch value := raw.(type) {
-		case string:
-			final, err := commitOne(value)
-			if err != nil {
-				errs[field.Path()] = append(errs[field.Path()], err.Error())
+		f, ok := n.(*Field)
+		if !ok {
+			if children := n.Children(); len(children) > 0 {
+				commitUploadsWalk(ctx, children, currEC, rootEC, stager, ownerID, itemPrefix, relPrefix, errs)
+			}
+			continue
+		}
+
+		localPath := prefixPathIfNeeded(relPrefix, f.Path())
+		fullPath := joinStatePath(itemPrefix, localPath)
+
+		if f.isItemContainer() {
+			if localPath == "" {
 				continue
 			}
-			state[field.Path()] = final
-		case []string:
-			final := make([]string, 0, len(value))
-			for _, token := range value {
-				path, err := commitOne(token)
-				if err != nil {
-					errs[field.Path()] = append(errs[field.Path()], err.Error())
-					final = nil
-					break
+			containerVal := currEC.Get(localPath)
+			if containerVal == nil {
+				continue
+			}
+			forEachCommitItem(containerVal, func(key string, itemMap map[string]any) {
+				if f.kind == "builder" {
+					blockType, _ := itemMap["type"].(string)
+					block, exists := f.blocksByType[blockType]
+					if !exists {
+						return
+					}
+					itemState, childItemPrefix := builderItemStateAndPrefix(fullPath, key, itemMap)
+					itemEC := f.itemContextAt(currEC, itemState, localPath)
+					commitUploadsWalk(ctx, block.Children, itemEC, rootEC, stager, ownerID, childItemPrefix, "", errs)
+					return
 				}
-				final = append(final, path)
+				itemEC := f.itemContextAt(currEC, itemMap, localPath)
+				childItemPrefix := fullPath + "." + key
+				commitUploadsWalk(ctx, f.children, itemEC, rootEC, stager, ownerID, childItemPrefix, "", errs)
+			})
+			continue
+		}
+
+		if disk, directory, isUpload := f.UploadTarget(); isUpload && localPath != "" {
+			raw := currEC.Get(localPath)
+			if raw == nil {
+				continue
 			}
-			if final != nil {
-				state[field.Path()] = final
+			if !hasStagedUploadToken(raw) {
+				continue
 			}
-		case []any:
-			final := make([]string, 0, len(value))
-			for _, item := range value {
-				token, _ := item.(string)
-				path, err := commitOne(token)
-				if err != nil {
-					errs[field.Path()] = append(errs[field.Path()], err.Error())
-					final = nil
-					break
+			if stager == nil {
+				errs[fullPath] = append(errs[fullPath], "Upload staging is not configured.")
+				continue
+			}
+
+			inspector, hasInspector := stager.(UploadInspector)
+			commitOne := func(token string) (string, error) {
+				if !strings.HasPrefix(token, "up_") {
+					return token, nil
 				}
-				final = append(final, path)
+				if hasInspector {
+					meta, err := inspector.Inspect(ownerID, token)
+					if err != nil {
+						return "", err
+					}
+					if err := f.validateUploadMeta(meta); err != nil {
+						return "", err
+					}
+				}
+				return stager.Commit(ctx, ownerID, token, disk, directory)
 			}
-			if final != nil {
-				state[field.Path()] = final
+
+			writeFinal := func(final any) {
+				currEC.Set(localPath, final)
+				if fullPath != localPath && rootEC != nil && rootEC.State != nil {
+					if _, flatExists := rootEC.State[fullPath]; flatExists {
+						rootEC.State[fullPath] = final
+					}
+				}
+			}
+
+			switch value := raw.(type) {
+			case string:
+				final, err := commitOne(value)
+				if err != nil {
+					errs[fullPath] = append(errs[fullPath], err.Error())
+					continue
+				}
+				writeFinal(final)
+			case []string:
+				final := make([]string, 0, len(value))
+				for _, token := range value {
+					committed, err := commitOne(token)
+					if err != nil {
+						errs[fullPath] = append(errs[fullPath], err.Error())
+						final = nil
+						break
+					}
+					final = append(final, committed)
+				}
+				if final != nil {
+					writeFinal(final)
+				}
+			case []any:
+				final := make([]string, 0, len(value))
+				for _, item := range value {
+					token, _ := item.(string)
+					committed, err := commitOne(token)
+					if err != nil {
+						errs[fullPath] = append(errs[fullPath], err.Error())
+						final = nil
+						break
+					}
+					final = append(final, committed)
+				}
+				if final != nil {
+					writeFinal(final)
+				}
+			}
+			continue
+		}
+
+		if len(f.children) > 0 {
+			commitUploadsWalk(ctx, f.children, currEC, rootEC, stager, ownerID, itemPrefix, relPrefix, errs)
+		}
+	}
+}
+
+func forEachCommitItem(container any, fn func(key string, item map[string]any)) {
+	switch items := container.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(items))
+		for k := range items {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if m, ok := items[k].(map[string]any); ok && m != nil {
+				fn(k, m)
+			}
+		}
+	case []any:
+		for i, raw := range items {
+			if m, ok := raw.(map[string]any); ok && m != nil {
+				fn(strconv.Itoa(i), m)
+			}
+		}
+	case []map[string]any:
+		for i, m := range items {
+			if m != nil {
+				fn(strconv.Itoa(i), m)
 			}
 		}
 	}
-	return errs
+}
+
+func hasStagedUploadToken(raw any) bool {
+	switch v := raw.(type) {
+	case string:
+		return strings.HasPrefix(v, "up_")
+	case []string:
+		for _, s := range v {
+			if strings.HasPrefix(s, "up_") {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.HasPrefix(s, "up_") {
+				return true
+			}
+		}
+	}
+	return false
 }

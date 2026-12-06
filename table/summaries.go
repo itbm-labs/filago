@@ -67,17 +67,17 @@ func (s *Summarizer) aggregateFuncs() []string {
 }
 
 func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]wire.SummaryItem {
-	if len(raw) == 0 {
+	if len(raw) == 0 || bp == nil {
 		return nil
 	}
 	out := make(map[string][]wire.SummaryItem)
-	for _, col := range bp.columns {
+	bp.walkColumns(func(col *Column) {
 		if len(col.summaries) == 0 {
-			continue
+			return
 		}
 		colData := raw[col.key]
 		if colData == nil {
-			continue
+			return
 		}
 		for _, s := range col.summaries {
 			var formatted string
@@ -103,7 +103,7 @@ func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]
 				Formatted: formatted,
 			})
 		}
-	}
+	})
 	if len(out) == 0 {
 		return nil
 	}

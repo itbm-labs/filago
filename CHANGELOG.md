@@ -6,25 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
-- **Resource forms now submit working JSON** with PUT/POST method support, CSRF headers, 422 field-error mapping, create/edit redirects, and server-side upload commit-on-save.
-- **Reactive `Live()` fields are wired into the form runtime** via `SchemaEvaluatorClient`; `state_patch`, `node_patches`, and ARIA announcements are applied in place.
-- **Resource tables now expose and mount real actions** (view/edit/delete plus registry actions), inline cell mutations with rollback, search/sort/tab/page/filter navigation, column visibility, grouping headers, per-page and cursor controls.
-- **FileUpload is functional end-to-end:** the React picker stages files through `/_uploads/stage`, and resource Store/Update/ActionSubmit commit staged tokens to their configured disk/directory before dehydration.
-- **Repeaters and Builders use real nested state:** `items.{uuid}.field` evaluation, validation, sanitization, and map-to-slice dehydration are implemented, with add/remove/reorder UI.
-- **Nested resources are parent-scoped:** child index/CRUD queries are filtered by `ParentForeignKey`, parent authorization runs before child handlers, and generated create/view/redirect/search URLs include the active parent.
-- **Cluster navigation no longer 404s:** cluster URLs redirect to the first authorized cluster item.
-- **Flash notifications reach the shared `filago` prop**, and the notification drawer fetches `/_notifications` and marks notifications read.
-- **Deferred dashboard widgets are collected from `widget_*` props**, and chart widgets render bars/legends instead of raw text.
-- **Action security hardened:** hidden actions cannot mount/submit, action tokens cannot be replayed across records, cell/reorder tokens must be table-scoped, and `group_by`/per-page values are AST-validated/clamped.
-- **Upload stagers reject empty HMAC secrets**, and panel signers can be supplied via `FILAGO_SIGNING_KEY` for stable multi-instance tokens.
-- **Clean-install frontend verification fixed:** `npm run typecheck` and `npm test` build `@filago/core` first.
-- **`make:filago-widget --type=chart|custom` now honors its flag.**
+### Added
+- **Integrated Panel Authentication, Profile & MFA (`auth.go`):**
+  - Added `filago.AuthProvider`, `filago.BaseAuthProvider`, `filago.PasswordVerifier`, `filago.MFAStore`, `filago.MemoryMFAStore`, and `filago.LaravelAuthProvider[U]` (`filago.WithLaravelAuth[U]` / `Panel.WithAuthProvider`) integrating `go.laravel.com/auth`, `go.laravel.com/hash`, `go.laravel.com/model`, `go.laravel.com/rate` (per-minute rate limiting), and `security/mfa.go`.
+  - Mounted full auth, registration, password reset, email verification, MFA challenge, and profile/password/TOTP management routes with middleware enforcement for email verification and MFA sessions.
+- **Full Multi-Tenancy Lifecycle & Navigation Configuration (`contracts.go`, `panel.go`, `router.go`):**
+  - Added `SubdomainTenantProvider` (subdomain pattern tenancy), `TenantRegistrar` (`GET/POST {path}/tenants/new`), `TenantProfileProvider` (`GET/PUT {base}/tenant-profile`), and `TenantBillingProvider` (`BillingURL` + middleware `EnsureSubscribed`).
+  - Added `NavGroupConfig`, `Panel.NavigationGroups`, `Panel.NavigationItems`, `Panel.TenantMenuItems`, `Panel.SubNavigationPosition`, and `Panel.DatabaseNotifications(enabled, pollInterval...)`.
+- **Resources, Interactive Relation Managers & Custom Pages (`resource.go`, `page.go`, `data/laravelgo/relations.go`):**
+  - Added `RecordTitleResource[T]`, `RecordSubNavigationResource[T]`, `FormSubActionsResource`, `ReplicableResource`, and `ReplicateMutator[T]`.
+  - Upgraded `RelationManager[Parent, Child]` into `InteractiveRelationManager` with `Form`, `Infolist`, `PivotSchema`, custom `Actions`, `Attach`/`Detach`/`Associate`/`Dissociate` actions, inline cell editing, reordering, bulk key resolution, and `GET /{panel}/_relation/table`.
+  - Added `data/laravelgo.NewRelated[Parent, Child]` implementing `Repository[Child]`, `TrashedFinder[Child]`, `PivotRepository[Parent, Child]`, and `AssociateRepository[Parent, Child]`, plus `laravelgo.UniqueCheck[T]` and `laravelgo.ExistsCheck[T]`.
+  - Added `data.TrashedFinder[T]`, `data.FindIncludingTrashed`, `data.IsRecordTrashed`, `data.CollectMatchingKeys`, `data.RelationAggregate`, and 20 filter operators + nested AND/OR groups across both `data/laravelgo` and `data.MemoryRepository`.
+  - Upgraded `CustomPageBuilder` with `WithSchema`, `InitialState`, `OnSubmit`, `WithActions`, `HeaderWidgets`, and `FooterWidgets`, and added `DashboardPage.WithActions`.
+- **Unified Schema Engine Upgrades (`schema/`):**
+  - Added deterministic duplicate layout/node ID deduplication (`_2`, `_3`, …), `EvalContext.Parent` with `../` relative path traversal, `Field.FormatStateUsing`, `Field.DehydrateStateUsing`, `Field.Saved`, `Section.Relationship` path prefixing, selective `BuilderField` block templates/validation, per-item `RepeatableEntry` evaluation, and rich fluent Field/Entry/Layout helpers.
+  - Added `POST /{panel}/_schema/validate-step` + `schema.ValidateWizardStepByID` for server-side per-step `Wizard` validation.
+  - Added 23 new built-in validation rules (`Integer`, `Boolean`, `Between`, `Alpha`, `AlphaNum`, `UUID`, `IP`, `JSON`, `StartsWith`, `EndsWith`, `NotIn`, `Distinct`, `Confirmed`, `Same`, `Different`, `RequiredIf`, `RequiredUnless`, `RequiredWith`, `RequiredWithout`, `After`, `AfterOrEqual`, `Before`, `BeforeOrEqual`).
+  - Added raw-byte MIME sniffing (`http.DetectContentType`), `UploadInspector` with per-field `AcceptedFileTypes` and `MaxSizeKB` enforcement, recursive `schema.CommitUploads`, and `DELETE /{panel}/_uploads/{token}`.
+- **Table Engine Upgrades (`table/`):**
+  - Added `table.ExecuteWithRecords` (eliminating N+1 policy lookups), `Blueprint.BuildQuerySpec`, layout columns (`SplitColumns`, `StackColumns`, `PanelColumn`), relationship aggregate columns (`Counts`, `Exists`, `SumRelation`, `AvgRelation`, `MinRelation`, `MaxRelation`), `FormFilter`, `DateRangeFilter`, and 5 typed QueryBuilder constraints (`TextConstraint`, `NumberConstraint`, `BooleanConstraint`, `DateConstraint`, `SelectConstraint`).
+  - Added `EmptyState`, `RecordURL`, `RecordAction`, `Poll`, `Striped`, `DeferFilters`, `SelectAllAcrossPages`, `DeselectAfterBulk`, `EagerLoad`, and selective session persistence preserving unchanged keys, `HiddenColumns`, and `ResetSession`.
+- **Actions, Queue Jobs, Widgets & Notifications (`action/`, `widget/`, `notify/`):**
+  - Added `action.SubmitOptions` / `SubmitWithOptions` (deferred upload commits after validation + `ResolveBulkKeys` for select-all bulk actions), password confirmation (`RequiresPasswordConfirmation`), and modal/button modifiers (`WithDisabled`, `WithBadge`, `WithBadgeColor`, `WithModalIcon`, `WithStickyModalHeader`, `WithStickyModalFooter`, `WithExtraModalFooterActions`).
+  - Added queue-backed `action.ExportJob` & `action.ImportJob` (auto-registered via `action.Jobs()` in `filago.Package`), `filago_exports`/`filago_imports` DB tracking helpers, `ImportCSVWithMapping`, `ExtractColumnMap`, `SampleCSV`, `WriteFailedRowsCSV`, `ExportActionWithColumns`, `ImportActionWithMapping`, and scoped download endpoints (`/_exports/download`, `/_imports/failed`).
+  - Added `widget.BuildInertiaPropsWithLive` (`inertia.Defer(...).Rescue()` + `inertia.LiveOn`), `TableWidget.WithPollInterval`, `CustomWidget.WithPollInterval`, `notify.CountUnread`, `notify.DeleteDatabase`, `notify.ClearDatabase`, `DELETE /{panel}/_notifications/{id}`, and multi-flash accumulation per request.
+- **Wire Protocol v1.0 (`wire/v1.go` & `packages/core/src/wire.ts`):**
+  - Synchronized new Wire `v1.0` fields in lockstep (`AuthURLConfig`, `SubNavigation`, `SubNavigationPosition`, `DatabaseNotifications`, `NotificationsPollInterval`, `UnreadNotificationsCount`, `AuthProps` tenant/profile/logout URLs, `NavGroup.Icon`/`Collapsed`, `NavItem.External`/`OpenInNewTab`, `SchemaEvalRequest.PrevState`, `WizardValidateRequest`/`Response`, `NodePatch.ClearOptions`/`Children`, `TableEmptyState`, `TablePayload`/`TableColumn`/`TableRow`/`CellValue` extensions, `ActionDescriptor`/`ModalConfig`/`ActionMountRequest`/`ActionSubmitRequest` extensions, and `JobProgressEvent.SuccessfulRows`/`FailedRowsURL`).
+- **Testing (`filagotest/`):**
+  - Added `WithSQLite`, `Login`, `Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, and `DeleteUpload`.
+- **Frontend Runtime (`@filago/core` & `@filago/react`):**
+  - Added `FilagoRouter` / `createDefaultRouter`, `validateWizardStep`, `deleteStagedUpload`, `subscribeChannelEvents`, `ActionStackClient.patchLayer`, and safe non-JSON HTTP error parsing (`safeParseJson`, `extractErrorMessage`, `formatHttpError`) in `@filago/core`.
+  - Added `FilagoIcon`, `useFilagoRouter`, `QueryBuilderInput`, `ProfilePage` (`Filago/Profile`), `TenantFormPage` (`Filago/TenantForm`), dynamic `panel.colors` theming (`buildThemeVariables`), system/light/dark mode toggle, mobile drawer, global toast stack, unread notification bell, full 22 form-field renderers (including WYSIWYG `RichEditor`, `BuilderField`, `KeyValue`, `TagsInput`, searchable/multi `Select`, and `FileUpload` with `ImageEditor`), all Infolist entries, `Split`/`Stack`/`Panel` table columns, `CardGrid`, DnD row reordering, `ActionGroup` dropdowns, bulk select-all, reactive `ActionModalStack`, and all 5 SVG chart types (`line`, `bar`, `area`, `pie`, `doughnut`) + KPI sparklines in `@filago/react`.
 
 ### Changed
 - `Action` now has a `Target` (`AsRow`/`AsHeader`/`AsBulk`) so registered actions are automatically surfaced in the correct table location.
-- `data.QuerySpec` now carries `Pagination`; the Laravel Go adapter implements real cursor pagination and a count query for cursor totals.
-- `Panel` now emits breadcrumbs derived from the active resource/page.
+- `data.QuerySpec` now carries `Pagination`, `EagerLoads`, `WithCounts`, and `WithAggregates`; the Laravel Go adapter implements real cursor pagination and relationship count/aggregate loading.
+- `Panel` now emits breadcrumbs derived from the active cluster, resource, record title, and page.
+
+### Fixed
+- **Resource forms now submit working JSON** with PUT/POST method support, CSRF headers, 422 field-error mapping, create/edit redirects, and server-side upload commit-on-save.
+- **Reactive `Live()` fields are wired into the form runtime** via `SchemaEvaluatorClient` (with `PrevState` forwarding); `state_patch`, `node_patches`, and ARIA announcements are applied in place.
+- **Resource tables now expose and mount real actions** (view/edit/delete/restore/force-delete/replicate plus registry actions), inline cell mutations with rollback, search/sort/tab/page/filter navigation, column visibility, grouping headers, per-page and cursor controls.
+- **FileUpload is functional end-to-end:** the React picker stages files through `/_uploads/stage`, deletes via `DELETE /_uploads/{token}`, and resource Store/Update/CustomPage/ActionSubmit commit staged tokens to their configured disk/directory only after validation succeeds.
+- **Repeaters and Builders use real nested state:** `items.{uuid}.field` evaluation, validation, sanitization, upload committing, and map-to-slice dehydration are implemented, with add/remove/reorder UI.
+- **Nested resources are parent-scoped:** child index/CRUD queries are filtered by `ParentForeignKey`, parent authorization runs before child handlers, and generated create/view/redirect/search URLs include the active parent.
+- **Cluster navigation no longer 404s:** cluster URLs redirect to the first authorized cluster item.
+- **Flash notifications reach the shared `filago` prop** (accumulating multiple notifications per request), and the notification drawer fetches `/_notifications`, marks notifications read, deletes individual notifications, and clears all.
+- **Deferred dashboard widgets are collected from `widget_*` props** with `.Rescue()` fault isolation, and chart widgets render all 5 SVG chart types + sparklines.
+- **Action security hardened:** hidden/disabled actions cannot mount/submit, action tokens cannot be replayed across records, cell/reorder tokens must be table-scoped, and `group_by`/per-page values are AST-validated/clamped.
+- **Upload stagers reject empty HMAC secrets**, sniff raw bytes for MIME enforcement, and panel signers can be supplied via `FILAGO_SIGNING_KEY` for stable multi-instance tokens.
+- **Clean-install frontend verification fixed:** `npm run typecheck` and `npm test` build `@filago/core` first.
+- **`make:filago-widget --type=chart|custom` now honors its flag.**
 
 ## [0.1.0] - 2026-12-04
 

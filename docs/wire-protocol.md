@@ -8,38 +8,83 @@
 
 ## Endpoint Map
 
-All panel routes mount under `{panel}` (or `{panel}/{tenant}` when `TenantProvider` is configured):
+Panel auth routes mount under `{panel}` (on `Panel.Domain()` if set). Authenticated panel routes mount under `{base}` — `/{panel}` for single-tenant or subdomain-tenanted panels (`SubdomainTenantProvider`), or `/{panel}/{tenant}` for path-slug multi-tenancy:
 
 | Endpoint | Method | Auth / Token | Purpose |
 | :--- | :--- | :--- | :--- |
-| `/{panel}/login`, `/register`, `/password-reset`, `/mfa` | `GET` | Public | Optional Inertia `Filago/Auth` views. |
-| `/{panel}/...` | `GET` | Panel + Tenant | Standard Inertia v3 page visits & partial reloads (`router.reload({ only: ['table'] })`). |
-| `/{panel}/_search` | `GET` | Panel + Tenant | Concurrent Global Search (`Cmd+K`) across authorized resources (`?q=...&limit=...`). |
-| `/{panel}/_schema/evaluate` | `POST` | Panel + Tenant + `context_token` | Revision-guarded reactive form evaluation (`Live()` fields) returning delta `state_patch` & `node_patches`. |
-| `/{panel}/_schema/options` | `GET` | Panel + Tenant + `context_token` | Async searchable `Select` options (`?context_token=...&path=...&search=...`). |
-| `/{panel}/_table/cell` | `PATCH` | Panel + Tenant + `context_token` | Inline editable cell mutation returning `200` updated cell or `403`/`422` `previous_cell` rollback metadata. |
-| `/{panel}/_table/reorder` | `POST` | Panel + Tenant + `context_token` | Drag-and-drop row reordering (`Reorder` policy enforced). |
-| `/{panel}/_action/mount` | `POST` | Panel + Tenant + `context_token` | Lazy hydration of Action modals & nested modal stacks returning signed `action_token`. |
-| `/{panel}/_action/submit` | `POST` | Panel + Tenant + `action_token` | Server-validated Action execution returning `ActionOutcome` (`close`, `halt`, `push_modal`, `redirect`, `reload`, `download`). |
-| `/{panel}/_uploads/stage` | `POST` | Panel + Tenant | Multipart upload to `filago-tmp/` returning `201 Created` signed upload token + `FileMeta`. |
-| `/{panel}/_uploads/preview/{token}` | `GET` | Panel + Tenant + Owner Match | Streams staged file preview strictly to the uploading user. |
-| `/{panel}/_notifications` | `GET` | Panel + Tenant | Lists persisted `filago_notifications` for the notification bell drawer. |
-| `/{panel}/_notifications/read` | `POST` | Panel + Tenant | Marks a single notification (`{"id": "..."}`) or all unread notifications as read. |
+| `/{panel}/login` | `GET`, `POST` | Public | Inertia `Filago/Auth` login view & rate-limited login submission. |
+| `/{panel}/logout` | `POST` | Panel Session | Logs out via `AuthProvider.Logout` and clears MFA session state. |
+| `/{panel}/register` | `GET`, `POST` | Public | Optional user registration (`Panel.Registration()`). |
+| `/{panel}/password-reset`, `/password-reset/{token}` | `GET`, `POST` | Public | Optional password reset link request & confirmation (`Panel.PasswordReset()`). |
+| `/{panel}/email/verify`, `/email/verification-notification`, `/email/verify/{id}/{hash}` | `GET`, `POST` | Authenticated | Optional email verification gate & resend (`Panel.EmailVerification()`). |
+| `/{panel}/mfa` | `GET`, `POST` | Authenticated | Optional MFA TOTP/recovery challenge (`Panel.MFA()`). |
+| `/{panel}/tenants/new` | `GET`, `POST` | Authenticated | Tenant registration page & submission (`TenantRegistrar`). |
+| `{base}/profile`, `/profile/password`, `/profile/mfa*` | `GET`, `PUT`, `POST`, `DELETE` | Panel + Tenant | Profile update, password update, and TOTP/recovery management (`Panel.Profile()`). |
+| `{base}/tenant-profile` | `GET`, `PUT` | Panel + Tenant | Tenant workspace settings (`TenantProfileProvider`). |
+| `{base}/...` | `GET`, `POST`, `PUT`, `DELETE` | Panel + Tenant | Standard Inertia v3 pages, Resource CRUD, `FormPage` `POST` submits, and partial reloads (`router.reload({ only: ['table'] })`). |
+| `{base}/_search` | `GET` | Panel + Tenant | Concurrent Global Search (`Cmd+K`) across authorized resources (`?q=...&limit=...`). |
+| `{base}/_schema/evaluate` | `POST` | Panel + Tenant + `context_token` | Revision-guarded reactive form evaluation (`Live()` fields) returning delta `state_patch` & `node_patches`. |
+| `{base}/_schema/options` | `GET` | Panel + Tenant + `context_token` | Async searchable `Select` options (`?context_token=...&path=...&search=...`). |
+| `{base}/_schema/validate-step` | `POST` | Panel + Tenant + `context_token` | Per-step server validation for `Wizard` (`WizardValidateRequest` → `200` or `422` `WizardValidateResponse`). |
+| `{base}/_table/cell` | `PATCH` | Panel + Tenant + `context_token` | Inline editable cell mutation returning `200` updated cell or `403`/`422` `previous_cell` rollback metadata. |
+| `{base}/_table/reorder` | `POST` | Panel + Tenant + `context_token` | Drag-and-drop row reordering (`Reorder` policy enforced). |
+| `{base}/_relation/table` | `GET` | Panel + Tenant (+ optional `context_token`) | JSON `TablePayload` for a parent resource's `RelationManager` (`?resource=...&record=...&relation=...` + table query params). |
+| `{base}/_action/mount` | `POST` | Panel + Tenant + `context_token` | Lazy hydration of Action modals & nested modal stacks returning signed `action_token`. |
+| `{base}/_action/submit` | `POST` | Panel + Tenant + `action_token` | Server-validated Action execution returning `ActionOutcome` (`close`, `halt`, `push_modal`, `redirect`, `reload`, `download`). |
+| `{base}/_uploads/stage` | `POST` | Panel + Tenant | Multipart upload to `filago-tmp/` with MIME sniffing, returning `201 Created` signed upload token + `FileMeta`. |
+| `{base}/_uploads/preview/{token}` | `GET` | Panel + Tenant + Owner Match | Streams staged file preview strictly to the uploading user. |
+| `{base}/_uploads/{token}` (alias `/_uploads/stage/{token}`) | `DELETE` | Panel + Tenant + Owner Match | Deletes a staged temporary upload (`204 No Content`). |
+| `{base}/_exports/download` | `GET` | Panel + Tenant + Owner Match | Downloads a user/tenant-scoped CSV export (`?id=...`) from storage. |
+| `{base}/_imports/failed` (alias `/_imports/{id}/failed-rows`) | `GET` | Panel + Tenant + Owner Match | Downloads failed-row CSV report for a user/tenant-scoped import (`?id=...` or `{id}`). |
+| `{base}/_notifications` | `GET`, `DELETE` | Panel + Tenant | Lists `filago_notifications` (`GET`) or clears all user notifications (`DELETE`). |
+| `{base}/_notifications/read` | `POST` | Panel + Tenant | Marks a single notification (`{"id": "..."}`) or all unread notifications as read. |
+| `{base}/_notifications/{id}` | `DELETE` | Panel + Tenant | Deletes a single database notification owned by the current user (`204 No Content`). |
 
-## Shared Inertia Props (`filago`)
+## Shared Inertia Props (`wire.SharedProps`)
 
 Every authenticated panel response shares `wire.SharedProps` under Inertia prop key `"filago"`:
+
 - `wire_version`: `"1.0"`
-- `panel`: branding, theme palette, locale, `dir` (`"ltr"` | `"rtl"`), dark mode, layout toggles, URLs, and Reverb channel names.
-- `auth`: current `user`, active `tenant`, and switchable `tenants`.
-- `navigation`: sorted `[]NavGroup` filtered by resource/page authorization.
-- `cluster`: optional active `ClusterNav` sub-navigation bar.
-- `render_hooks`: slot-keyed frontend injection entries (`panels::topbar.end`, etc.).
+- `panel` (`wire.PanelConfig`): `id`, `path`, `brand_name`, `brand_logo`, `favicon`, `vite_theme`, `locale`, `dir` (`"ltr"` | `"rtl"`), `dark_mode` (`"system"` | `"light"` | `"dark"`), `colors` (`ColorPalette`), `layout` (`LayoutConfig`), `sub_navigation_position` (`"start"` | `"end"` | `"top"`), `unsaved_changes_alerts`, `database_notifications`, `notifications_poll_interval`, `unread_notifications_count`, `global_search_url`, `upload_stage_url`, `auth_urls` (`AuthURLConfig`: `login`, `logout`, `register`, `password_reset`, `email_verify`, `email_verify_resend`, `profile`, `mfa`), and `reverb` (`ReverbConfig`).
+- `auth` (`wire.AuthProps`): `user` (`UserSummary`), active `tenant`, switchable `tenants`, `tenant_registration_url`, `tenant_profile_url`, `tenant_billing_url`, `tenant_menu`, `profile_url`, and `logout_url`.
+- `navigation` (`[]wire.NavGroup`): sorted groups with `group`, `icon`, `collapsible`, `collapsed`, and `items` (`NavItem` supporting `label`, `url`, `icon`, `active`, `external`, `open_in_new_tab`, and `badge`).
+- `sub_navigation` (`[]wire.NavItem`): optional record-level sub-navigation links (from `RecordSubNavigationResource[T]`).
+- `user_menu` (`[]wire.UserMenuItem`): topbar user menu entries.
+- `breadcrumbs` (`[]wire.Breadcrumb`): active trail derived from cluster, resource, record title, and page.
+- `cluster` (`*wire.ClusterNav`): optional active cluster sub-navigation bar.
+- `render_hooks` (`map[string][]wire.RenderHookEntry`): slot-keyed frontend injection entries.
+- `flash_notifications` (`[]wire.Notification`): one-time toast notifications queued via `notify.Broadcaster.SendFlash`.
+
+## Schema & Reactive Evaluation Payloads
+
+- **`wire.SchemaPayload`**: `context_token`, `revision`, `state`, and `nodes` (`[]SchemaNode`).
+- **`wire.SchemaEvalRequest`**: `wire_version`, `context_token`, `revision`, `trigger_path`, `trigger_event` (`"change"` | `"blur"`), `dirty_paths`, optional `prev_state` (used to compute accurate `oldVal` in `AfterStateUpdated`), and `state`.
+- **`wire.SchemaEvalResponse`**: `wire_version`, `revision`, `state_patch`, `node_patches`, `errors`, and `a11y_announcements`.
+- **`wire.NodePatch`**: `visible`, `disabled`, `required`, `label`, `helper_text`, `options`, `options_append`, `clear_options`, `props_patch`, and `children` (for dynamic container/repeater updates).
+- **`wire.WizardValidateRequest` / `wire.WizardValidateResponse`**: sends `context_token`, `wizard_id`, `step_index`, and `state`; returns `{ wire_version, valid, errors? }`.
+- **`wire.SchemaOptionsResponse`**: `{ wire_version, options }`.
+
+## Table & Inline Cell Payloads
+
+- **`wire.TablePayload`**: `table_id`, `context_token`, `persist_session`, `defer_loading`, `defer_filters`, `striped`, `poll_interval`, `select_all_across_pages`, `deselect_after_bulk`, `hidden_columns`, `empty_state` (`TableEmptyState`: `heading`, `description`, `icon`, `actions`), `card_grid`, `reorderable`, `tabs`, `query` (`TableQueryState`), `active_indicators`, `columns`, `filters_schema`, `header_actions`, `bulk_actions`, `rows`, `groups`, `summaries`, and `pagination` (`PaginationState`).
+- **`wire.TableColumn`**: `key`, `kind` (`"text"` | `"icon"` | `"image"` | `"color"` | `"split"` | `"stack"` | `"panel"` | `"custom"` | `"select_inline"` | `"toggle_inline"` | `"text_input_inline"` | `"checkbox_inline"`), `label`, `sortable`, `toggleable`, `visible`, `copyable`, `align` (`"start"` | `"center"` | `"end"`), `wrap`, `props`, and `children` (nested columns inside `split`/`stack`/`panel`).
+- **`wire.TableRow`**: `key`, `group`, `url` (row navigation URL), `record_action` (row click action name), `trashed`, `cells`, and `actions`.
+- **`wire.CellValue`**: `value`, `formatted`, `badge_color`, `icon`, `url`, `open_in_new_tab`, `tooltip`, `description`, `description_above`, `description_below`, and `extra`.
+- **Inline mutations & reorder**: `TableCellMutationRequest`, `TableCellMutationResponse` (`cell`, `notifications`), `TableCellMutationError` (`error`, `previous_cell`), and `TableReorderRequest`.
+
+## Lazy Action & Stacked Modal Payloads
+
+- **`wire.ActionDescriptor`**: `name`, `label`, `icon`, `color`, `url`, `opens_modal`, `disabled`, `badge`, `badge_color`, `key_bindings`, `a11y_label`, and `group` (for `ActionGroup` dropdowns).
+- **`wire.ActionMountRequest`**: `wire_version`, `context_token`, `mount_stack` (`[]MountFrame`), `bulk_record_keys`, `select_all`, and `table_query`.
+- **`wire.ActionMountResponse`**: `wire_version`, `operation`, `action_token`, `modal` (`ModalConfig`), and optional `schema`.
+- **`wire.ModalConfig`**: `heading`, `description`, `icon`, `icon_color`, `width`, `slide_over`, `sticky_header`, `sticky_footer`, `submit_label`, `cancel_label`, `close_by_click`, `a11y_role`, and `extra_footer_actions`.
+- **`wire.ActionSubmitRequest`**: `wire_version`, `action_token`, `mount_stack`, `bulk_record_keys`, `select_all`, `table_query`, and `state`.
+- **`wire.ActionSubmitResponse`**: `wire_version`, `outcome` (`ActionOutcome`: `type`, `redirect_url`, `download_url`, `reload_props`, `push_frame`, `parent_state_patch`, `parent_node_patches`, `notifications`), and `errors`.
 
 ## Reverb Real-Time Envelopes
 
-| Channel | Event | Payload Struct |
-| :--- | :--- | :--- |
-| `filago.{panel}.tenant.{tenant}.broadcast` (or `filago.{panel}.broadcast`) | `filago.resource.changed` | `wire.ResourceChangedEvent` |
-| `filago.{panel}.tenant.{tenant}.user.{user}` (or `filago.{panel}.user.{user}`) | `filago.job.progress` | `wire.JobProgressEvent` |
-| `filago.{panel}.tenant.{tenant}.user.{user}` (or `filago.{panel}.user.{user}`) | `filago.notification.received` | `wire.NotificationReceivedEvent` |
+| Channel | Event | Payload Struct | Key Fields |
+| :--- | :--- | :--- | :--- |
+| `filago.{panel}.tenant.{tenant}.broadcast` (or `filago.{panel}.broadcast`) | `filago.resource.changed` | `wire.ResourceChangedEvent` | `resource`, `reload_targets` |
+| `filago.{panel}.tenant.{tenant}.user.{user}` (or `filago.{panel}.user.{user}`) | `filago.job.progress` | `wire.JobProgressEvent` | `job_id`, `kind`, `label`, `status`, `processed_rows`, `successful_rows`, `total_rows`, `failed_rows`, `download_url`, `failed_rows_url` |
+| `filago.{panel}.tenant.{tenant}.user.{user}` (or `filago.{panel}.user.{user}`) | `filago.notification.received` | `wire.NotificationReceivedEvent` | `notification` |

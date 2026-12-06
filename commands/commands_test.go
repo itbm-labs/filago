@@ -23,7 +23,7 @@ func TestAllFilagoGeneratorsAndPruneCommand(t *testing.T) {
 
 	disk := baseClient.Disk("local")
 	pastStager := schema.NewDiskUploadStager(disk.Disk, []byte("secret-key"))
-	if _, _, err := pastStager.Stage(baseClient.Context(), "usr_1", "abandoned.pdf", "application/pdf", strings.NewReader("pdf")); err != nil {
+	if _, _, err := pastStager.Stage(baseClient.Context(), "usr_1", "abandoned.pdf", "application/pdf", strings.NewReader("%PDF-1.4\n%test\n")); err != nil {
 		t.Fatalf("Stage: %v", err)
 	}
 	futurePruner := schema.NewDiskUploadStager(
