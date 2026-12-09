@@ -253,6 +253,8 @@ func (p *CustomPageBuilder) Handle(r *web.Request) *web.Response {
 			ec.PanelID = panel.ID()
 			ec.Locale = panel.locale
 			ec.UploadStager = panel.uploadStager
+			ec.Translate = panel.translateFunc()
+			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
 		}
 		if u, ok := CurrentUser(r.Context()); ok {
 			ec.UserID = u.FilagoID()
@@ -318,7 +320,15 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 	}
 
 	filtered := incoming
+	var committed []schema.CommittedUpload
 	if p.schemaBP != nil {
+		var existingState map[string]any
+		if p.initialStateFn != nil {
+			existingState, err = p.initialStateFn(r)
+			if err != nil {
+				return web.Fail(err)
+			}
+		}
 		ec := schema.NewEvalContext(r.Context())
 		ec.Operation = "page"
 		ec.State = schema.CloneState(incoming)
@@ -327,6 +337,8 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 		if panel != nil {
 			ec.PanelID = panel.ID()
 			ec.Locale = panel.locale
+			ec.Translate = panel.translateFunc()
+			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
 		}
 		if user != nil {
 			ec.UserID = user.FilagoID()
@@ -340,7 +352,9 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 			}).WithStatus(http.StatusUnprocessableEntity)
 		}
 		filtered = filterAllowedState(ec.State, allowed)
-		if uploadErrs := schema.CommitUploads(r.Context(), p.schemaBP, stager, ec.UserID, filtered); len(uploadErrs) > 0 {
+		var uploadErrs map[string][]string
+		committed, uploadErrs = schema.CommitUploadsWithExisting(r.Context(), p.schemaBP, stager, ec.UserID, filtered, existingState)
+		if len(uploadErrs) > 0 {
 			return web.JSON(map[string]any{
 				"wire_version": wire.Version,
 				"errors":       uploadErrs,
@@ -350,6 +364,7 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 
 	if p.onSubmitFn != nil {
 		if err := p.onSubmitFn(r, filtered); err != nil {
+			schema.CleanupCommittedUploads(r.Context(), stager, committed)
 			return web.JSON(map[string]any{
 				"wire_version": wire.Version,
 				"error":        err.Error(),
@@ -379,6 +394,7 @@ type DashboardPage struct {
 	widgets       []widget.Widget
 	filtersSchema *schema.Blueprint
 	actions       []*action.Action
+	canAccessFn   func(ctx context.Context, user PanelUser) bool
 }
 
 // NewDashboard constructs a customizable DashboardPage (mounted at panel root "" by default).
@@ -407,11 +423,20 @@ func (d *DashboardPage) WithActions(acts ...*action.Action) *DashboardPage {
 	return d
 }
 
+// WithCanAccess configures a custom authorization callback for accessing this DashboardPage.
+func (d *DashboardPage) WithCanAccess(fn func(ctx context.Context, user PanelUser) bool) *DashboardPage {
+	d.canAccessFn = fn
+	return d
+}
+
 func (d *DashboardPage) FiltersSchema() *schema.Blueprint { return d.filtersSchema }
 func (d *DashboardPage) Actions() []*action.Action        { return d.actions }
 func (d *DashboardPage) Slug() string                     { return d.slug }
 func (d *DashboardPage) Title(_ context.Context) string   { return d.title }
-func (d *DashboardPage) CanAccess(_ context.Context, _ PanelUser) bool {
+func (d *DashboardPage) CanAccess(ctx context.Context, user PanelUser) bool {
+	if d.canAccessFn != nil {
+		return d.canAccessFn(ctx, user)
+	}
 	return true
 }
 
@@ -472,6 +497,8 @@ func (d *DashboardPage) Handle(r *web.Request) *web.Response {
 			ec.PanelID = panel.ID()
 			ec.Locale = panel.locale
 			ec.UploadStager = panel.uploadStager
+			ec.Translate = panel.translateFunc()
+			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
 		}
 		if u, ok := CurrentUser(r.Context()); ok {
 			ec.UserID = u.FilagoID()

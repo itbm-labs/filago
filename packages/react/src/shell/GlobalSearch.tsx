@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import type { SearchResult } from '@filago/core';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ActionDescriptor, SearchResult } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
+import { useFocusTrap } from '../utils/a11y.js';
+import { translateUI } from '../utils/helpers.js';
 
 export interface GlobalSearchProps {
   open: boolean;
   searchUrl?: string;
+  translations?: Record<string, string>;
   onSearch?: (query: string) => Promise<SearchResult[]>;
   onSelect: (result: SearchResult) => void;
+  onActionSelect?: (result: SearchResult, action: ActionDescriptor) => void;
   onClose: () => void;
 }
 
@@ -26,14 +30,32 @@ function formatResourceHeading(slug: string): string {
 export function GlobalSearch({
   open,
   searchUrl,
+  translations,
   onSearch,
   onSelect,
+  onActionSelect,
   onClose,
 }: GlobalSearchProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [loading, setLoading] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(dialogRef, open);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) {
@@ -123,12 +145,12 @@ export function GlobalSearch({
       className="fg-ac-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Global search"
+      aria-label={translateUI(translations, 'global_search', 'Global search')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="fg-ac-modal fg-search-modal" data-width="lg">
+      <div ref={dialogRef} className="fg-ac-modal fg-search-modal" data-width="lg">
         <div className="fg-search-input-wrap">
           <FilagoIcon name="heroicon-o-magnifying-glass" size={18} className="fg-search-icon" />
           <input
@@ -139,15 +161,16 @@ export function GlobalSearch({
             aria-activedescendant={
               flatOrdered[activeIndex] ? `fg-search-opt-${activeIndex}` : undefined
             }
-            aria-label="Search across panel resources"
+            aria-label={translateUI(translations, 'search_placeholder', 'Search across panel resources')}
             className="fg-fo-input fg-search-input"
             autoFocus
-            placeholder="Search resources..."
+            placeholder={translateUI(translations, 'search_placeholder', 'Search resources...')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 onClose();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -170,7 +193,7 @@ export function GlobalSearch({
           <button
             type="button"
             className="fg-ac-btn fg-icon-btn"
-            aria-label="Close global search"
+            aria-label={translateUI(translations, 'close', 'Close global search')}
             onClick={onClose}
           >
             <FilagoIcon name="heroicon-o-x-mark" size={16} />
@@ -179,12 +202,14 @@ export function GlobalSearch({
 
         {loading && (
           <p className="fg-search-status" role="status">
-            Searching…
+            {translateUI(translations, 'searching', 'Searching…')}
           </p>
         )}
 
         {!loading && query.trim().length > 0 && flatOrdered.length === 0 && (
-          <p className="fg-search-status">No matching records found.</p>
+          <p className="fg-search-status">
+            {translateUI(translations, 'no_results', 'No matching records found.')}
+          </p>
         )}
 
         <div id="fg-global-search-results" role="listbox" className="fg-search-groups">
@@ -198,6 +223,7 @@ export function GlobalSearch({
                 {grp.items.map(({ result, flatIndex }) => {
                   const isActive = flatIndex === activeIndex;
                   const details = result.details ? Object.entries(result.details) : [];
+                  const actions = result.actions ?? [];
                   return (
                     <li
                       key={`${result.resource}-${result.url}-${flatIndex}`}
@@ -205,27 +231,55 @@ export function GlobalSearch({
                       role="option"
                       aria-selected={isActive}
                     >
-                      <button
-                        type="button"
+                      <div
                         className="fg-search-item"
                         data-active={String(isActive)}
                         onMouseEnter={() => setActiveIndex(flatIndex)}
-                        onClick={() => onSelect(result)}
                       >
-                        <div className="fg-search-item-main">
-                          <FilagoIcon name="heroicon-o-document" size={16} />
-                          <span className="fg-search-item-title">{result.title}</span>
-                        </div>
-                        {details.length > 0 && (
-                          <div className="fg-search-item-details">
-                            {details.map(([k, v]) => (
-                              <span key={k} className="fg-ta-badge" data-color="gray">
-                                {k}: {v}
-                              </span>
+                        <button
+                          type="button"
+                          className="fg-search-item-trigger"
+                          onClick={() => onSelect(result)}
+                        >
+                          <div className="fg-search-item-main">
+                            <FilagoIcon name="heroicon-o-document" size={16} />
+                            <span className="fg-search-item-title">{result.title}</span>
+                          </div>
+                          {details.length > 0 && (
+                            <div className="fg-search-item-details">
+                              {details.map(([k, v]) => (
+                                <span key={k} className="fg-ta-badge" data-color="gray">
+                                  {k}: {v}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </button>
+                        {actions.length > 0 && (
+                          <div className="fg-search-item-actions">
+                            {actions.map((act) => (
+                              <button
+                                key={act.name}
+                                type="button"
+                                className="fg-ac-btn fg-btn-xs"
+                                data-color={act.color}
+                                disabled={act.disabled}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (onActionSelect) {
+                                    onActionSelect(result, act);
+                                  } else if (act.url) {
+                                    onSelect({ ...result, url: act.url });
+                                  }
+                                }}
+                              >
+                                {act.icon && <FilagoIcon name={act.icon} size={13} />}
+                                <span>{act.label}</span>
+                              </button>
                             ))}
                           </div>
                         )}
-                      </button>
+                      </div>
                     </li>
                   );
                 })}

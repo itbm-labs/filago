@@ -128,6 +128,24 @@ type BulkKeyResolver interface {
 	ResolveBulkKeys(ctx context.Context, tenantID string, query *wire.TableQueryState) ([]string, error)
 }
 
+// BulkKeyValidator is optionally implemented by RegisteredResource (and InteractiveRelationManager)
+// to verify and filter client-supplied bulk_record_keys against tenant/parent scope and view access.
+type BulkKeyValidator interface {
+	FilterAuthorizedBulkKeys(ctx context.Context, user PanelUser, tenantID string, keys []string) ([]string, error)
+}
+
+// RelationshipOptionSource is optionally implemented by RegisteredResource to back
+// schema.Select(...).Relationship(name, titleAttr) fields automatically.
+type RelationshipOptionSource interface {
+	LoadRelationshipOptions(ctx context.Context, user PanelUser, titleAttr, search string, limit int) ([]wire.SelectOption, error)
+}
+
+// RecordStateHydrator is optionally implemented by RegisteredResource to hydrate an existing
+// record into state before validating upload references during action submits.
+type RecordStateHydrator interface {
+	HydrateRecordState(ctx context.Context, record any) (map[string]any, error)
+}
+
 // RelationManagerLookup is optionally implemented by RegisteredResource so Panel
 // sub-protocol routes can look up a bound relation manager by key.
 type RelationManagerLookup interface {
@@ -238,6 +256,7 @@ const (
 	ctxKeySessionID
 	ctxKeyParentKey
 	ctxKeyParentRecord
+	ctxKeyParentCanUpdate
 )
 
 // CurrentPanel returns the active *Panel attached to the request context.
@@ -286,6 +305,13 @@ func CurrentParentRecord(ctx context.Context) (any, bool) {
 	return v, v != nil
 }
 
+// ParentCanUpdate reports whether the authenticated user is authorized to update the
+// enclosing parent record during RelationManager evaluation (default false when unknown).
+func ParentCanUpdate(ctx context.Context) bool {
+	v, ok := ctx.Value(ctxKeyParentCanUpdate).(bool)
+	return ok && v
+}
+
 func withRequestContext(r *web.Request, p *Panel, user PanelUser, tenant Tenant, sessionID string) *web.Request {
 	ctx := r.Context()
 	ctx = context.WithValue(ctx, ctxKeyPanel, p)
@@ -310,4 +336,8 @@ func withParentRecord(ctx context.Context, parent any) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, ctxKeyParentRecord, parent)
+}
+
+func withParentCanUpdate(ctx context.Context, allowed bool) context.Context {
+	return context.WithValue(ctx, ctxKeyParentCanUpdate, allowed)
 }

@@ -402,6 +402,7 @@ function InteractiveRelationSection({
 
       <TableRenderer
         table={activeTable}
+        translations={filago.panel.translations}
         onSearchChange={(search) => {
           if (searchTimers.current[activeRel.key]) {
             clearTimeout(searchTimers.current[activeRel.key]);
@@ -416,6 +417,9 @@ function InteractiveRelationSection({
         onTabChange={(tab) => void fetchRelationTable(activeRel.key, activeTable, { tab, page: null })}
         onSortChange={(column, direction) =>
           void fetchRelationTable(activeRel.key, activeTable, { sort: column, dir: direction, page: null })
+        }
+        onSortClear={() =>
+          void fetchRelationTable(activeRel.key, activeTable, { sort: null, dir: null, page: null })
         }
         onFiltersChange={(filters) =>
           void fetchRelationTable(activeRel.key, activeTable, {
@@ -476,6 +480,7 @@ function InteractiveRelationSection({
       <ActionModalStack
         layers={layers}
         submitting={submitting}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}
@@ -656,6 +661,7 @@ export function DashboardPage({
       <ActionModalStack
         layers={layers}
         submitting={submitting}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}
@@ -959,12 +965,14 @@ export function ResourceIndexPage({
 
       <TableRenderer
         table={tableState}
+        translations={filago.panel.translations}
         onSearchChange={(search) => {
           if (searchTimer.current) clearTimeout(searchTimer.current);
           searchTimer.current = setTimeout(() => visitQuery({ search }), 300);
         }}
         onTabChange={(tab) => visitQuery({ tab })}
         onSortChange={(column, direction) => visitQuery({ sort: column, dir: direction })}
+        onSortClear={() => visitQuery({ sort: null, dir: null })}
         onFiltersChange={(filters) =>
           visitQuery({
             filters: JSON.stringify(filters),
@@ -1019,6 +1027,7 @@ export function ResourceIndexPage({
       <ActionModalStack
         layers={layers}
         submitting={submitting}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}
@@ -1364,6 +1373,7 @@ export function ResourceFormPage({
     <PanelLayout
       filago={filago}
       title={title}
+      hasUnsavedChanges={isDirty}
       notifications={notifications}
       headerActions={renderHeaderActionButtons(
         header_actions,
@@ -1433,6 +1443,14 @@ export function ResourceFormPage({
             onClick={(e) => {
               if (!e.metaKey && !e.ctrlKey && e.button === 0) {
                 e.preventDefault();
+                if (
+                  filago.panel.unsaved_changes_alerts &&
+                  isDirty &&
+                  typeof window !== 'undefined' &&
+                  !window.confirm('You have unsaved changes. Leave this page anyway?')
+                ) {
+                  return;
+                }
                 router.visit(resolvedCancelUrl);
               }
             }}
@@ -1471,6 +1489,7 @@ export function ResourceFormPage({
       <ActionModalStack
         layers={layers}
         submitting={modalSubmitting}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}
@@ -1702,6 +1721,7 @@ export function ResourceViewPage({
       <ActionModalStack
         layers={layers}
         submitting={submitting}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}
@@ -1748,6 +1768,11 @@ export interface AuthPageProps {
   registration?: boolean;
   password_reset?: boolean;
   mfa_enabled?: boolean;
+  mfa_enrollment_required?: boolean;
+  mfa_methods?: string[];
+  mfa_setup_url?: string;
+  mfa_enable_url?: string;
+  mfa_email_otp_url?: string;
   token?: string;
   email?: string;
   colors?: ColorPalette;
@@ -1774,6 +1799,11 @@ export function AuthPage({
   status,
   registration,
   password_reset,
+  mfa_enrollment_required = false,
+  mfa_methods = [],
+  mfa_setup_url,
+  mfa_enable_url,
+  mfa_email_otp_url,
   token,
   email: initialEmail = '',
   colors,
@@ -1782,11 +1812,120 @@ export function AuthPage({
 }: AuthPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [mfaMethod, setMfaMethod] = useState<'totp' | 'email_otp'>('totp');
   const [email, setEmail] = useState(initialEmail);
+
+  // Interactive MFA enrolment & Email OTP state
+  const [enrolSecret, setEnrolSecret] = useState('');
+  const [enrolQrUri, setEnrolQrUri] = useState('');
+  const [enrolQrSvg, setEnrolQrSvg] = useState('');
+  const [enrolCode, setEnrolCode] = useState('');
+  const [enrolRecoveryCodes, setEnrolRecoveryCodes] = useState<string[]>([]);
+  const [enrolRedirectUrl, setEnrolRedirectUrl] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaNotice, setMfaNotice] = useState('');
+  const [mfaError, setMfaError] = useState('');
+
+  const supportsEmailOtp = Boolean(mfa_email_otp_url) && mfa_methods.includes('email_otp');
+
+  const postAuthJson = async (url: string, payload: Record<string, unknown>) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...csrfHeaders(),
+        ...(csrf_token ? { 'X-CSRF-TOKEN': csrf_token } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { res, body };
+  };
+
+  const startMfaEnrolment = async () => {
+    if (!mfa_setup_url) return;
+    setMfaBusy(true);
+    setMfaError('');
+    try {
+      const { res, body } = await postAuthJson(mfa_setup_url, {});
+      if (!res.ok) {
+        setMfaError(typeof body.error === 'string' ? body.error : `MFA setup failed (HTTP ${res.status}).`);
+        return;
+      }
+      if (typeof body.secret === 'string') setEnrolSecret(body.secret);
+      if (typeof body.provisioning_uri === 'string') setEnrolQrUri(body.provisioning_uri);
+      else if (typeof body.qr_uri === 'string') setEnrolQrUri(body.qr_uri);
+      if (typeof body.qr_svg === 'string') setEnrolQrSvg(body.qr_svg);
+    } catch (err) {
+      setMfaError((err as Error).message || 'MFA setup failed.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const confirmMfaEnrolment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfa_enable_url) return;
+    setMfaBusy(true);
+    setMfaError('');
+    try {
+      const { res, body } = await postAuthJson(mfa_enable_url, {
+        secret: enrolSecret,
+        code: enrolCode,
+      });
+      if (!res.ok) {
+        const errs = body.errors as Record<string, string[]> | undefined;
+        const firstErr = errs?.code?.[0];
+        setMfaError(
+          firstErr || (typeof body.error === 'string' ? body.error : `Verification failed (HTTP ${res.status}).`),
+        );
+        return;
+      }
+      const nextCodes = Array.isArray(body.recovery_codes) ? body.recovery_codes.map(String) : [];
+      const nextRedirect = typeof body.redirect_url === 'string' ? body.redirect_url : '';
+      if (nextCodes.length > 0) {
+        setEnrolRecoveryCodes(nextCodes);
+        setEnrolRedirectUrl(nextRedirect);
+        setMfaNotice('Two-factor authentication is now enabled. Save your recovery codes below.');
+      } else if (nextRedirect && typeof window !== 'undefined') {
+        window.location.assign(nextRedirect);
+      }
+    } catch (err) {
+      setMfaError((err as Error).message || 'Verification failed.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const sendEmailOtp = async () => {
+    if (!mfa_email_otp_url) return;
+    setMfaBusy(true);
+    setMfaError('');
+    setMfaNotice('');
+    try {
+      const { res, body } = await postAuthJson(mfa_email_otp_url, {});
+      if (!res.ok) {
+        setMfaError(typeof body.error === 'string' ? body.error : `Could not send email code (HTTP ${res.status}).`);
+        return;
+      }
+      setUseRecoveryCode(false);
+      setMfaMethod('email_otp');
+      setMfaNotice('A 6-digit verification code has been sent to your email.');
+    } catch (err) {
+      setMfaError((err as Error).message || 'Could not send email code.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
 
   const heading =
     mode === 'mfa'
-      ? 'Two-Factor Verification'
+      ? mfa_enrollment_required
+        ? 'Set Up Two-Factor Authentication'
+        : 'Two-Factor Verification'
       : mode === 'register'
         ? 'Create an account'
         : mode === 'password_reset'
@@ -1801,7 +1940,9 @@ export function AuthPage({
   const generalErrors = [
     ...normalizeErrorList(errors._general),
     ...normalizeErrorList(errors.error),
+    ...(mfaError ? [mfaError] : []),
   ];
+  const effectiveStatus = mfaNotice || status;
 
   const fieldError = (name: string) => {
     const list = normalizeErrorList(errors[name]);
@@ -1830,10 +1971,10 @@ export function AuthPage({
           <h1 style={{ fontSize: '1.25rem', margin: '0.5rem 0 0' }}>{heading}</h1>
         </div>
 
-        {status && (
+        {effectiveStatus && (
           <div className="fg-fo-section fg-callout" data-color="success" role="status" style={{ marginBottom: '1rem' }}>
             <FilagoIcon name="heroicon-o-check-circle" size={18} />
-            <span>{status}</span>
+            <span>{effectiveStatus}</span>
           </div>
         )}
 
@@ -1865,16 +2006,116 @@ export function AuthPage({
               </a>
             )}
           </div>
+        ) : mode === 'mfa' && mfa_enrollment_required ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {enrolRecoveryCodes.length > 0 ? (
+              <>
+                <div className="fg-recovery-codes">
+                  {enrolRecoveryCodes.map((code) => (
+                    <code key={code} className="fg-recovery-code">
+                      {code}
+                    </code>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="fg-ac-btn"
+                  onClick={() => void copyTextToClipboard(enrolRecoveryCodes.join('\n'))}
+                >
+                  <FilagoIcon name="heroicon-o-clipboard" size={15} />
+                  <span>Copy recovery codes</span>
+                </button>
+                {enrolRedirectUrl && (
+                  <a href={enrolRedirectUrl} className="fg-ac-btn" data-color="primary" style={{ width: '100%' }}>
+                    Continue to panel
+                  </a>
+                )}
+              </>
+            ) : !enrolSecret ? (
+              <>
+                <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.85 }}>
+                  This panel requires two-factor authentication before you can continue.
+                </p>
+                <button
+                  type="button"
+                  className="fg-ac-btn"
+                  data-color="primary"
+                  style={{ width: '100%' }}
+                  disabled={mfaBusy || !mfa_setup_url}
+                  onClick={() => void startMfaEnrolment()}
+                >
+                  <FilagoIcon name="heroicon-o-key" size={16} />
+                  <span>{mfaBusy ? 'Preparing…' : 'Set up authenticator app'}</span>
+                </button>
+              </>
+            ) : (
+              <form onSubmit={(e) => void confirmMfaEnrolment(e)} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.85 }}>
+                  Scan this QR code with your authenticator app, or enter the setup key manually, then confirm with a 6-digit code.
+                </p>
+                {enrolQrSvg && (
+                  <div className="fg-qr-wrap">
+                    <img
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(enrolQrSvg)}`}
+                      alt="Authenticator setup QR code"
+                      className="fg-qr-code"
+                    />
+                  </div>
+                )}
+                <div className="fg-fo-section" style={{ background: 'var(--fg-surface-muted)' }}>
+                  <div style={{ fontSize: '0.75rem', opacity: 0.75 }}>TOTP Secret</div>
+                  <code style={{ fontSize: '0.9rem', fontWeight: 600, wordBreak: 'break-all' }}>{enrolSecret}</code>
+                  {enrolQrUri && (
+                    <div style={{ marginTop: '0.4rem', fontSize: '0.72rem', wordBreak: 'break-all', opacity: 0.8 }}>
+                      <code>{enrolQrUri}</code>
+                    </div>
+                  )}
+                </div>
+                <div className="fg-fo-field">
+                  <label htmlFor="fg-mfa-enrol-code" className="fg-fo-label">
+                    Confirmation Code
+                  </label>
+                  <input
+                    id="fg-mfa-enrol-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="000000"
+                    className="fg-fo-input"
+                    value={enrolCode}
+                    onChange={(e) => setEnrolCode(e.target.value)}
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="fg-ac-btn"
+                  data-color="primary"
+                  style={{ width: '100%' }}
+                  disabled={mfaBusy || !enrolCode.trim()}
+                >
+                  {mfaBusy ? 'Verifying…' : 'Confirm & Continue'}
+                </button>
+              </form>
+            )}
+          </div>
         ) : (
           <form method="post" action={submit_url} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {csrf_token && <input type="hidden" name="_token" value={csrf_token} />}
             {token && <input type="hidden" name="token" value={token} />}
+            {mode === 'mfa' && !useRecoveryCode && (
+              <input type="hidden" name="method" value={mfaMethod} />
+            )}
 
             {mode === 'mfa' ? (
               <>
                 <div className="fg-fo-field">
                   <label htmlFor="fg-mfa-code" className="fg-fo-label">
-                    {useRecoveryCode ? 'Recovery Code' : 'Verification Code'}
+                    {useRecoveryCode
+                      ? 'Recovery Code'
+                      : mfaMethod === 'email_otp'
+                        ? 'Email Verification Code'
+                        : 'Verification Code'}
                   </label>
                   <input
                     id="fg-mfa-code"
@@ -1888,14 +2129,28 @@ export function AuthPage({
                   />
                   {fieldError(useRecoveryCode ? 'recovery_code' : 'code')}
                 </div>
-                <button
-                  type="button"
-                  className="fg-ac-btn fg-btn-xs"
-                  style={{ alignSelf: 'flex-start' }}
-                  onClick={() => setUseRecoveryCode((u) => !u)}
-                >
-                  {useRecoveryCode ? 'Use authenticator code instead' : 'Use a recovery code'}
-                </button>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="fg-ac-btn fg-btn-xs"
+                    onClick={() => {
+                      setUseRecoveryCode((u) => !u);
+                      setMfaMethod('totp');
+                    }}
+                  >
+                    {useRecoveryCode ? 'Use authenticator code instead' : 'Use a recovery code'}
+                  </button>
+                  {supportsEmailOtp && (
+                    <button
+                      type="button"
+                      className="fg-ac-btn fg-btn-xs"
+                      disabled={mfaBusy}
+                      onClick={() => void sendEmailOtp()}
+                    >
+                      {mfaBusy ? 'Sending…' : 'Send code via email'}
+                    </button>
+                  )}
+                </div>
               </>
             ) : (
               <>
@@ -2036,6 +2291,7 @@ export interface ProfilePageProps {
   mfa_confirmed?: boolean;
   mfa_secret?: string;
   mfa_qr_uri?: string;
+  mfa_qr_svg?: string;
   recovery_codes?: string[];
   csrf_token?: string;
   errors?: Record<string, string[]>;
@@ -2054,6 +2310,7 @@ export function ProfilePage({
   mfa_confirmed = false,
   mfa_secret,
   mfa_qr_uri,
+  mfa_qr_svg,
   recovery_codes = [],
   csrf_token,
   errors: initialErrors = {},
@@ -2075,9 +2332,11 @@ export function ProfilePage({
     password_confirmation: '',
   });
   const [totpCode, setTotpCode] = useState('');
+  const [disableMfaPassword, setDisableMfaPassword] = useState('');
   const [mfaActive, setMfaActive] = useState(mfa_confirmed);
   const [secretState, setSecretState] = useState(mfa_secret ?? '');
   const [qrUriState, setQrUriState] = useState(mfa_qr_uri ?? '');
+  const [qrSvgState, setQrSvgState] = useState(mfa_qr_svg ?? '');
   const [codes, setCodes] = useState<string[]>(recovery_codes);
   const [errors, setErrors] = useState<Record<string, string[]>>(initialErrors);
   const [notifications, setNotifications] = useState<Notification[]>(
@@ -2152,20 +2411,29 @@ export function ProfilePage({
     setSavingMfa(true);
     try {
       const target = mfa_url || endpoints.mfa;
-      const { res, body } = await postJson(target, 'POST', {
-        action,
-        code: totpCode,
-      });
+      const payload: Record<string, unknown> = { action };
+      if (action === 'confirm') {
+        payload.code = totpCode;
+        if (secretState) payload.secret = secretState;
+      } else if (action === 'disable') {
+        payload.password = disableMfaPassword;
+      }
+      const { res, body } = await postJson(target, 'POST', payload);
       if (!res.ok) {
+        const bodyErrs = body.errors as Record<string, string[]> | undefined;
+        const firstFieldErr = bodyErrs ? Object.values(bodyErrs).flat()[0] : undefined;
         const msg =
-          typeof body.error === 'string'
+          firstFieldErr ||
+          (typeof body.error === 'string'
             ? body.error
-            : `MFA request failed (HTTP ${res.status})`;
+            : `MFA request failed (HTTP ${res.status})`);
         setNotifications((prev) => [...prev, makeToast(msg, 'danger')]);
         return;
       }
       if (typeof body.secret === 'string') setSecretState(body.secret);
-      if (typeof body.qr_uri === 'string') setQrUriState(body.qr_uri);
+      if (typeof body.provisioning_uri === 'string') setQrUriState(body.provisioning_uri);
+      else if (typeof body.qr_uri === 'string') setQrUriState(body.qr_uri);
+      if (typeof body.qr_svg === 'string') setQrSvgState(body.qr_svg);
       if (Array.isArray(body.recovery_codes)) setCodes(body.recovery_codes.map(String));
       if (action === 'confirm') {
         setMfaActive(true);
@@ -2175,6 +2443,8 @@ export function ProfilePage({
         setMfaActive(false);
         setSecretState('');
         setQrUriState('');
+        setQrSvgState('');
+        setDisableMfaPassword('');
         setCodes([]);
         setNotifications((prev) => [...prev, makeToast('Two-factor authentication disabled.', 'info')]);
       } else if (action === 'regenerate') {
@@ -2338,8 +2608,17 @@ export function ProfilePage({
             {!mfaActive && secretState && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 <p style={{ margin: 0, fontSize: '0.875rem' }}>
-                  Add this secret key to your authenticator app, then enter the 6-digit confirmation code below.
+                  Scan the QR code or add the secret key to your authenticator app, then enter the 6-digit confirmation code below.
                 </p>
+                {qrSvgState && (
+                  <div className="fg-qr-wrap">
+                    <img
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSvgState)}`}
+                      alt="Authenticator QR code"
+                      className="fg-qr-code"
+                    />
+                  </div>
+                )}
                 <div className="fg-fo-section" style={{ background: 'var(--fg-surface-muted)' }}>
                   <div style={{ fontSize: '0.75rem', opacity: 0.75 }}>TOTP Secret</div>
                   <code style={{ fontSize: '0.95rem', fontWeight: 600 }}>{secretState}</code>
@@ -2411,12 +2690,26 @@ export function ProfilePage({
             )}
 
             {mfaActive && (
-              <div style={{ marginTop: '1rem' }}>
+              <div style={{ marginTop: '1rem', display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div className="fg-fo-field" style={{ maxWidth: '16rem' }}>
+                  <label htmlFor="fg-mfa-disable-pw" className="fg-fo-label">
+                    Current Password
+                  </label>
+                  <input
+                    id="fg-mfa-disable-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    className="fg-fo-input"
+                    placeholder="Confirm your password"
+                    value={disableMfaPassword}
+                    onChange={(e) => setDisableMfaPassword(e.target.value)}
+                  />
+                </div>
                 <button
                   type="button"
                   className="fg-ac-btn"
                   data-color="danger"
-                  disabled={savingMfa}
+                  disabled={savingMfa || !disableMfaPassword.trim()}
                   onClick={() => void runMfaAction('disable')}
                 >
                   Disable Two-Factor Authentication
@@ -2634,6 +2927,7 @@ export function CustomPage({
   const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   const endpoints = useMemo(
     () => createFilagoEndpoints(filago.panel, filago.auth),
@@ -2648,6 +2942,18 @@ export function CustomPage({
       }),
     [endpoints.actionMount, endpoints.actionSubmit],
   );
+
+  useEffect(() => {
+    if (!filago.panel.unsaved_changes_alerts || !isDirty || typeof window === 'undefined') {
+      return;
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [filago.panel.unsaved_changes_alerts, isDirty]);
 
   const openAction = async (act: ActionDescriptor) => {
     if (act.url && !act.opens_modal) {
@@ -2687,6 +2993,7 @@ export function CustomPage({
         setErrors(body.errors ?? {});
       } else if (res.ok) {
         setErrors({});
+        setIsDirty(false);
         setNotifications((prev) => [...prev, makeToast('Saved.', 'success')]);
       }
     } finally {
@@ -2698,6 +3005,7 @@ export function CustomPage({
     <PanelLayout
       filago={filago}
       title={title}
+      hasUnsavedChanges={isDirty}
       notifications={notifications}
       headerActions={renderHeaderActionButtons(
         header_actions,
@@ -2716,7 +3024,10 @@ export function CustomPage({
             nodes={nodes}
             state={state}
             errors={errors}
-            onChange={(_p, _v, next) => setState(next)}
+            onChange={(_p, _v, next) => {
+              setState(next);
+              setIsDirty(true);
+            }}
             onTriggerAction={(frame) => {
               if (!schema.context_token) return;
               actionClient.clear();
@@ -2749,6 +3060,7 @@ export function CustomPage({
 
       <ActionModalStack
         layers={layers}
+        translations={filago.panel.translations}
         evaluateUrl={endpoints.schemaEvaluate}
         optionsUrl={endpoints.schemaOptions}
         validateStepUrl={endpoints.schemaValidateStep}

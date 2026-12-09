@@ -424,6 +424,23 @@ func (f *Field) Mask(mask string) *Field {
 	return f
 }
 
+// MoneyMask formats the TextInput as a localized currency mask on the frontend.
+func (f *Field) MoneyMask(currency string, decimals ...int) *Field {
+	dec := 2
+	if len(decimals) > 0 && decimals[0] >= 0 {
+		dec = decimals[0]
+	}
+	f.props["mask"] = "money"
+	f.props["money_currency"] = currency
+	f.props["money_decimals"] = dec
+	if currency != "" {
+		if _, hasPrefix := f.props["prefix"]; !hasPrefix {
+			f.props["prefix"] = currency
+		}
+	}
+	return f
+}
+
 func (f *Field) MinLength(n int) *Field {
 	f.props["min_length"] = n
 	return f.Rules(MinLength(n))
@@ -514,6 +531,7 @@ func (f *Field) EditOptionAction(a11yLabel string) *Field {
 func (f *Field) Relationship(name, titleAttr string) *Field {
 	f.props["relationship"] = name
 	f.props["relationship_title_attribute"] = titleAttr
+	f.props["async_options"] = true
 	return f
 }
 
@@ -615,6 +633,16 @@ func (f *Field) Rows(n int) *Field {
 	return f
 }
 
+// Autosize configures a Textarea to automatically grow vertically as the user types.
+func (f *Field) Autosize(enabled ...bool) *Field {
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	f.props["autosize"] = v
+	return f
+}
+
 func (f *Field) Language(lang string) *Field {
 	f.props["language"] = lang
 	return f
@@ -661,17 +689,17 @@ func (f *Field) DisabledDates(dates ...string) *Field {
 	for _, d := range list {
 		set[strings.TrimSpace(d)] = struct{}{}
 	}
-	return f.Rules(func(_ *EvalContext, label string, value any) string {
+	return f.Rules(func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		raw := strings.TrimSpace(fmt.Sprint(value))
 		if _, blocked := set[raw]; blocked {
-			return fmt.Sprintf("The selected %s date is unavailable.", label)
+			return ec.T("validation.disabled_date", fmt.Sprintf("The selected %s date is unavailable.", label), map[string]any{"attribute": label})
 		}
 		if t, ok := parseDateTime(value); ok {
 			if _, blocked := set[t.Format("2006-01-02")]; blocked {
-				return fmt.Sprintf("The selected %s date is unavailable.", label)
+				return ec.T("validation.disabled_date", fmt.Sprintf("The selected %s date is unavailable.", label), map[string]any{"attribute": label})
 			}
 		}
 		return ""
@@ -1054,7 +1082,79 @@ func (f *Field) Validate(ec *EvalContext, value any) []string {
 	if f.kind == "file_upload" {
 		out = append(out, f.validateUploadValue(ec, label, value)...)
 	}
+	if f.isChoiceField() {
+		if msg := f.validateChoiceValue(ec, label, value); msg != "" {
+			out = append(out, msg)
+		}
+	}
 	return out
+}
+
+func (f *Field) isChoiceField() bool {
+	switch f.kind {
+	case "select", "radio", "toggle_buttons", "checkbox_list", "table_select", "modal_table_select":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *Field) hasCreateOptionAction() bool {
+	for _, act := range f.suffixActs {
+		if act.Name == "createOption" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Field) validateChoiceValue(ec *EvalContext, label string, value any) string {
+	if isEmptyValue(value) || f.hasCreateOptionAction() {
+		return ""
+	}
+	// Custom async search without static/dynamic option list cannot be checked against an enumerated allowlist.
+	if f.searchFn != nil && len(f.options) == 0 && f.optionsFn == nil {
+		return ""
+	}
+	opts := f.resolvedOptionsForValidation(ec)
+	if len(opts) == 0 {
+		return ""
+	}
+	allowed := make(map[string]struct{}, len(opts))
+	for _, opt := range opts {
+		if opt.Disabled {
+			continue
+		}
+		allowed[opt.Value] = struct{}{}
+	}
+	var vals []string
+	switch v := value.(type) {
+	case []string:
+		vals = v
+	case []any:
+		vals = make([]string, 0, len(v))
+		for _, item := range v {
+			if item != nil {
+				vals = append(vals, fmt.Sprint(item))
+			}
+		}
+	default:
+		rv := reflect.ValueOf(value)
+		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+			vals = make([]string, 0, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				vals = append(vals, fmt.Sprint(rv.Index(i).Interface()))
+			}
+		} else {
+			vals = []string{fmt.Sprint(value)}
+		}
+	}
+	for _, v := range vals {
+		if _, ok := allowed[v]; !ok {
+			return ec.T("validation.in", fmt.Sprintf("The selected %s is invalid.", label), map[string]any{"attribute": label})
+		}
+	}
+	return ""
 }
 
 func (f *Field) validateUploadValue(ec *EvalContext, label string, value any) []string {
@@ -1124,13 +1224,28 @@ func (f *Field) validateUploadMeta(meta wire.FileMeta) error {
 	return nil
 }
 
+func (f *Field) optionsLimit() int {
+	if limit, ok := f.props["options_limit"].(int); ok && limit > 0 {
+		return limit
+	}
+	return 0
+}
+
 func (f *Field) SearchOptions(ec *EvalContext, search string) ([]wire.SelectOption, error) {
 	if f.searchFn != nil {
 		opts, err := f.searchFn(ec, search)
 		if err != nil {
 			return nil, err
 		}
-		return f.applyOptionsLimit(opts), nil
+		return f.decorateAndLimitOptions(opts), nil
+	}
+	if relName, _ := f.props["relationship"].(string); relName != "" && ec != nil && ec.LoadRelationshipOptions != nil {
+		titleAttr, _ := f.props["relationship_title_attribute"].(string)
+		opts, err := ec.LoadRelationshipOptions(ec, relName, titleAttr, search, f.optionsLimit())
+		if err != nil {
+			return nil, err
+		}
+		return f.decorateAndLimitOptions(opts), nil
 	}
 	opts := f.resolvedOptions(ec)
 	q := strings.ToLower(strings.TrimSpace(search))
@@ -1148,7 +1263,7 @@ func (f *Field) SearchOptions(ec *EvalContext, search string) ([]wire.SelectOpti
 }
 
 func (f *Field) applyOptionsLimit(opts []wire.SelectOption) []wire.SelectOption {
-	if limit, ok := f.props["options_limit"].(int); ok && limit > 0 && len(opts) > limit {
+	if limit := f.optionsLimit(); limit > 0 && len(opts) > limit {
 		return opts[:limit]
 	}
 	return opts
@@ -1158,19 +1273,53 @@ func (f *Field) resolvedOptions(ec *EvalContext) []wire.SelectOption {
 	var opts []wire.SelectOption
 	if f.optionsFn != nil {
 		opts = f.optionsFn(ec)
-	} else {
+	} else if len(f.options) > 0 {
 		opts = f.options
+	} else if relName, _ := f.props["relationship"].(string); relName != "" && ec != nil && ec.LoadRelationshipOptions != nil {
+		preload, _ := f.props["preload"].(bool)
+		searchable, _ := f.props["searchable"].(bool)
+		if preload || !searchable {
+			titleAttr, _ := f.props["relationship_title_attribute"].(string)
+			if loaded, err := ec.LoadRelationshipOptions(ec, relName, titleAttr, "", f.optionsLimit()); err == nil {
+				opts = loaded
+			}
+		}
 	}
+	return f.decorateAndLimitOptions(opts)
+}
+
+func (f *Field) resolvedOptionsForValidation(ec *EvalContext) []wire.SelectOption {
+	if f.optionsFn != nil {
+		return f.optionsFn(ec)
+	}
+	if len(f.options) > 0 {
+		return f.options
+	}
+	if relName, _ := f.props["relationship"].(string); relName != "" && ec != nil && ec.LoadRelationshipOptions != nil {
+		titleAttr, _ := f.props["relationship_title_attribute"].(string)
+		if loaded, err := ec.LoadRelationshipOptions(ec, relName, titleAttr, "", 1000); err == nil {
+			return loaded
+		}
+	}
+	return nil
+}
+
+func (f *Field) decorateAndLimitOptions(opts []wire.SelectOption) []wire.SelectOption {
 	if len(opts) == 0 {
 		return opts
 	}
+	opts = f.applyOptionsLimit(opts)
 	colors, _ := f.props["colors"].(map[string]string)
 	icons, _ := f.props["icons"].(map[string]string)
-	if len(colors) == 0 && len(icons) == 0 {
+	allowHTML, _ := f.props["allow_html"].(bool)
+	if len(colors) == 0 && len(icons) == 0 && !allowHTML {
 		return opts
 	}
 	enriched := make([]wire.SelectOption, len(opts))
 	for i, opt := range opts {
+		if allowHTML {
+			opt.Label = SanitizeHTML(opt.Label)
+		}
 		if opt.Color == "" && len(colors) > 0 {
 			if c, ok := colors[opt.Value]; ok {
 				opt.Color = c
@@ -1481,6 +1630,8 @@ func (f *Field) itemContextAt(ec *EvalContext, state map[string]any, containerPa
 	child.Locale = ec.Locale
 	child.Record = ec.Record
 	child.UploadStager = ec.UploadStager
+	child.Translate = ec.Translate
+	child.LoadRelationshipOptions = ec.LoadRelationshipOptions
 	child.Parent = ec
 	child.itemContainerPath = containerPath
 	child.State = state
@@ -1522,6 +1673,22 @@ func DateTimePicker(path string) *Field { return newField("datetime_picker", pat
 func DatePicker(path string) *Field     { return newField("date_picker", path) }
 func TimePicker(path string) *Field     { return newField("time_picker", path) }
 func MarkdownEditor(path string) *Field { return newField("markdown_editor", path) }
+
+// TableSelect renders a searchable tabular option picker (single or multiple) backed by Options or Relationship.
+func TableSelect(path string) *Field { return newField("table_select", path).Searchable() }
+
+// ModalTableSelect renders a modal-based searchable tabular option picker backed by Options or Relationship.
+func ModalTableSelect(path string) *Field { return newField("modal_table_select", path).Searchable() }
+
+// CustomField renders a custom React component registered in createFilagoReactApp.
+func CustomField(path, component string) *Field {
+	return newField("custom_field", path).Prop("component", component)
+}
+
+// ViewField is a Filament-compatible alias for CustomField rendering a registered custom component.
+func ViewField(path, component string) *Field {
+	return CustomField(path, component)
+}
 
 // FileUpload creates a file upload field. Configure its destination with Disk
 // and Directory; the resource lifecycle commits staged tokens before dehydration.

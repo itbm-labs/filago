@@ -189,6 +189,9 @@ func (b *LaravelBroadcaster) SendBroadcast(ctx context.Context, panelID string, 
 
 // BroadcastResourceChanged emits a thin invalidation event on the shared panel/tenant Reverb channel.
 func BroadcastResourceChanged(ctx context.Context, panelID string, tenantID string, resource string, reloadTargets ...string) error {
+	if reloadTargets == nil {
+		reloadTargets = []string{}
+	}
 	channelName := PanelChannel(panelID, tenantID)
 	evt := wire.ResourceChangedEvent{
 		WireVersion:   wire.Version,

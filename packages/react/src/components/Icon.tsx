@@ -170,23 +170,89 @@ const HEROICON_PATHS: Record<string, string[]> = {
   calendar: [
     'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5',
   ],
+  'calendar-days': [
+    'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5',
+    'M8 13h2M14 13h2M8 17h2M14 17h2',
+  ],
   'code-bracket': ['M17.25 6.75L22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3l-4.5 16.5'],
+  'arrow-uturn-right': ['M15 15l6-6-6-6', 'M21 9H9a6 6 0 000 12h3'],
+  'arrow-left': ['M19 12H5', 'M11 6l-6 6 6 6'],
+  'arrow-right': ['M5 12h14', 'M13 6l6 6-6 6'],
+  'arrow-up': ['M12 19V5', 'M6 11l6-6 6 6'],
+  'arrow-down': ['M12 5v14', 'M6 13l6 6 6-6'],
+  'arrows-right-left': ['M4 8h16l-3-3', 'M20 16H4l3 3'],
+  envelope: ['M3 6h18v12H3z', 'M3 7l9 6 9-6'],
+  'archive-box': ['M3 5h18v4H3z', 'M5 9v10h14V9', 'M9 13h6'],
+  'shopping-cart': ['M3 5h2l2.4 10h10.6l2-7H7', 'M9 19.5a1 1 0 11-2 0 1 1 0 012 0z', 'M18 19.5a1 1 0 11-2 0 1 1 0 012 0z'],
+  'currency-dollar': ['M12 3v18', 'M16 7.5c0-1.7-1.8-2.5-4-2.5s-4 .9-4 2.5 1.5 2.3 4 2.8 4 1.2 4 3-1.8 2.7-4 2.7-4-.9-4-2.7'],
+  banknotes: ['M3 7h18v10H3z', 'M12 10a2 2 0 100 4 2 2 0 000-4z', 'M6 10v4', 'M18 10v4'],
+  cube: ['M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z', 'M12 12l8-4.5', 'M12 12v9', 'M12 12L4 7.5'],
+  'adjustments-horizontal': ['M4 7h16', 'M4 12h16', 'M4 17h16', 'M9 5v4', 'M15 10v4', 'M11 15v4'],
+  'adjustments-vertical': ['M7 4v16', 'M12 4v16', 'M17 4v16', 'M5 9h4', 'M10 15h4', 'M15 11h4'],
+  bookmark: ['M6 4h12v16l-6-4-6 4V4z'],
+  bolt: ['M13 3L5 14h6l-1 7 9-11h-6l0-7z'],
+  'chat-bubble-left': ['M4 6h16v10H8l-4 4V6z'],
+  'cloud-arrow-up': ['M7 18h10a4 4 0 00.5-7.9A5 5 0 008 8.5 4 4 0 007 18z', 'M12 16v-5', 'M9.5 13.5L12 11l2.5 2.5'],
+  'cloud-arrow-down': ['M7 18h10a4 4 0 00.5-7.9A5 5 0 008 8.5 4 4 0 007 18z', 'M12 11v5', 'M9.5 13.5L12 16l2.5-2.5'],
+  'document-text': ['M6 3h8l4 4v14H6V3z', 'M14 3v4h4', 'M9 12h6', 'M9 16h6'],
+  'document-arrow-down': ['M6 3h8l4 4v14H6V3z', 'M12 11v6', 'M9.5 14.5L12 17l2.5-2.5'],
+  'document-arrow-up': ['M6 3h8l4 4v14H6V3z', 'M12 17v-6', 'M9.5 13.5L12 11l2.5 2.5'],
+  'ellipsis-horizontal': ['M6 12h.01', 'M12 12h.01', 'M18 12h.01'],
+  'exclamation-circle': ['M12 21a9 9 0 110-18 9 9 0 010 18z', 'M12 8v5', 'M12 16h.01'],
+  flag: ['M5 4v17', 'M5 5h12l-2 4 2 4H5'],
+  inbox: ['M4 5h16l1 9v5H3v-5l1-9z', 'M3 14h5l2 2h4l2-2h5'],
+  'list-bullet': ['M9 7h11', 'M9 12h11', 'M9 17h11', 'M5 7h.01', 'M5 12h.01', 'M5 17h.01'],
+  'lock-open': ['M6 11h12v9H6z', 'M8 11V7a4 4 0 017.7-1.5'],
+  'map-pin': ['M12 21s6-5.5 6-10a6 6 0 10-12 0c0 4.5 6 10 6 10z', 'M12 11a2 2 0 100-4 2 2 0 000 4z'],
+  'paper-airplane': ['M4 12l16-7-4 15-4-6-8-2z', 'M20 5l-8 9'],
+  pencil: ['M4 20l4.5-1L19 8.5 15.5 5 5 15.5 4 20z'],
+  phone: ['M6 4h4l1.5 4-2.5 1.5a11 11 0 005.5 5.5L16 12.5l4 1.5v4a2 2 0 01-2 2A14 14 0 014 6a2 2 0 012-2z'],
+  printer: ['M6 9V4h12v5', 'M4 9h16v7h-3', 'M7 16H4V9', 'M7 13h10v7H7v-7z'],
+  'question-mark-circle': ['M12 21a9 9 0 110-18 9 9 0 010 18z', 'M9.5 9.5a2.5 2.5 0 015 .5c0 1.5-2.5 2-2.5 3.5', 'M12 17h.01'],
+  server: ['M4 5h16v5H4z', 'M4 14h16v5H4z', 'M7 7.5h.01', 'M7 16.5h.01'],
+  share: ['M16 6a2 2 0 104 0 2 2 0 00-4 0z', 'M4 12a2 2 0 104 0 2 2 0 00-4 0z', 'M16 18a2 2 0 104 0 2 2 0 00-4 0z', 'M8 11l8-4', 'M8 13l8 4'],
+  'shield-exclamation': ['M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z', 'M12 8v4', 'M12 15h.01'],
+  truck: ['M3 6h11v10H3z', 'M14 10h4l3 3v3h-7v-6z', 'M7 18a2 2 0 100-4 2 2 0 000 4z', 'M17 18a2 2 0 100-4 2 2 0 000 4z'],
+  'user-group': ['M12 8a3 3 0 100-6 3 3 0 000 6z', 'M6 19a6 6 0 0112 0', 'M4 10a2 2 0 100-4', 'M20 10a2 2 0 100-4'],
+  'user-plus': ['M10 9a3.5 3.5 0 100-7 3.5 3.5 0 000 7z', 'M3 20a7 7 0 0114 0', 'M19 8v6', 'M16 11h6'],
+  wrench: ['M14.5 6.5a4 4 0 00-5.4 5.4L4 17l3 3 5.1-5.1a4 4 0 005.4-5.4l-2.2 2.2-2-2 2.2-2.2z'],
+  'wrench-screwdriver': ['M14.5 6.5a4 4 0 00-5.4 5.4L4 17l3 3 5.1-5.1a4 4 0 005.4-5.4', 'M6 5l13 13'],
 };
 
-function normalizeIconName(name: string): { key: string; solid: boolean } {
+const SOLID_FILLABLE = new Set([
+  'star',
+  'heart',
+  'bookmark',
+  'bolt',
+  'shield-check',
+  'shield-exclamation',
+  'flag',
+  'tag',
+  'bell',
+  'folder',
+  'home',
+  'user',
+  'lock-closed',
+]);
+
+function normalizeIconName(name: string): { key: string; variant: 'outline' | 'solid' | 'mini' } {
   const trimmed = name.trim().toLowerCase();
   if (trimmed.startsWith('heroicon-o-')) {
-    return { key: trimmed.slice('heroicon-o-'.length), solid: false };
+    return { key: trimmed.slice('heroicon-o-'.length), variant: 'outline' };
   }
-  if (trimmed.startsWith('heroicon-m-') || trimmed.startsWith('heroicon-s-')) {
-    return { key: trimmed.slice('heroicon-m-'.length), solid: true };
+  if (trimmed.startsWith('heroicon-s-')) {
+    return { key: trimmed.slice('heroicon-s-'.length), variant: 'solid' };
   }
-  return { key: trimmed, solid: false };
+  if (trimmed.startsWith('heroicon-m-')) {
+    return { key: trimmed.slice('heroicon-m-'.length), variant: 'mini' };
+  }
+  return { key: trimmed, variant: 'outline' };
 }
 
 /**
- * Built-in Heroicons SVG renderer with custom registry lookup (`registry.icons?.[name]`)
- * and a clean geometric fallback glyph for unknown icons.
+ * Built-in SVG icon renderer supporting Filament's `heroicon-o-*`, `heroicon-m-*`, and
+ * `heroicon-s-*` naming conventions, custom registry overrides (`registry.icons?.[name]`),
+ * and a clean geometric fallback glyph for unknown icon names.
  */
 export function FilagoIcon({
   name,
@@ -204,9 +270,11 @@ export function FilagoIcon({
     return <CustomIcon className={className} />;
   }
 
-  const { key, solid } = normalizeIconName(name);
+  const { key, variant } = normalizeIconName(name);
   const paths = HEROICON_PATHS[key];
   const hidden = ariaHidden ?? (!ariaLabel ? true : undefined);
+  const isSolid = variant === 'solid' || variant === 'mini';
+  const fillColor = isSolid && SOLID_FILLABLE.has(key) ? 'currentColor' : 'none';
 
   return (
     <svg
@@ -214,14 +282,16 @@ export function FilagoIcon({
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill="none"
+      fill={fillColor}
+      fillOpacity={fillColor === 'currentColor' ? 0.22 : undefined}
       stroke="currentColor"
-      strokeWidth={solid ? 2 : 1.75}
+      strokeWidth={variant === 'solid' ? 2.1 : variant === 'mini' ? 2 : 1.75}
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className ? `fg-icon ${className}` : 'fg-icon'}
       style={{ flexShrink: 0, display: 'inline-block', verticalAlign: 'middle', ...style }}
       data-icon={name}
+      data-variant={variant}
       aria-label={ariaLabel}
       aria-hidden={hidden}
       role={ariaLabel ? 'img' : undefined}

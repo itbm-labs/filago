@@ -4,6 +4,7 @@
 package filagotest
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -268,8 +269,30 @@ func (h *Harness) MutateCell(req wire.TableCellMutationRequest) *webtest.Respons
 	return h.client.PatchJSON(h.prefix()+"/_table/cell", req)
 }
 
-// FetchRelationTable fetches GET /{panel}/_relation/table for a parent resource's relation manager.
+// FetchRelationTable fetches GET /{panel}/_relation/table for a parent resource's relation manager
+// using a valid HMAC-signed context_token extracted from the parent record's View/Edit page.
 func (h *Harness) FetchRelationTable(resourceSlug, recordKey, relationKey string, extraQuery ...string) *webtest.Response {
+	h.t.Helper()
+	tok := h.relationContextToken(resourceSlug, recordKey, relationKey)
+	if tok == "" {
+		return h.FetchRelationTableRaw(resourceSlug, recordKey, relationKey, extraQuery...)
+	}
+	return h.FetchRelationTableWithToken(tok, extraQuery...)
+}
+
+// FetchRelationTableWithToken fetches GET /{panel}/_relation/table with an explicit signed context_token.
+func (h *Harness) FetchRelationTableWithToken(contextToken string, extraQuery ...string) *webtest.Response {
+	h.t.Helper()
+	u := fmt.Sprintf("%s/_relation/table?context_token=%s", h.prefix(), contextToken)
+	if len(extraQuery) > 0 && extraQuery[0] != "" {
+		u += "&" + strings.TrimPrefix(extraQuery[0], "?")
+	}
+	return h.client.GetJSON(u)
+}
+
+// FetchRelationTableRaw fetches GET /{panel}/_relation/table without a context_token (useful for
+// verifying that unsigned requests are rejected with 403 Forbidden).
+func (h *Harness) FetchRelationTableRaw(resourceSlug, recordKey, relationKey string, extraQuery ...string) *webtest.Response {
 	h.t.Helper()
 	u := fmt.Sprintf("%s/_relation/table?resource=%s&record=%s&relation=%s",
 		h.prefix(),
@@ -281,6 +304,35 @@ func (h *Harness) FetchRelationTable(resourceSlug, recordKey, relationKey string
 		u += "&" + strings.TrimPrefix(extraQuery[0], "?")
 	}
 	return h.client.GetJSON(u)
+}
+
+func (h *Harness) relationContextToken(resourceSlug, recordKey, relationKey string) string {
+	type relTab struct {
+		Key   string            `json:"key"`
+		Table wire.TablePayload `json:"table"`
+	}
+	for _, resp := range []*webtest.Response{
+		h.VisitView(resourceSlug, recordKey),
+		h.VisitEdit(resourceSlug, recordKey),
+	} {
+		if resp == nil || resp.Status != http.StatusOK {
+			continue
+		}
+		var page struct {
+			Props struct {
+				RelationManagers []relTab `json:"relation_managers"`
+			} `json:"props"`
+		}
+		if err := json.Unmarshal([]byte(resp.Body), &page); err != nil {
+			continue
+		}
+		for _, tab := range page.Props.RelationManagers {
+			if tab.Key == relationKey && tab.Table.ContextToken != "" {
+				return tab.Table.ContextToken
+			}
+		}
+	}
+	return ""
 }
 
 // MountAction dispatches POST /{panel}/_action/mount.

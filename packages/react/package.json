@@ -11,7 +11,8 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./styles.css": "./styles/filago.css"
+    "./styles.css": "./styles/filago.css",
+    "./theme.css": "./styles/theme.css"
   },
   "files": [
     "dist",

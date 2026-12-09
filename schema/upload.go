@@ -538,14 +538,69 @@ func sanitizeFilename(name string) string {
 	return base
 }
 
+// CommittedUpload identifies a file newly promoted from temporary staging to final storage
+// so callers can roll back (delete) orphaned files if a subsequent DB transaction fails.
+type CommittedUpload struct {
+	Disk string
+	Path string
+}
+
+// CommittedUploadCleaner is optionally implemented by TempUploadStager (including DiskUploadStager)
+// to delete committed files when a database transaction rolls back.
+type CommittedUploadCleaner interface {
+	DeleteCommitted(ctx context.Context, diskName, path string) error
+}
+
+// DeleteCommitted deletes a previously committed upload from the target disk.
+func (s *DiskUploadStager) DeleteCommitted(ctx context.Context, diskName, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	disk := s.resolveDisk(ctx, diskName)
+	if disk == nil {
+		return nil
+	}
+	return disk.Delete(ctx, path)
+}
+
+// CleanupCommittedUploads deletes all newly committed uploads best-effort (used on DB tx rollback).
+func CleanupCommittedUploads(ctx context.Context, stager TempUploadStager, committed []CommittedUpload) {
+	if len(committed) == 0 || stager == nil {
+		return
+	}
+	cleaner, ok := stager.(CommittedUploadCleaner)
+	if !ok {
+		return
+	}
+	for _, item := range committed {
+		_ = cleaner.DeleteCommitted(ctx, item.Disk, item.Path)
+	}
+}
+
 // CommitUploads recursively walks bp.Nodes() (including nested sections, relationship
 // prefixes, repeaters, and builder blocks), validates per-field upload constraints via
 // UploadInspector when available, promotes every staged FileUpload token to its final
-// destination, and replaces the token with the committed path via EvalContext.Get/Set.
+// destination, rejects unverified/arbitrary file paths, and replaces tokens with committed paths.
 func CommitUploads(ctx context.Context, bp *Blueprint, stager TempUploadStager, ownerID string, state map[string]any) map[string][]string {
+	_, errs := CommitUploadsWithExisting(ctx, bp, stager, ownerID, state, nil)
+	return errs
+}
+
+// CommitUploadsWithExisting behaves like CommitUploads while additionally allowing non-staged
+// file paths that already existed at the corresponding field in existingState (for record updates).
+// Any arbitrary path string (such as "../.env" or another tenant's path) not present in
+// existingState is rejected with a validation error.
+func CommitUploadsWithExisting(
+	ctx context.Context,
+	bp *Blueprint,
+	stager TempUploadStager,
+	ownerID string,
+	state map[string]any,
+	existingState map[string]any,
+) ([]CommittedUpload, map[string][]string) {
 	errs := make(map[string][]string)
 	if bp == nil || state == nil {
-		return errs
+		return nil, errs
 	}
 	rootEC := &EvalContext{
 		Ctx:          ctx,
@@ -553,8 +608,56 @@ func CommitUploads(ctx context.Context, bp *Blueprint, stager TempUploadStager, 
 		State:        state,
 		UploadStager: stager,
 	}
-	commitUploadsWalk(ctx, bp.Nodes(), rootEC, rootEC, stager, ownerID, "", "", errs)
-	return errs
+	var existingEC *EvalContext
+	if existingState != nil {
+		existingEC = &EvalContext{
+			Ctx:   ctx,
+			State: existingState,
+		}
+	}
+	var committed []CommittedUpload
+	commitUploadsWalk(ctx, bp.Nodes(), rootEC, rootEC, existingEC, stager, ownerID, "", "", errs, &committed)
+	if len(errs) > 0 && len(committed) > 0 {
+		CleanupCommittedUploads(ctx, stager, committed)
+		committed = nil
+	}
+	return committed, errs
+}
+
+func collectExistingPaths(existingEC *EvalContext, localPath, fullPath string) map[string]struct{} {
+	out := make(map[string]struct{})
+	if existingEC == nil || existingEC.State == nil {
+		return out
+	}
+	addVal := func(v any) {
+		switch tv := v.(type) {
+		case string:
+			if s := strings.TrimSpace(tv); s != "" {
+				out[s] = struct{}{}
+			}
+		case []string:
+			for _, s := range tv {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out[trimmed] = struct{}{}
+				}
+			}
+		case []any:
+			for _, item := range tv {
+				if s, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						out[trimmed] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if localPath != "" {
+		addVal(existingEC.Get(localPath))
+	}
+	if fullPath != "" && fullPath != localPath {
+		addVal(existingEC.Get(fullPath))
+	}
+	return out
 }
 
 func commitUploadsWalk(
@@ -562,11 +665,13 @@ func commitUploadsWalk(
 	nodes []Node,
 	currEC *EvalContext,
 	rootEC *EvalContext,
+	existingEC *EvalContext,
 	stager TempUploadStager,
 	ownerID string,
 	itemPrefix string,
 	relPrefix string,
 	errs map[string][]string,
+	committed *[]CommittedUpload,
 ) {
 	for _, n := range nodes {
 		if n == nil {
@@ -578,7 +683,7 @@ func commitUploadsWalk(
 				childRel = prefixPathIfNeeded(relPrefix, l.relationship)
 			}
 			if len(l.children) > 0 {
-				commitUploadsWalk(ctx, l.children, currEC, rootEC, stager, ownerID, itemPrefix, childRel, errs)
+				commitUploadsWalk(ctx, l.children, currEC, rootEC, existingEC, stager, ownerID, itemPrefix, childRel, errs, committed)
 			}
 			continue
 		}
@@ -586,7 +691,7 @@ func commitUploadsWalk(
 		f, ok := n.(*Field)
 		if !ok {
 			if children := n.Children(); len(children) > 0 {
-				commitUploadsWalk(ctx, children, currEC, rootEC, stager, ownerID, itemPrefix, relPrefix, errs)
+				commitUploadsWalk(ctx, children, currEC, rootEC, existingEC, stager, ownerID, itemPrefix, relPrefix, errs, committed)
 			}
 			continue
 		}
@@ -602,7 +707,23 @@ func commitUploadsWalk(
 			if containerVal == nil {
 				continue
 			}
+			var existingContainer any
+			if existingEC != nil {
+				existingContainer = existingEC.Get(localPath)
+			}
 			forEachCommitItem(containerVal, func(key string, itemMap map[string]any) {
+				var existingItemEC *EvalContext
+				if existingItemMap := findCommitItemByKey(existingContainer, key); existingItemMap != nil {
+					if f.kind == "builder" {
+						if dataMap, ok := existingItemMap["data"].(map[string]any); ok {
+							existingItemEC = &EvalContext{Ctx: ctx, State: dataMap}
+						} else {
+							existingItemEC = &EvalContext{Ctx: ctx, State: existingItemMap}
+						}
+					} else {
+						existingItemEC = &EvalContext{Ctx: ctx, State: existingItemMap}
+					}
+				}
 				if f.kind == "builder" {
 					blockType, _ := itemMap["type"].(string)
 					block, exists := f.blocksByType[blockType]
@@ -611,12 +732,12 @@ func commitUploadsWalk(
 					}
 					itemState, childItemPrefix := builderItemStateAndPrefix(fullPath, key, itemMap)
 					itemEC := f.itemContextAt(currEC, itemState, localPath)
-					commitUploadsWalk(ctx, block.Children, itemEC, rootEC, stager, ownerID, childItemPrefix, "", errs)
+					commitUploadsWalk(ctx, block.Children, itemEC, rootEC, existingItemEC, stager, ownerID, childItemPrefix, "", errs, committed)
 					return
 				}
 				itemEC := f.itemContextAt(currEC, itemMap, localPath)
 				childItemPrefix := fullPath + "." + key
-				commitUploadsWalk(ctx, f.children, itemEC, rootEC, stager, ownerID, childItemPrefix, "", errs)
+				commitUploadsWalk(ctx, f.children, itemEC, rootEC, existingItemEC, stager, ownerID, childItemPrefix, "", errs, committed)
 			})
 			continue
 		}
@@ -626,21 +747,28 @@ func commitUploadsWalk(
 			if raw == nil {
 				continue
 			}
-			if !hasStagedUploadToken(raw) {
-				continue
+			allowedExisting := collectExistingPaths(existingEC, localPath, fullPath)
+			var inspector UploadInspector
+			var hasInspector bool
+			if stager != nil {
+				inspector, hasInspector = stager.(UploadInspector)
 			}
-			if stager == nil {
-				errs[fullPath] = append(errs[fullPath], "Upload staging is not configured.")
-				continue
-			}
-
-			inspector, hasInspector := stager.(UploadInspector)
 			commitOne := func(token string) (string, error) {
-				if !strings.HasPrefix(token, "up_") {
-					return token, nil
+				trimmed := strings.TrimSpace(token)
+				if trimmed == "" {
+					return "", nil
+				}
+				if !strings.HasPrefix(trimmed, "up_") {
+					if _, ok := allowedExisting[trimmed]; ok {
+						return trimmed, nil
+					}
+					return "", errors.New("Invalid or unauthorized file reference.")
+				}
+				if stager == nil {
+					return "", errors.New("Upload staging is not configured.")
 				}
 				if hasInspector {
-					meta, err := inspector.Inspect(ownerID, token)
+					meta, err := inspector.Inspect(ownerID, trimmed)
 					if err != nil {
 						return "", err
 					}
@@ -648,7 +776,12 @@ func commitUploadsWalk(
 						return "", err
 					}
 				}
-				return stager.Commit(ctx, ownerID, token, disk, directory)
+				finalPath, err := stager.Commit(ctx, ownerID, trimmed, disk, directory)
+				if err != nil {
+					return "", err
+				}
+				*committed = append(*committed, CommittedUpload{Disk: disk, Path: finalPath})
+				return finalPath, nil
 			}
 
 			writeFinal := func(final any) {
@@ -662,6 +795,9 @@ func commitUploadsWalk(
 
 			switch value := raw.(type) {
 			case string:
+				if strings.TrimSpace(value) == "" {
+					continue
+				}
 				final, err := commitOne(value)
 				if err != nil {
 					errs[fullPath] = append(errs[fullPath], err.Error())
@@ -669,42 +805,82 @@ func commitUploadsWalk(
 				}
 				writeFinal(final)
 			case []string:
+				if len(value) == 0 {
+					continue
+				}
 				final := make([]string, 0, len(value))
 				for _, token := range value {
-					committed, err := commitOne(token)
+					committedPath, err := commitOne(token)
 					if err != nil {
 						errs[fullPath] = append(errs[fullPath], err.Error())
 						final = nil
 						break
 					}
-					final = append(final, committed)
+					if committedPath != "" {
+						final = append(final, committedPath)
+					}
 				}
 				if final != nil {
 					writeFinal(final)
 				}
 			case []any:
+				if len(value) == 0 {
+					continue
+				}
 				final := make([]string, 0, len(value))
 				for _, item := range value {
-					token, _ := item.(string)
-					committed, err := commitOne(token)
+					token, ok := item.(string)
+					if !ok {
+						errs[fullPath] = append(errs[fullPath], "Invalid file upload entry.")
+						final = nil
+						break
+					}
+					committedPath, err := commitOne(token)
 					if err != nil {
 						errs[fullPath] = append(errs[fullPath], err.Error())
 						final = nil
 						break
 					}
-					final = append(final, committed)
+					if committedPath != "" {
+						final = append(final, committedPath)
+					}
 				}
 				if final != nil {
 					writeFinal(final)
 				}
+			default:
+				errs[fullPath] = append(errs[fullPath], "Invalid file upload value.")
 			}
 			continue
 		}
 
 		if len(f.children) > 0 {
-			commitUploadsWalk(ctx, f.children, currEC, rootEC, stager, ownerID, itemPrefix, relPrefix, errs)
+			commitUploadsWalk(ctx, f.children, currEC, rootEC, existingEC, stager, ownerID, itemPrefix, relPrefix, errs, committed)
 		}
 	}
+}
+
+func findCommitItemByKey(container any, key string) map[string]any {
+	if container == nil {
+		return nil
+	}
+	switch items := container.(type) {
+	case map[string]any:
+		if m, ok := items[key].(map[string]any); ok {
+			return m
+		}
+	case []any:
+		if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && idx < len(items) {
+			if m, ok := items[idx].(map[string]any); ok {
+				return m
+			}
+		}
+	case []map[string]any:
+		if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && idx < len(items) {
+			return items[idx]
+		}
+	}
+	return nil
 }
 
 func forEachCommitItem(container any, fn func(key string, item map[string]any)) {
@@ -733,24 +909,4 @@ func forEachCommitItem(container any, fn func(key string, item map[string]any)) 
 			}
 		}
 	}
-}
-
-func hasStagedUploadToken(raw any) bool {
-	switch v := raw.(type) {
-	case string:
-		return strings.HasPrefix(v, "up_")
-	case []string:
-		for _, s := range v {
-			if strings.HasPrefix(s, "up_") {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok && strings.HasPrefix(s, "up_") {
-				return true
-			}
-		}
-	}
-	return false
 }

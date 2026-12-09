@@ -490,6 +490,12 @@ func Group(id string, children ...Node) *LayoutNode {
 	return newLayout("group", "group_"+slugifyID(id), "").Schema(children...)
 }
 
+// FusedGroup visually fuses adjacent input fields (e.g., currency + amount or country + phone)
+// into a single contiguous control group, matching Filament v5's FusedGroup layout.
+func FusedGroup(children ...Node) *LayoutNode {
+	return newLayout("fused_group", "fused_group", "").Schema(children...)
+}
+
 // Callout renders a highlighted informational/warning/danger notice block.
 func Callout(heading, body string) *LayoutNode {
 	return newLayout("callout", "callout_"+slugifyID(heading), heading).

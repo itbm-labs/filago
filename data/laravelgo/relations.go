@@ -268,7 +268,10 @@ func (r *RelatedRepository[Parent, Child]) Update(ctx context.Context, record *C
 	if record == nil {
 		return data.ErrNotFound
 	}
-	q, err := r.baseQuery("", "with")
+	if err := r.requireBoundParent(); err != nil {
+		return err
+	}
+	q, err := r.baseQuery(r.parentTenantID(*r.parent), "with")
 	if err != nil {
 		return err
 	}
@@ -426,7 +429,8 @@ func (r *RelatedRepository[Parent, Child]) Reorder(ctx context.Context, column s
 	})
 }
 
-// Attach inserts a join table row linking parent to childKey via model.Attach or model.AttachWith.
+// Attach inserts a join table row linking parent to childKey via model.Attach or model.AttachWith
+// after verifying the child exists within parent's tenant scope.
 // Implements data.PivotRepository[Parent, Child].
 func (r *RelatedRepository[Parent, Child]) Attach(ctx context.Context, parent Parent, childKey string, pivot map[string]any) error {
 	if err := r.requireRelation(); err != nil {
@@ -438,6 +442,14 @@ func (r *RelatedRepository[Parent, Child]) Attach(ctx context.Context, parent Pa
 	parsedKey, ok := parseModelKey(r.childKeyType, childKey)
 	if !ok {
 		return fmt.Errorf("%w: invalid child key %q", data.ErrNotFound, childKey)
+	}
+	tenantID := r.parentTenantID(parent)
+	exists, err := r.directChildQuery(tenantID, "").WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("filago/data/laravelgo: verify attach %s(%s): %w", r.cfg.Relation, childKey, err)
+	}
+	if !exists {
+		return data.ErrNotFound
 	}
 	if len(pivot) > 0 {
 		vals := make(db.Values, len(pivot))
@@ -474,7 +486,8 @@ func (r *RelatedRepository[Parent, Child]) Detach(ctx context.Context, parent Pa
 	return nil
 }
 
-// Sync reconciles parent's join table rows to match childKeys exactly via model.Sync.
+// Sync reconciles parent's join table rows to match childKeys exactly via model.Sync
+// after verifying every child exists within parent's tenant scope.
 // Implements data.PivotRepository[Parent, Child].
 func (r *RelatedRepository[Parent, Child]) Sync(ctx context.Context, parent Parent, childKeys []string) error {
 	if err := r.requireRelation(); err != nil {
@@ -483,11 +496,19 @@ func (r *RelatedRepository[Parent, Child]) Sync(ctx context.Context, parent Pare
 	if !r.isPivotRelation() {
 		return fmt.Errorf("filago/data/laravelgo: Sync requires a belongs_to_many, morph_to_many, or morphed_by_many relation, got %q", r.kind)
 	}
+	tenantID := r.parentTenantID(parent)
 	parsedKeys := make([]any, 0, len(childKeys))
 	for _, key := range childKeys {
 		parsedKey, ok := parseModelKey(r.childKeyType, key)
 		if !ok {
 			return fmt.Errorf("%w: invalid child key %q", data.ErrNotFound, key)
+		}
+		exists, err := r.directChildQuery(tenantID, "").WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
+		if err != nil {
+			return fmt.Errorf("filago/data/laravelgo: verify sync %s(%s): %w", r.cfg.Relation, key, err)
+		}
+		if !exists {
+			return fmt.Errorf("%w: child key %q", data.ErrNotFound, key)
 		}
 		parsedKeys = append(parsedKeys, parsedKey)
 	}

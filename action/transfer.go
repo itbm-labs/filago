@@ -451,6 +451,66 @@ func ExportActionWithColumns(
 		WithRun(dispatch)
 }
 
+// ExportActionWithFormat builds an Export header Action letting users choose both
+// columns and the output format (CSV or XLSX).
+func ExportActionWithFormat(
+	name, label string,
+	cols []wire.SelectOption,
+	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
+) *Action {
+	defaults := make([]string, 0, len(cols))
+	for _, c := range cols {
+		defaults = append(defaults, c.Value)
+	}
+	return New(name).
+		WithLabel(label).
+		WithIcon("heroicon-o-arrow-down-tray").
+		WithColor("gray").
+		AsHeader().
+		WithSchema(schema.NewBlueprint(
+			schema.Select("format").
+				Label("Format").
+				Options(
+					wire.SelectOption{Value: ExportFormatCSV, Label: "CSV (.csv)"},
+					wire.SelectOption{Value: ExportFormatXLSX, Label: "Excel (.xlsx)"},
+				).
+				Default(ExportFormatCSV).
+				Required(),
+			schema.CheckboxList("columns").
+				Label("Columns").
+				HelperText("Choose the columns to include in the export.").
+				Options(cols...).
+				Default(defaults).
+				Required(),
+		)).
+		WithModal(wire.ModalConfig{
+			Heading:     label,
+			Description: "Choose format and columns to export matching records.",
+			Width:       "md",
+			SubmitLabel: "Start Export",
+			CancelLabel: "Cancel",
+		}).
+		WithRun(dispatch)
+}
+
+// Export streams records in either CSV ("csv") or Excel ("xlsx") format into w.
+func Export[T any](
+	ctx context.Context,
+	format string,
+	jobID string,
+	label string,
+	repo data.Repository[T],
+	spec data.QuerySpec,
+	columns []ExportColumn[T],
+	w io.Writer,
+	reporter ProgressReporter,
+) (wire.JobProgressEvent, error) {
+	if strings.EqualFold(strings.TrimSpace(format), ExportFormatXLSX) {
+		return ExportXLSX(ctx, jobID, label, repo, spec, columns, w, reporter)
+	}
+	return ExportCSV(ctx, jobID, label, repo, spec, columns, w, reporter)
+}
+
 // ImportAction builds a standard Filament-style Import header Action with a CSV FileUpload field.
 func ImportAction(name, label string, dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error)) *Action {
 	return New(name).

@@ -338,3 +338,72 @@ func NewAdminPanel(
 		).
 		Plugins(&EnvironmentBannerPlugin{Env: "staging"})
 }
+
+// Workspace represents a tenant workspace in the multi-tenant commerce example.
+type Workspace struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+func (w Workspace) TenantID() string   { return w.ID }
+func (w Workspace) TenantSlug() string { return w.Slug }
+func (w Workspace) TenantName() string { return w.Name }
+
+// WorkspaceTenantProvider resolves path-prefixed workspaces (/admin/{tenant}/...)
+// and enforces per-user membership checks.
+type WorkspaceTenantProvider struct {
+	Workspaces map[string]Workspace // keyed by slug
+	Members    map[string][]string  // userID -> allowed workspace IDs
+}
+
+func (*WorkspaceTenantProvider) SlugParam() string { return "tenant" }
+
+func (p *WorkspaceTenantProvider) ResolveTenant(r *web.Request) (filago.Tenant, error) {
+	slug := r.PathValue("tenant")
+	w, ok := p.Workspaces[slug]
+	if !ok {
+		return nil, data.ErrNotFound
+	}
+	return w, nil
+}
+
+func (p *WorkspaceTenantProvider) UserTenants(_ context.Context, user filago.PanelUser) ([]filago.Tenant, error) {
+	if user == nil {
+		return nil, nil
+	}
+	allowed := make(map[string]struct{})
+	for _, id := range p.Members[user.FilagoID()] {
+		allowed[id] = struct{}{}
+	}
+	var out []filago.Tenant
+	for _, w := range p.Workspaces {
+		if _, ok := allowed[w.ID]; ok {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+func (p *WorkspaceTenantProvider) CanAccessTenant(_ context.Context, user filago.PanelUser, tenantID string) bool {
+	if user == nil {
+		return false
+	}
+	for _, id := range p.Members[user.FilagoID()] {
+		if id == tenantID {
+			return true
+		}
+	}
+	return false
+}
+
+// NewMultiTenantAdminPanel wires the Commerce example panel with a path-prefixed
+// multi-tenant WorkspaceTenantProvider so each workspace isolates orders & customers.
+func NewMultiTenantAdminPanel(
+	orders data.Repository[Order],
+	lineItems data.Repository[LineItem],
+	customers data.Repository[Customer],
+	tenants filago.TenantProvider,
+) *filago.Panel {
+	return NewAdminPanel(orders, lineItems, customers).Tenant(tenants)
+}

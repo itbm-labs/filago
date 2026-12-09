@@ -60,7 +60,7 @@ func MutateCell[T any](
 		}
 	}
 
-	prevCell := col.evaluateCell(record)
+	prevCell := col.evaluateCell(ctx, record)
 
 	if authorizeFn != nil && !authorizeFn(record) {
 		return CellMutationResult{
@@ -132,6 +132,10 @@ func MutateCell[T any](
 		}
 	}
 
+	if tenantID != "" {
+		_ = data.WritePath(&record, "tenant_id", tenantID)
+	}
+
 	if err := repo.Update(ctx, &record); err != nil {
 		return CellMutationResult{
 			Status: http.StatusUnprocessableEntity,
@@ -147,7 +151,7 @@ func MutateCell[T any](
 		Status: http.StatusOK,
 		Response: &wire.TableCellMutationResponse{
 			WireVersion: wire.Version,
-			Cell:        col.evaluateCell(record),
+			Cell:        col.evaluateCell(ctx, record),
 		},
 	}
 }

@@ -3,31 +3,46 @@
 :root {
   --fg-primary-50: #fffbeb;
   --fg-primary-100: #fef3c7;
+  --fg-primary-200: #fde68a;
+  --fg-primary-400: #fbbf24;
   --fg-primary-500: #f59e0b;
   --fg-primary-600: #d97706;
   --fg-primary-700: #b45309;
+  --fg-primary-800: #92400e;
+  --fg-primary-900: #78350f;
+  --fg-primary-950: #451a03;
 
   --fg-danger-50: #fff1f2;
+  --fg-danger-100: #ffe4e6;
   --fg-danger-500: #f43f5e;
   --fg-danger-600: #e11d48;
+  --fg-danger-700: #be123c;
 
   --fg-success-50: #ecfdf5;
+  --fg-success-100: #d1fae5;
   --fg-success-500: #10b981;
   --fg-success-600: #059669;
+  --fg-success-700: #047857;
 
   --fg-warning-50: #fffbeb;
+  --fg-warning-100: #fef3c7;
   --fg-warning-500: #f59e0b;
   --fg-warning-600: #d97706;
+  --fg-warning-700: #b45309;
 
   --fg-info-50: #f0f9ff;
+  --fg-info-100: #e0f2fe;
   --fg-info-500: #0ea5e9;
   --fg-info-600: #0284c7;
+  --fg-info-700: #0369a1;
 
   --fg-gray-50: #fafafa;
   --fg-gray-100: #f4f4f5;
   --fg-gray-200: #e4e4e7;
   --fg-gray-400: #a1a1aa;
+  --fg-gray-500: #71717a;
   --fg-gray-600: #52525b;
+  --fg-gray-700: #3f3f46;
   --fg-gray-800: #27272a;
   --fg-gray-900: #18181b;
   --fg-gray-950: #09090b;
@@ -38,10 +53,13 @@
   --fg-text: #18181b;
   --fg-text-muted: #52525b;
   --fg-radius: 0.75rem;
+  --fg-font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --fg-max-content-width: 84rem;
 }
 
 .dark,
 [data-fg-theme='dark'] {
+  color-scheme: dark;
   --fg-surface: #18181b;
   --fg-surface-muted: #09090b;
   --fg-border: #27272a;
@@ -58,7 +76,7 @@
   min-height: 100vh;
   background-color: var(--fg-surface-muted);
   color: var(--fg-text);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--fg-font-family);
   box-sizing: border-box;
 }
 
@@ -271,7 +289,7 @@
 
 .fg-content {
   padding: 1.5rem;
-  max-width: 84rem;
+  max-width: var(--fg-max-content-width);
   width: 100%;
   margin-inline: auto;
 }
@@ -479,6 +497,7 @@
   border: 1px solid var(--fg-border);
   border-radius: var(--fg-radius);
   padding: 1.25rem;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.04);
 }
 
 .fg-fo-section[data-compact='true'] {
@@ -710,6 +729,26 @@
   cursor: pointer;
 }
 
+.fg-select-trigger-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.fg-select-trigger-btn:disabled {
+  cursor: not-allowed;
+}
+
 .fg-select-values {
   display: flex;
   align-items: center;
@@ -792,7 +831,8 @@
   text-align: start;
 }
 
-.fg-select-option:hover:not(:disabled) {
+.fg-select-option:hover:not(:disabled),
+.fg-select-option[data-active='true']:not(:disabled) {
   background-color: var(--fg-surface-muted);
 }
 
@@ -940,6 +980,22 @@
   border-bottom: 1px solid var(--fg-border);
 }
 
+.fg-editor-link-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.6rem;
+  background-color: var(--fg-surface-muted);
+  border-bottom: 1px solid var(--fg-border);
+}
+
+.fg-editor-link-bar > .fg-fo-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.8125rem;
+}
+
 .fg-toolbar-select {
   width: auto;
   padding: 0.2rem 0.5rem;
@@ -984,6 +1040,34 @@
   min-width: 2.5rem;
 }
 
+.fg-code-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+.fg-code-highlight,
+.fg-code-textarea-overlay {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.fg-code-highlight {
+  pointer-events: none;
+  overflow: hidden;
+  color: var(--fg-text);
+  background: transparent;
+}
+
 .fg-code-textarea {
   flex: 1;
   min-width: 0;
@@ -996,6 +1080,61 @@
   font-size: inherit;
   line-height: 1.5;
   resize: vertical;
+}
+
+.fg-code-textarea-overlay {
+  position: relative;
+  color: transparent;
+  caret-color: var(--fg-text);
+  background: transparent;
+  z-index: 1;
+}
+
+.fg-code-textarea-overlay::selection {
+  background: rgba(245, 158, 11, 0.28);
+  color: transparent;
+}
+
+.fg-tok-keyword {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.fg-tok-string {
+  color: #059669;
+}
+
+.fg-tok-number {
+  color: #0284c7;
+}
+
+.fg-tok-comment {
+  color: var(--fg-text-muted);
+  font-style: italic;
+}
+
+.fg-tok-key {
+  color: #7c3aed;
+}
+
+[data-fg-theme='dark'] .fg-tok-keyword,
+.dark .fg-tok-keyword {
+  color: #fbbf24;
+}
+
+[data-fg-theme='dark'] .fg-tok-string,
+.dark .fg-tok-string {
+  color: #34d399;
+}
+
+[data-fg-theme='dark'] .fg-tok-number,
+.dark .fg-tok-number {
+  color: #38bdf8;
+}
+
+[data-fg-theme='dark'] .fg-tok-key,
+.dark .fg-tok-key {
+  color: #c4b5fd;
 }
 
 /* File Upload */
@@ -1136,9 +1275,205 @@
 
 .fg-tablist {
   display: flex;
-  gap: 0.45rem;
+  gap: 0.35rem;
   flex-wrap: wrap;
   margin-bottom: 1rem;
+  border-bottom: 1px solid var(--fg-border);
+  padding-bottom: 0.45rem;
+}
+
+.fg-tabs-uncontained > .fg-tablist {
+  margin-bottom: 0.75rem;
+}
+
+.fg-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-text-muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.fg-tab-btn:hover {
+  background-color: var(--fg-surface-muted);
+  color: var(--fg-text);
+}
+
+.fg-tab-btn[data-active='true'] {
+  background-color: var(--fg-primary-50);
+  color: var(--fg-primary-700);
+  border-color: var(--fg-primary-200);
+  font-weight: 600;
+}
+
+[data-fg-theme='dark'] .fg-tab-btn[data-active='true'],
+.dark .fg-tab-btn[data-active='true'] {
+  background-color: rgba(245, 158, 11, 0.16);
+  color: var(--fg-primary-400);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+/* Fused Group */
+.fg-fused-group {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
+}
+
+.fg-fused-group-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.fg-fused-group-item .fg-fo-input,
+.fg-fused-group-item .fg-input-group {
+  border-radius: 0;
+}
+
+.fg-fused-group-item + .fg-fused-group-item {
+  margin-inline-start: -1px;
+}
+
+.fg-fused-group-item:first-child .fg-fo-input,
+.fg-fused-group-item:first-child .fg-input-group {
+  border-start-start-radius: 0.5rem;
+  border-end-start-radius: 0.5rem;
+}
+
+.fg-fused-group-item:last-child .fg-fo-input,
+.fg-fused-group-item:last-child .fg-input-group {
+  border-start-end-radius: 0.5rem;
+  border-end-end-radius: 0.5rem;
+}
+
+.fg-fused-group-item:focus-within {
+  position: relative;
+  z-index: 2;
+}
+
+/* Custom Calendar DatePicker */
+.fg-datepicker {
+  position: relative;
+}
+
+.fg-datepicker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+  text-align: start;
+}
+
+.fg-calendar-popover {
+  position: absolute;
+  inset-inline-start: 0;
+  margin-top: 0.35rem;
+  width: min(19.5rem, calc(100vw - 2rem));
+  padding: 0.85rem;
+  z-index: 45;
+  box-shadow: 0 14px 32px rgba(9, 9, 11, 0.18);
+}
+
+.fg-calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+
+.fg-calendar-month {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.fg-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.2rem;
+}
+
+.fg-calendar-weekday {
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--fg-text-muted);
+  padding: 0.2rem 0;
+}
+
+.fg-calendar-day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--fg-text);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.fg-calendar-day:hover:not(:disabled) {
+  background-color: var(--fg-surface-muted);
+}
+
+.fg-calendar-day[data-selected='true'] {
+  background-color: var(--fg-primary-600);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.fg-calendar-day:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.fg-calendar-time {
+  margin-top: 0.65rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--fg-border);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fg-calendar-footer {
+  margin-top: 0.65rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--fg-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+/* TableSelect & ModalTableSelect */
+.fg-table-select {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.fg-table-select-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fg-modal-table-select {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
 .fg-wizard-steps {
@@ -1384,6 +1719,7 @@
   border: 1px solid var(--fg-border);
   border-radius: var(--fg-radius);
   overflow: visible;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.04);
 }
 
 .fg-ta-toolbar {
@@ -1591,6 +1927,29 @@
   font-size: 0.875rem;
   gap: 0.75rem;
   flex-wrap: wrap;
+}
+
+.fg-pagination {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.fg-pagination-page {
+  min-width: 2rem;
+  justify-content: center;
+  padding-inline: 0.5rem;
+}
+
+.fg-pagination-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  color: var(--fg-text-muted);
+  font-size: 0.8125rem;
+  user-select: none;
 }
 
 .fg-filters-popover {
@@ -1992,14 +2351,36 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 0.4rem;
   padding: 0.55rem 0.75rem;
   border-radius: 0.5rem;
   border: 1px solid var(--fg-border);
   background-color: var(--fg-surface);
   color: var(--fg-text);
+  text-align: start;
+}
+
+.fg-search-item-trigger {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
   text-align: start;
+}
+
+.fg-search-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--fg-border);
 }
 
 .fg-search-item[data-active='true'] {
@@ -2208,6 +2589,26 @@
   font-size: 0.8125rem;
 }
 
+.fg-chart-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.65rem;
+  margin-bottom: 0.5rem;
+  border-radius: 0.45rem;
+  background-color: var(--fg-gray-900);
+  color: #fafafa;
+  font-size: 0.75rem;
+  font-weight: 500;
+  box-shadow: 0 6px 16px rgba(9, 9, 11, 0.22);
+}
+
+[data-fg-theme='dark'] .fg-chart-tooltip,
+.dark .fg-chart-tooltip {
+  background-color: var(--fg-gray-800);
+  border: 1px solid var(--fg-border);
+}
+
 .fg-skeleton-line {
   background-color: var(--fg-surface-muted);
   border-radius: 0.375rem;
@@ -2240,6 +2641,24 @@
   font-size: 0.875rem;
 }
 
+.fg-qr-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem;
+  background-color: #ffffff;
+  border: 1px solid var(--fg-border);
+  border-radius: 0.65rem;
+  align-self: center;
+}
+
+.fg-qr-code {
+  display: block;
+  width: 11.5rem;
+  height: 11.5rem;
+  image-rendering: pixelated;
+}
+
 .fg-recovery-codes {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
@@ -2255,7 +2674,7 @@
   font-size: 0.8125rem;
 }
 
-/* Accessibility Utility */
+/* Accessibility Utility & Consistent Keyboard Focus Rings */
 .fg-sr-only {
   position: absolute;
   width: 1px;
@@ -2266,6 +2685,20 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border-width: 0;
+}
+
+.fg-ac-btn:focus-visible,
+.fg-nav-link:focus-visible,
+.fg-tab-btn:focus-visible,
+.fg-dropdown > summary:focus-visible,
+.fg-dropdown-item:focus-visible,
+.fg-ta-sort-btn:focus-visible,
+.fg-upload-dropzone:focus-visible,
+.fg-calendar-day:focus-visible,
+.fg-select-trigger-btn:focus-visible,
+.fg-search-item-trigger:focus-visible {
+  outline: 2px solid var(--fg-primary-500);
+  outline-offset: 2px;
 }
 
 /* ============================================================================

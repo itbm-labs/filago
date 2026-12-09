@@ -91,3 +91,44 @@ func TestCommerceExampleEndToEnd(t *testing.T) {
 	// 6. Global search finds INV-1002.
 	ft.GlobalSearch("1002").AssertOK().AssertJSONPath("0.title", "INV-1002")
 }
+
+func TestCommerceMultiTenantIsolation(t *testing.T) {
+	orders := data.NewMemoryRepository(data.MemoryConfig[commerce.Order]{
+		KeyOf:    func(o commerce.Order) string { return o.ID },
+		TenantOf: func(o commerce.Order) string { return o.TenantID },
+	},
+		commerce.Order{ID: "ord_a1", TenantID: "ws_acme", Number: "ACME-001", Status: commerce.StatusPaid, TotalCents: 15000},
+		commerce.Order{ID: "ord_g1", TenantID: "ws_globex", Number: "GLOB-001", Status: commerce.StatusPending, TotalCents: 25000},
+	)
+	lineItems := data.NewMemoryRepository(data.MemoryConfig[commerce.LineItem]{
+		KeyOf: func(i commerce.LineItem) string { return i.ID },
+	})
+	customers := data.NewMemoryRepository(data.MemoryConfig[commerce.Customer]{
+		KeyOf:    func(c commerce.Customer) string { return c.ID },
+		TenantOf: func(c commerce.Customer) string { return c.TenantID },
+	})
+
+	tenants := &commerce.WorkspaceTenantProvider{
+		Workspaces: map[string]commerce.Workspace{
+			"acme":   {ID: "ws_acme", Slug: "acme", Name: "Acme Corp"},
+			"globex": {ID: "ws_globex", Slug: "globex", Name: "Globex Inc"},
+		},
+		Members: map[string][]string{
+			"usr_admin": {"ws_acme"},
+		},
+	}
+
+	panel := commerce.NewMultiTenantAdminPanel(orders, lineItems, customers, tenants)
+	ft := filagotest.New(t, panel).ActingAs(demoAdmin{})
+
+	// Allowed workspace only sees Acme's order.
+	ft.Tenant("acme")
+	acmeOrders := ft.VisitResource("orders")
+	filagotest.AssertTableTotal(t, acmeOrders, 1)
+	filagotest.AssertCanSeeTableRecords(t, acmeOrders, "ord_a1")
+	filagotest.AssertCanNotSeeTableRecords(t, acmeOrders, "ord_g1")
+
+	// Unauthorized workspace is blocked with 403 Forbidden.
+	ft.Tenant("globex")
+	ft.VisitResource("orders").AssertForbidden()
+}

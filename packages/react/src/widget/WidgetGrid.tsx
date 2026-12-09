@@ -118,6 +118,12 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
   const datasets = chart.datasets ?? [];
   const labels = chart.labels ?? [];
   const type = chart.type ?? 'line';
+  const [hovered, setHovered] = React.useState<{
+    label: string;
+    series?: string;
+    value: string;
+    color: string;
+  } | null>(null);
 
   // Pie / Doughnut chart
   if (type === 'pie' || type === 'doughnut') {
@@ -132,57 +138,88 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
     let angle = 0;
     return (
       <div className="fg-chart-pie-wrap" data-chart-type={type}>
-        <svg viewBox="0 0 220 210" width={220} height={210} role="img" aria-label={title}>
-          {total <= 0 ? (
-            <circle cx={cx} cy={cy} r={outerR} fill="var(--fg-surface-muted)" />
-          ) : values.filter((v) => v > 0).length === 1 ? (
-            (() => {
-              const idx = values.findIndex((v) => v > 0);
-              const fill = CHART_PALETTE[idx % CHART_PALETTE.length];
-              return (
-                <g>
-                  <circle cx={cx} cy={cy} r={outerR} fill={fill}>
-                    <title>{`${labels[idx] ?? idx}: ${values[idx]} (100%)`}</title>
-                  </circle>
-                  {innerR > 0 && <circle cx={cx} cy={cy} r={innerR} fill="var(--fg-surface)" />}
-                </g>
-              );
-            })()
-          ) : (
-            values.map((val, idx) => {
-              if (val <= 0) return null;
-              const sweep = (val / total) * 360;
-              const start = angle;
-              const end = angle + sweep;
-              angle = end;
-              const pct = ((val / total) * 100).toFixed(1);
-              const fill = CHART_PALETTE[idx % CHART_PALETTE.length];
-              return (
-                <path
-                  key={`${labels[idx] ?? idx}-${idx}`}
-                  d={buildArcSlicePath(cx, cy, outerR, innerR, start, end)}
-                  fill={fill}
-                  stroke="var(--fg-surface)"
-                  strokeWidth={1.5}
-                >
-                  <title>{`${labels[idx] ?? `Slice ${idx + 1}`}: ${val} (${pct}%)`}</title>
-                </path>
-              );
-            })
+        <div style={{ position: 'relative' }}>
+          <svg viewBox="0 0 220 210" width={220} height={210} role="img" aria-label={title}>
+            {total <= 0 ? (
+              <circle cx={cx} cy={cy} r={outerR} fill="var(--fg-surface-muted)" />
+            ) : values.filter((v) => v > 0).length === 1 ? (
+              (() => {
+                const idx = values.findIndex((v) => v > 0);
+                const fill = CHART_PALETTE[idx % CHART_PALETTE.length];
+                return (
+                  <g>
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={outerR}
+                      fill={fill}
+                      onMouseEnter={() =>
+                        setHovered({
+                          label: labels[idx] ?? `Item ${idx + 1}`,
+                          value: `${values[idx]} (100%)`,
+                          color: fill,
+                        })
+                      }
+                      onMouseLeave={() => setHovered(null)}
+                    >
+                      <title>{`${labels[idx] ?? idx}: ${values[idx]} (100%)`}</title>
+                    </circle>
+                    {innerR > 0 && <circle cx={cx} cy={cy} r={innerR} fill="var(--fg-surface)" />}
+                  </g>
+                );
+              })()
+            ) : (
+              values.map((val, idx) => {
+                if (val <= 0) return null;
+                const sweep = (val / total) * 360;
+                const start = angle;
+                const end = angle + sweep;
+                angle = end;
+                const pct = ((val / total) * 100).toFixed(1);
+                const fill = CHART_PALETTE[idx % CHART_PALETTE.length];
+                return (
+                  <path
+                    key={`${labels[idx] ?? idx}-${idx}`}
+                    d={buildArcSlicePath(cx, cy, outerR, innerR, start, end)}
+                    fill={fill}
+                    stroke="var(--fg-surface)"
+                    strokeWidth={1.5}
+                    style={{ cursor: 'pointer' }}
+                    onMouseEnter={() =>
+                      setHovered({
+                        label: labels[idx] ?? `Slice ${idx + 1}`,
+                        value: `${val} (${pct}%)`,
+                        color: fill,
+                      })
+                    }
+                    onMouseLeave={() => setHovered(null)}
+                  >
+                    <title>{`${labels[idx] ?? `Slice ${idx + 1}`}: ${val} (${pct}%)`}</title>
+                  </path>
+                );
+              })
+            )}
+            {type === 'doughnut' && (
+              <text
+                x={cx}
+                y={cy + 5}
+                textAnchor="middle"
+                fill="var(--fg-text)"
+                fontSize="16"
+                fontWeight="700"
+              >
+                {total}
+              </text>
+            )}
+          </svg>
+          {hovered && (
+            <div className="fg-chart-tooltip" role="status">
+              <span className="fg-color-dot" style={{ backgroundColor: hovered.color }} />
+              <span>{hovered.label}:</span>
+              <strong>{hovered.value}</strong>
+            </div>
           )}
-          {type === 'doughnut' && (
-            <text
-              x={cx}
-              y={cy + 5}
-              textAnchor="middle"
-              fill="var(--fg-text)"
-              fontSize="16"
-              fontWeight="700"
-            >
-              {total}
-            </text>
-          )}
-        </svg>
+        </div>
 
         <ul className="fg-chart-pie-legend">
           {values.map((val, idx) => {
@@ -231,7 +268,15 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
   });
 
   return (
-    <div data-chart-type={type}>
+    <div data-chart-type={type} style={{ position: 'relative' }}>
+      {hovered && (
+        <div className="fg-chart-tooltip" role="status">
+          <span className="fg-color-dot" style={{ backgroundColor: hovered.color }} />
+          {hovered.series && <span>{hovered.series} · </span>}
+          <span>{hovered.label}:</span>
+          <strong>{hovered.value}</strong>
+        </div>
+      )}
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
@@ -287,6 +332,16 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
                         height={rectH}
                         rx={3}
                         fill={color}
+                        style={{ cursor: 'pointer' }}
+                        onMouseEnter={() =>
+                          setHovered({
+                            series: ds.label,
+                            label: labels[idx] ?? String(idx + 1),
+                            value: String(val),
+                            color,
+                          })
+                        }
+                        onMouseLeave={() => setHovered(null)}
                       >
                         <title>{`${ds.label} (${labels[idx] ?? idx}): ${val}`}</title>
                       </rect>
@@ -330,7 +385,25 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
                   />
                 )}
                 {coords.map((pt) => (
-                  <circle key={pt.idx} cx={pt.x} cy={pt.y} r={3.5} fill={color} stroke="var(--fg-surface)" strokeWidth={1.5}>
+                  <circle
+                    key={pt.idx}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={4}
+                    fill={color}
+                    stroke="var(--fg-surface)"
+                    strokeWidth={1.5}
+                    style={{ cursor: 'pointer' }}
+                    onMouseEnter={() =>
+                      setHovered({
+                        series: ds.label,
+                        label: labels[pt.idx] ?? String(pt.idx + 1),
+                        value: String(pt.val),
+                        color,
+                      })
+                    }
+                    onMouseLeave={() => setHovered(null)}
+                  >
                     <title>{`${ds.label} (${labels[pt.idx] ?? pt.idx}): ${pt.val}`}</title>
                   </circle>
                 ))}

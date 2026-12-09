@@ -836,3 +836,8 @@ func RepeatableEntry(path string, itemSchema ...Node) *Entry {
 func CustomEntry(path, component string) *Entry {
 	return newEntry("custom_entry", path).Prop("component", component)
 }
+
+// ViewEntry is a Filament-compatible alias for CustomEntry rendering a registered custom component.
+func ViewEntry(path, component string) *Entry {
+	return CustomEntry(path, component)
+}

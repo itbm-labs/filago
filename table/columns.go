@@ -1,12 +1,15 @@
 package table
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"reflect"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.laravel.com/storage"
 
 	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/schema"
@@ -628,7 +631,7 @@ func (c *Column) toWire(visible bool, hiddenColumns map[string]bool, hiddenOut *
 	}
 }
 
-func (c *Column) evaluateCell(record any) wire.CellValue {
+func (c *Column) evaluateCell(ctx context.Context, record any) wire.CellValue {
 	val, _ := data.ReadPath(record, c.key)
 	cell := wire.CellValue{Value: val}
 	setExtra := func(k string, v any) {
@@ -671,15 +674,28 @@ func (c *Column) evaluateCell(record any) wire.CellValue {
 		formatted = fmt.Sprint(val)
 	}
 
-	// Image list overflow metadata when LimitImages is configured on slice values.
+	// Image list overflow metadata and Disk URL resolution for ImageColumn.
 	if c.kind == "image" && !isEmpty {
+		diskName, _ := c.props["disk"].(string)
 		if imgs, isSlice := extractSliceStrings(val); isSlice && len(imgs) > 0 {
+			if diskName != "" {
+				resolved := make([]string, len(imgs))
+				for i, p := range imgs {
+					resolved[i] = resolveDiskImageURL(ctx, diskName, p)
+				}
+				imgs = resolved
+			}
 			if c.limitImages > 0 && len(imgs) > c.limitImages {
 				setExtra("images", imgs[:c.limitImages])
 				setExtra("remaining_count", len(imgs)-c.limitImages)
 			} else {
 				setExtra("images", imgs)
 			}
+			if len(imgs) > 0 && c.formatFn == nil {
+				formatted = imgs[0]
+			}
+		} else if diskName != "" && formatted != "" && c.formatFn == nil {
+			formatted = resolveDiskImageURL(ctx, diskName, formatted)
 		}
 	}
 
@@ -752,6 +768,34 @@ func (c *Column) evaluateCell(record any) wire.CellValue {
 	}
 
 	return cell
+}
+
+func resolveDiskImageURL(ctx context.Context, diskName, raw string) (resolved string) {
+	resolved = raw
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" ||
+		strings.HasPrefix(trimmed, "http://") ||
+		strings.HasPrefix(trimmed, "https://") ||
+		strings.HasPrefix(trimmed, "data:") ||
+		strings.HasPrefix(trimmed, "/") {
+		return raw
+	}
+	if ctx == nil {
+		return raw
+	}
+	defer func() {
+		if recover() != nil {
+			resolved = raw
+		}
+	}()
+	disk := storage.Use(diskName)
+	if disk == nil {
+		return raw
+	}
+	if link, err := disk.URL(ctx, trimmed); err == nil && link != "" {
+		return link
+	}
+	return raw
 }
 
 func isEmptyCellValue(val any) bool {

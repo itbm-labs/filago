@@ -51,7 +51,9 @@ func (*AuditPlugin) Boot(p *filago.Panel) error { return nil }
 Available built-in shell Render Hook slots:
 - `panels::topbar.start`, `panels::topbar.end`
 - `panels::sidebar.nav.start`, `panels::sidebar.nav.end`
+- `panels::page.start`, `panels::page.end`
 - `panels::content.start`, `panels::content.end`
+- `panels::footer`
 
 ## Frontend Extensibility (`@filago/react`)
 
@@ -74,13 +76,14 @@ export const registry = createFilagoReactApp({
 ```
 
 - Access the active registry with `useFilagoRegistry()` and the SPA router with `useFilagoRouter()`.
-- Render built-in Heroicons or registered custom icons with `<FilagoIcon name="heroicon-o-home" />`.
+- Render built-in geometric SVG icons (outline & solid/mini variants) or registered custom icons with `<FilagoIcon name="heroicon-o-home" />`.
 
-### Dynamic Themes, Dark Mode, Responsive Shell & RTL / i18n
+### Dynamic Themes, Branding, Dark Mode, Responsive Shell & RTL / i18n
 
-- `PanelLayout` dynamically applies `panel.colors` via `buildThemeVariables(...)` onto CSS custom properties, supports `"system"` (tracking `prefers-color-scheme`), `"light"`, and `"dark"` modes with interactive toggling, provides a responsive mobile drawer, renders global flash toasts, and displays the unread notification bell counter.
-- Set `panel.Locale("ar", "rtl")` to mirror the entire shell via `dir="rtl"` and CSS logical properties.
-- Set `panel.ViteTheme("resources/css/admin-theme.css")` and override `--fg-primary-*` Tailwind v4 `@theme` variables in your Vite stylesheet.
+- `PanelLayout` dynamically applies `panel.colors` via `buildThemeVariables(...)` onto full 50–950 CSS custom properties, honors `DarkModeBrandLogo`, `BrandLogoHeight`, `Font`, `MaxContentWidth`, `Topbar(false)`, `Navigation(false)`, `GlobalSearchKeyBindings`, and `UnsavedChangesAlerts` (blocking both browser reload and SPA router transitions), supports `"system"` (tracking `prefers-color-scheme` and syncing `document.documentElement.classList.toggle('dark', ...)`), `"light"`, and `"dark"` modes, provides a responsive mobile drawer, renders per-toast-timed global flash notifications, and displays the unread notification bell counter.
+- Set `panel.Locale("ar", "rtl")` to mirror the entire shell via `dir="rtl"` and CSS logical properties, and provide translated server + UI strings via `panel.Translator(...)` or `panel.Translations(locale, messages)`.
+- Set `panel.ViteTheme("resources/css/admin-theme.css")`, scaffold a panel theme with `laravel make:filago-theme <panel>`, and import `@filago/react/theme.css` (Tailwind CSS v4 `@theme` design tokens) alongside `@filago/react/styles.css`.
+- See `examples/commerce` (`NewMultiTenantAdminPanel`) for a complete multi-tenant panel with cross-tenant isolation tests.
 
 ## Standalone Tables & Schemas
 

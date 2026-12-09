@@ -2,28 +2,55 @@ package schema
 
 import (
 	"context"
+	"fmt"
 	"strings"
+
+	"github.com/itbm-labs/filago/wire"
 )
+
+// TranslateFunc looks up a localized message by key with optional placeholder substitutions
+// (e.g. ":attribute", ":min") and returns fallback when no translation matches.
+type TranslateFunc func(key, fallback string, params map[string]any) string
+
+// RelationshipOptionsFunc resolves selectable options for a Field.Relationship(name, titleAttr)
+// field dynamically against the host Panel or repository layer.
+type RelationshipOptionsFunc func(ec *EvalContext, relation, titleAttr, search string, limit int) ([]wire.SelectOption, error)
 
 // EvalContext is allocated per HTTP request and passed to every dynamic closure.
 // Never store or share EvalContext across concurrent requests.
 type EvalContext struct {
-	Ctx          context.Context
-	Operation    string // Full mounted chain, e.g., "edit", "create", "edit.createOption"
-	PanelID      string
-	TenantID     string
-	UserID       string
-	RecordKey    string
-	Locale       string
-	Record       any // Typed record accessible via schema.RecordAs[T](ec)
-	State        map[string]any
-	Dirty        map[string]struct{}
-	Mutations    map[string]any // Captures ec.Set(...) calls to compute reactive state_patch
-	Parent       *EvalContext   // Enclosing EvalContext for repeater/builder/infolist items (enables "../" paths)
-	UploadStager TempUploadStager
+	Ctx                     context.Context
+	Operation               string // Full mounted chain, e.g., "edit", "create", "edit.createOption"
+	PanelID                 string
+	TenantID                string
+	UserID                  string
+	RecordKey               string
+	Locale                  string
+	Record                  any // Typed record accessible via schema.RecordAs[T](ec)
+	State                   map[string]any
+	Dirty                   map[string]struct{}
+	Mutations               map[string]any // Captures ec.Set(...) calls to compute reactive state_patch
+	Parent                  *EvalContext   // Enclosing EvalContext for repeater/builder/infolist items (enables "../" paths)
+	UploadStager            TempUploadStager
+	Translate               TranslateFunc
+	LoadRelationshipOptions RelationshipOptionsFunc
 
 	currentPath       string
 	itemContainerPath string
+}
+
+// T resolves a localized message via ec.Translate (falling back to fallback with :param replacement).
+func (ec *EvalContext) T(key, fallback string, params map[string]any) string {
+	if ec != nil && ec.Translate != nil {
+		if translated := ec.Translate(key, fallback, params); translated != "" {
+			return translated
+		}
+	}
+	out := fallback
+	for k, v := range params {
+		out = strings.ReplaceAll(out, ":"+k, fmt.Sprint(v))
+	}
+	return out
 }
 
 // NewEvalContext initializes a per-request EvalContext with non-nil maps.

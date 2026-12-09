@@ -163,9 +163,28 @@ func (w *ChartWidget) WithPollInterval(interval string) *ChartWidget {
 
 func (w *ChartWidget) Data(ctx context.Context, filters map[string]any) (any, error) {
 	if w.fetch == nil {
-		return wire.ChartPayload{}, nil
+		return wire.ChartPayload{
+			Labels:   []string{},
+			Datasets: []wire.ChartDataset{},
+		}, nil
 	}
-	return w.fetch(ctx, filters)
+	payload, err := w.fetch(ctx, filters)
+	if err != nil {
+		return wire.ChartPayload{}, err
+	}
+	if payload.Labels == nil {
+		payload.Labels = []string{}
+	}
+	if payload.Datasets == nil {
+		payload.Datasets = []wire.ChartDataset{}
+	} else {
+		for i := range payload.Datasets {
+			if payload.Datasets[i].Data == nil {
+				payload.Datasets[i].Data = []float64{}
+			}
+		}
+	}
+	return payload, nil
 }
 
 // TableWidget embeds a full Filago Table directly inside a Dashboard or Resource page.

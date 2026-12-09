@@ -10,13 +10,16 @@ import type {
 } from '@filago/core';
 import { useFilagoRegistry, useFilagoRouter } from '../registry.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { useDetailsOutsideClose, useFocusTrap, useOutsideClick } from '../utils/a11y.js';
 import {
   copyTextToClipboard,
   parsePollIntervalMs,
   renderSafeMarkdown,
   resolveResponsiveCount,
   semanticColorText,
+  translateUI,
 } from '../utils/helpers.js';
+import { sanitizeHtml } from '../utils/sanitize.js';
 import { SchemaRenderer } from '../schema/SchemaRenderer.js';
 
 export interface TableActionClickOptions {
@@ -25,9 +28,11 @@ export interface TableActionClickOptions {
 
 export interface TableRendererProps {
   table: TablePayload;
+  translations?: Record<string, string>;
   onSearchChange?: (search: string) => void;
   onTabChange?: (tabKey: string) => void;
   onSortChange?: (column: string, direction: 'asc' | 'desc') => void;
+  onSortClear?: () => void;
   onRemoveIndicator?: (removeKey: string) => void;
   onPageChange?: (page: number) => void;
   onPerPageChange?: (perPage: number) => void;
@@ -56,8 +61,22 @@ function deriveHiddenColumns(table: TablePayload): string[] {
       if (c.children?.length) walk(c.children);
     }
   };
-  walk(table.columns);
+  walk(table.columns ?? []);
   return Array.from(hidden);
+}
+
+function buildPaginationPages(current: number, totalPages: number): Array<number | 'ellipsis'> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(totalPages - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < totalPages - 1) pages.push('ellipsis');
+  pages.push(totalPages);
+  return pages;
 }
 
 function collectToggleableColumns(cols: TableColumn[]): TableColumn[] {
@@ -315,9 +334,11 @@ function ActionButtonOrGroup({
 
 export function TableRenderer({
   table,
+  translations,
   onSearchChange,
   onTabChange,
   onSortChange,
+  onSortClear,
   onRemoveIndicator,
   onPageChange,
   onPerPageChange,
@@ -335,21 +356,69 @@ export function TableRenderer({
   const registry = useFilagoRegistry();
   const router = useFilagoRouter();
 
+  const safeColumns = table.columns ?? [];
+  const safeRows = table.rows ?? [];
+
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [selectAllAcross, setSelectAllAcross] = useState(false);
   const [searchDraft, setSearchDraft] = useState(table.query.search ?? '');
   const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => deriveHiddenColumns(table));
+  const [columnOrder, setColumnOrder] = useState<string[]>(() => {
+    const defaults = safeColumns.map((c) => c.key);
+    if (typeof window === 'undefined' || !table.reorderable_columns) return defaults;
+    try {
+      const saved = window.localStorage.getItem(`fg_col_order_${table.table_id}`);
+      if (saved) {
+        const parsed = JSON.parse(saved) as unknown;
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((k): k is string => typeof k === 'string' && defaults.includes(k));
+          const missing = defaults.filter((k) => !valid.includes(k));
+          return [...valid, ...missing];
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return defaults;
+  });
   const [filterDraft, setFilterDraft] = useState<Record<string, unknown>>(
     () => table.query.filters ?? {},
   );
   const [filterOpen, setFilterOpen] = useState(false);
-  const [orderedRows, setOrderedRows] = useState<TableRow[]>(table.rows);
+  const [orderedRows, setOrderedRows] = useState<TableRow[]>(safeRows);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [expandedPanels, setExpandedPanels] = useState<Record<string, boolean>>({});
 
+  const columnsMenuRef = useRef<HTMLDetailsElement | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const filterModalRef = useRef<HTMLDivElement | null>(null);
+
+  useDetailsOutsideClose(columnsMenuRef);
+
+  const filterLayout = table.filters_schema?.layout ?? 'dropdown';
+  useOutsideClick(
+    filterPopoverRef,
+    () => setFilterOpen(false),
+    filterOpen && filterLayout === 'dropdown',
+  );
+  useFocusTrap(filterModalRef, filterOpen && filterLayout === 'modal');
+
   useEffect(() => {
-    setOrderedRows(table.rows);
+    if (!filterOpen || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setFilterOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [filterOpen]);
+
+  useEffect(() => {
+    setOrderedRows(table.rows ?? []);
   }, [table.rows]);
 
   useEffect(() => {
@@ -368,6 +437,16 @@ export function TableRenderer({
     setHiddenColumns(deriveHiddenColumns(table));
   }, [hiddenKeySig, table.table_id]);
 
+  const columnKeySig = useMemo(() => safeColumns.map((c) => c.key).join('|'), [safeColumns]);
+  useEffect(() => {
+    const keys = safeColumns.map((c) => c.key);
+    setColumnOrder((prev) => {
+      const valid = prev.filter((k) => keys.includes(k));
+      const missing = keys.filter((k) => !valid.includes(k));
+      return [...valid, ...missing];
+    });
+  }, [columnKeySig]);
+
   // Table polling support
   useEffect(() => {
     const ms = parsePollIntervalMs(table.poll_interval);
@@ -383,8 +462,23 @@ export function TableRenderer({
     else router.visit(url);
   };
 
-  const toggleableColumns = useMemo(() => collectToggleableColumns(table.columns), [table.columns]);
-  const visibleColumns = table.columns.filter((c) => !hiddenColumns.includes(c.key));
+  const orderedColumns = useMemo(() => {
+    if (!table.reorderable_columns) return safeColumns;
+    const byKey = new Map(safeColumns.map((c) => [c.key, c]));
+    const ordered: TableColumn[] = [];
+    for (const k of columnOrder) {
+      const col = byKey.get(k);
+      if (col) {
+        ordered.push(col);
+        byKey.delete(k);
+      }
+    }
+    for (const col of byKey.values()) ordered.push(col);
+    return ordered;
+  }, [safeColumns, columnOrder, table.reorderable_columns]);
+
+  const toggleableColumns = useMemo(() => collectToggleableColumns(orderedColumns), [orderedColumns]);
+  const visibleColumns = orderedColumns.filter((c) => !hiddenColumns.includes(c.key));
   const hasBulk = Boolean(table.bulk_actions && table.bulk_actions.length > 0);
   const isReorderable = Boolean(table.reorderable?.enabled);
   const totalRecords = table.pagination.total ?? orderedRows.length;
@@ -455,6 +549,24 @@ export function TableRenderer({
         : [...hiddenColumns, colKey];
     setHiddenColumns(next);
     onHiddenColumnsChange?.(next);
+  };
+
+  const moveColumn = (colKey: string, direction: -1 | 1) => {
+    const current = orderedColumns.map((c) => c.key);
+    const idx = current.indexOf(colKey);
+    const target = idx + direction;
+    if (idx < 0 || target < 0 || target >= current.length) return;
+    const next = [...current];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    setColumnOrder(next);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(`fg_col_order_${table.table_id}`, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const renderCell = (col: TableColumn, row: TableRow): React.ReactNode => {
@@ -716,7 +828,7 @@ export function TableRenderer({
         />
       );
     } else if (col.props?.html && text) {
-      main = <div dangerouslySetInnerHTML={{ __html: text }} />;
+      main = <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(text) }} />;
     } else if (safeCell.badge_color || col.props?.badge) {
       main = (
         <span className="fg-ta-badge" data-color={safeCell.badge_color ?? 'gray'}>
@@ -800,7 +912,6 @@ export function TableRenderer({
 
   const filterSchema = table.filters_schema;
   const hasFilters = Boolean(filterSchema && filterSchema.nodes.length > 0);
-  const filterLayout = filterSchema?.layout ?? 'dropdown';
   const activeFilterCount = table.active_indicators?.length ?? 0;
 
   const renderFiltersBody = (closeAfter?: () => void) => {
@@ -937,8 +1048,12 @@ export function TableRenderer({
               <input
                 type="search"
                 className="fg-fo-input"
-                aria-label="Search table"
-                placeholder="Search..."
+                aria-label={translateUI(translations, 'table.search_label', 'Search table')}
+                placeholder={translateUI(
+                  translations,
+                  'table.search',
+                  translateUI(translations, 'search', 'Search...'),
+                )}
                 value={searchDraft}
                 onChange={(e) => {
                   setSearchDraft(e.target.value);
@@ -982,7 +1097,7 @@ export function TableRenderer({
 
           <div className="fg-ta-toolbar-group">
             {hasFilters && (filterLayout === 'dropdown' || filterLayout === 'modal') && (
-              <div style={{ position: 'relative' }}>
+              <div ref={filterPopoverRef} style={{ position: 'relative' }}>
                 <button
                   type="button"
                   className="fg-ac-btn"
@@ -991,7 +1106,7 @@ export function TableRenderer({
                   onClick={() => setFilterOpen((o) => !o)}
                 >
                   <FilagoIcon name="heroicon-o-funnel" size={16} />
-                  <span>Filters</span>
+                  <span>{translateUI(translations, 'filters', 'Filters')}</span>
                   {activeFilterCount > 0 && (
                     <span className="fg-ta-badge" data-color="primary">
                       {activeFilterCount}
@@ -1006,22 +1121,59 @@ export function TableRenderer({
               </div>
             )}
 
-            {toggleableColumns.length > 0 && (
-              <details className="fg-dropdown">
+            {(toggleableColumns.length > 0 || table.reorderable_columns) && (
+              <details ref={columnsMenuRef} className="fg-dropdown">
                 <summary className="fg-ac-btn" style={{ listStyle: 'none' }}>
                   <FilagoIcon name="heroicon-o-table-cells" size={15} />
-                  <span>Columns</span>
+                  <span>{translateUI(translations, 'columns', 'Columns')}</span>
                 </summary>
                 <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
-                  {toggleableColumns.map((col) => (
-                    <label key={col.key} className="fg-checkbox-item" style={{ padding: '0.25rem 0.35rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={!hiddenColumns.includes(col.key)}
-                        onChange={(e) => handleColumnToggle(col.key, e.target.checked)}
-                      />
-                      <span>{col.label}</span>
-                    </label>
+                  {(table.reorderable_columns ? orderedColumns : toggleableColumns).map((col, colIdx, list) => (
+                    <div
+                      key={col.key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.5rem',
+                        padding: '0.25rem 0.35rem',
+                      }}
+                    >
+                      {col.toggleable ? (
+                        <label className="fg-checkbox-item">
+                          <input
+                            type="checkbox"
+                            checked={!hiddenColumns.includes(col.key)}
+                            onChange={(e) => handleColumnToggle(col.key, e.target.checked)}
+                          />
+                          <span>{col.label}</span>
+                        </label>
+                      ) : (
+                        <span style={{ fontSize: '0.875rem' }}>{col.label}</span>
+                      )}
+                      {table.reorderable_columns && (
+                        <span style={{ display: 'inline-flex', gap: '0.15rem' }}>
+                          <button
+                            type="button"
+                            className="fg-ac-btn fg-icon-btn fg-btn-xs"
+                            aria-label={`Move ${col.label} left`}
+                            disabled={colIdx === 0}
+                            onClick={() => moveColumn(col.key, -1)}
+                          >
+                            <FilagoIcon name="heroicon-o-chevron-up" size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="fg-ac-btn fg-icon-btn fg-btn-xs"
+                            aria-label={`Move ${col.label} right`}
+                            disabled={colIdx === list.length - 1}
+                            onClick={() => moveColumn(col.key, 1)}
+                          >
+                            <FilagoIcon name="heroicon-o-chevron-down" size={12} />
+                          </button>
+                        </span>
+                      )}
+                    </div>
                   ))}
                 </div>
               </details>
@@ -1087,7 +1239,7 @@ export function TableRenderer({
                 onClick={() => onRemoveIndicator?.(ind.remove_key)}
               >
                 <span>{ind.label}</span>
-                <span aria-hidden="true">×</span>
+                <FilagoIcon name="heroicon-o-x-mark" size={12} />
               </button>
             ))}
           </div>
@@ -1107,7 +1259,11 @@ export function TableRenderer({
               {orderedRows.map((row, rIdx) => (
                 <article
                   key={row.key}
-                  className="fg-fo-section fg-ta-card-item"
+                  className={
+                    row.classes
+                      ? `fg-fo-section fg-ta-card-item ${row.classes}`
+                      : 'fg-fo-section fg-ta-card-item'
+                  }
                   data-clickable={String(Boolean(row.url || row.record_action))}
                   data-trashed={row.trashed ? 'true' : undefined}
                   draggable={isReorderable}
@@ -1137,10 +1293,10 @@ export function TableRenderer({
                     {isReorderable && (
                       <div style={{ display: 'inline-flex', gap: '0.25rem' }}>
                         <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move row up" disabled={rIdx === 0} onClick={() => moveRow(rIdx, -1)}>
-                          ↑
+                          <FilagoIcon name="heroicon-o-chevron-up" size={12} />
                         </button>
                         <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move row down" disabled={rIdx === orderedRows.length - 1} onClick={() => moveRow(rIdx, 1)}>
-                          ↓
+                          <FilagoIcon name="heroicon-o-chevron-down" size={12} />
                         </button>
                       </div>
                     )}
@@ -1192,22 +1348,52 @@ export function TableRenderer({
                   )}
                   {visibleColumns.map((col) => {
                     const isSorted = table.query.sort?.column === col.key;
-                    const nextDir: 'asc' | 'desc' =
-                      isSorted && table.query.sort?.direction === 'asc' ? 'desc' : 'asc';
+                    const sortDir = isSorted ? table.query.sort?.direction : undefined;
+                    const ariaSort: 'ascending' | 'descending' | 'none' | undefined = col.sortable
+                      ? isSorted
+                        ? sortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                      : undefined;
                     return (
                       <th
                         key={col.key}
+                        aria-sort={ariaSort}
                         style={{ textAlign: col.align }}
                       >
                         {col.sortable ? (
                           <button
                             type="button"
                             className="fg-ta-sort-btn"
-                            onClick={() => onSortChange?.(col.key, nextDir)}
+                            onClick={() => {
+                              if (!isSorted) {
+                                onSortChange?.(col.key, 'asc');
+                              } else if (sortDir === 'asc') {
+                                onSortChange?.(col.key, 'desc');
+                              } else if (onSortClear) {
+                                onSortClear();
+                              } else {
+                                onSortChange?.(col.key, 'asc');
+                              }
+                            }}
                           >
                             <span>{col.label}</span>
-                            {isSorted && (
-                              <span>{table.query.sort?.direction === 'asc' ? '↑' : '↓'}</span>
+                            {isSorted ? (
+                              <FilagoIcon
+                                name={
+                                  sortDir === 'asc'
+                                    ? 'heroicon-o-chevron-up'
+                                    : 'heroicon-o-chevron-down'
+                                }
+                                size={13}
+                              />
+                            ) : (
+                              <FilagoIcon
+                                name="heroicon-o-arrows-up-down"
+                                size={12}
+                                style={{ opacity: 0.45 }}
+                              />
                             )}
                           </button>
                         ) : (
@@ -1280,6 +1466,7 @@ export function TableRenderer({
                           )}
                           {!isGroupCollapsed && (
                             <tr
+                              className={row.classes}
                               data-clickable={String(Boolean(row.url || row.record_action))}
                               data-trashed={row.trashed ? 'true' : undefined}
                               draggable={isReorderable}
@@ -1300,22 +1487,22 @@ export function TableRenderer({
                                       <button
                                         type="button"
                                         className="fg-ac-btn fg-btn-xs"
-                                        style={{ padding: '0 0.25rem', lineHeight: 1.1, fontSize: '0.65rem' }}
+                                        style={{ padding: '0 0.25rem', lineHeight: 1.1 }}
                                         aria-label={`Move row ${row.key} up`}
                                         disabled={rIdx === 0}
                                         onClick={() => moveRow(rIdx, -1)}
                                       >
-                                        ↑
+                                        <FilagoIcon name="heroicon-o-chevron-up" size={11} />
                                       </button>
                                       <button
                                         type="button"
                                         className="fg-ac-btn fg-btn-xs"
-                                        style={{ padding: '0 0.25rem', lineHeight: 1.1, fontSize: '0.65rem' }}
+                                        style={{ padding: '0 0.25rem', lineHeight: 1.1 }}
                                         aria-label={`Move row ${row.key} down`}
                                         disabled={rIdx === orderedRows.length - 1}
                                         onClick={() => moveRow(rIdx, 1)}
                                       >
-                                        ↓
+                                        <FilagoIcon name="heroicon-o-chevron-down" size={11} />
                                       </button>
                                     </div>
                                   </div>
@@ -1418,29 +1605,53 @@ export function TableRenderer({
                 </select>
               </label>
             )}
-            {table.pagination.mode === 'offset' && (
-              <>
-                <button
-                  type="button"
-                  className="fg-ac-btn"
-                  disabled={(table.pagination.page ?? 1) <= 1}
-                  onClick={() => onPageChange?.((table.pagination.page ?? 1) - 1)}
-                >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  className="fg-ac-btn"
-                  disabled={
-                    (table.pagination.page ?? 1) * table.pagination.per_page >=
-                    (table.pagination.total ?? 0)
-                  }
-                  onClick={() => onPageChange?.((table.pagination.page ?? 1) + 1)}
-                >
-                  Next
-                </button>
-              </>
-            )}
+            {table.pagination.mode === 'offset' && (() => {
+              const currentPage = table.pagination.page ?? 1;
+              const perPage = Math.max(1, table.pagination.per_page || 10);
+              const totalPages = Math.max(1, Math.ceil((table.pagination.total ?? 0) / perPage));
+              const pageItems = buildPaginationPages(currentPage, totalPages);
+              return (
+                <nav className="fg-pagination" aria-label="Table pagination">
+                  <button
+                    type="button"
+                    className="fg-ac-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => onPageChange?.(currentPage - 1)}
+                  >
+                    {translateUI(translations, 'previous', 'Previous')}
+                  </button>
+                  {totalPages > 1 &&
+                    pageItems.map((item, idx) =>
+                      item === 'ellipsis' ? (
+                        <span key={`e-${idx}`} className="fg-pagination-ellipsis" aria-hidden="true">
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={item}
+                          type="button"
+                          className="fg-ac-btn fg-pagination-page"
+                          data-color={item === currentPage ? 'primary' : undefined}
+                          aria-current={item === currentPage ? 'page' : undefined}
+                          onClick={() => {
+                            if (item !== currentPage) onPageChange?.(item);
+                          }}
+                        >
+                          {item}
+                        </button>
+                      ),
+                    )}
+                  <button
+                    type="button"
+                    className="fg-ac-btn"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => onPageChange?.(currentPage + 1)}
+                  >
+                    {translateUI(translations, 'next', 'Next')}
+                  </button>
+                </nav>
+              );
+            })()}
             {table.pagination.mode === 'cursor' && (
               <button
                 type="button"
@@ -1448,7 +1659,7 @@ export function TableRenderer({
                 disabled={!table.pagination.next_cursor}
                 onClick={() => onCursorChange?.(table.pagination.next_cursor ?? '')}
               >
-                Next
+                {translateUI(translations, 'next', 'Next')}
               </button>
             )}
           </div>
@@ -1466,9 +1677,11 @@ export function TableRenderer({
             if (e.target === e.currentTarget) setFilterOpen(false);
           }}
         >
-          <div className="fg-ac-modal" data-width="lg">
+          <div ref={filterModalRef} className="fg-ac-modal" data-width="lg">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <h2 style={{ margin: 0, fontSize: '1.125rem' }}>Filters</h2>
+              <h2 style={{ margin: 0, fontSize: '1.125rem' }}>
+                {translateUI(translations, 'filters', 'Filters')}
+              </h2>
               <button
                 type="button"
                 className="fg-ac-btn fg-icon-btn"

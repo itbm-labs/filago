@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   getStatePath,
   setStatePath,
@@ -8,6 +8,7 @@ import {
 } from '@filago/core';
 import { useFilagoRegistry } from '../registry.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { useOutsideClick } from '../utils/a11y.js';
 import {
   applyInputMask,
   copyTextToClipboard,
@@ -16,6 +17,7 @@ import {
   resolveResponsiveCount,
   semanticColorText,
 } from '../utils/helpers.js';
+import { safeExtraAttributes, sanitizeHtml } from '../utils/sanitize.js';
 import {
   QueryBuilderInput,
   type QueryBuilderRuleConfig,
@@ -23,11 +25,13 @@ import {
 import {
   CheckboxListField,
   CodeEditorField,
+  DateCalendarField,
   FileUploadField,
   KeyValueField,
   MarkdownEditorField,
   RichEditorField,
   RichSelectField,
+  TableSelectField,
   TagsInputField,
   type InlineActionDescriptor,
   type UploadHandler,
@@ -71,6 +75,7 @@ export function SchemaRenderer({
   onDeleteUpload,
   uploadPreviewBaseUrl,
 }: SchemaRendererProps) {
+  const safeNodes = nodes ?? [];
   return (
     <div
       className="fg-schema"
@@ -85,7 +90,7 @@ export function SchemaRenderer({
           {announcements.join(' ')}
         </div>
       )}
-      {nodes.map((node) => (
+      {safeNodes.map((node) => (
         <SchemaNodeView
           key={node.id}
           node={node}
@@ -298,13 +303,23 @@ function SchemaNodeView(props: NodeViewProps) {
 
   // Custom registered entry / field override from createFilagoApp({ fields, entries })
   const customCompName =
-    typeof node.props?.component === 'string' ? node.props.component : node.kind;
+    typeof node.props?.component === 'string'
+      ? node.props.component
+      : typeof node.props?.view === 'string'
+        ? node.props.view
+        : node.kind;
   const isEntryKind = node.kind.endsWith('_entry');
   const CustomComp = isEntryKind
     ? (registry.entries[customCompName] ?? registry.fields[customCompName])
     : registry.fields[customCompName];
 
-  if (CustomComp && (node.path || node.kind === 'custom_entry' || node.kind === 'custom')) {
+  if (
+    CustomComp &&
+    (node.path ||
+      node.kind === 'custom_entry' ||
+      node.kind === 'custom_field' ||
+      node.kind === 'custom')
+  ) {
     const resolvedVal = node.path ? getStatePath(state, node.path) : node.props?.value;
     return (
       <div style={wrapStyle}>
@@ -488,6 +503,33 @@ function SchemaNodeView(props: NodeViewProps) {
         </div>
       );
 
+    case 'fused_group':
+      return (
+        <div className="fg-fo-field" data-kind="fused_group" style={wrapStyle}>
+          {node.label && <span className="fg-fo-label">{node.label}</span>}
+          <div
+            className="fg-fused-group"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: `repeat(${Math.max(1, resolveResponsiveCount(node.columns, node.children?.length ?? 2))}, minmax(0, 1fr))`,
+            }}
+          >
+            {node.children?.map((child) => (
+              <div key={child.id} className="fg-fused-group-item">
+                <SchemaNodeView
+                  {...childShared}
+                  parentColumns={Math.max(1, resolveResponsiveCount(node.columns, node.children?.length ?? 2))}
+                  node={child}
+                />
+              </div>
+            ))}
+          </div>
+          {node.helper_text && (
+            <small style={{ opacity: 0.75, fontSize: '0.75rem' }}>{node.helper_text}</small>
+          )}
+        </div>
+      );
+
     case 'fieldset':
       return (
         <fieldset className="fg-fo-section" style={wrapStyle}>
@@ -514,20 +556,43 @@ function SchemaNodeView(props: NodeViewProps) {
 
       return (
         <div className={contained ? 'fg-fo-section' : 'fg-tabs-uncontained'} style={wrapStyle}>
-          <div role="tablist" className="fg-tablist">
+          <div
+            role="tablist"
+            aria-label={node.label ?? 'Tabs'}
+            className="fg-tablist"
+            onKeyDown={(e) => {
+              if (tabs.length <= 1) return;
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') nextIdx = (safeIndex + 1) % tabs.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (safeIndex - 1 + tabs.length) % tabs.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = tabs.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                setActiveTab(nextIdx);
+                if (typeof document !== 'undefined') {
+                  document.getElementById(`${node.id}_tab_${nextIdx}`)?.focus();
+                }
+              }
+            }}
+          >
             {tabs.map((tab, idx) => {
               const icon = typeof tab.props?.icon === 'string' ? tab.props.icon : undefined;
               const badge = typeof tab.props?.badge === 'string' ? tab.props.badge : undefined;
               const badgeColor =
                 typeof tab.props?.badge_color === 'string' ? tab.props.badge_color : 'primary';
+              const isSelected = idx === safeIndex;
               return (
                 <button
                   key={tab.id}
+                  id={`${node.id}_tab_${idx}`}
                   type="button"
                   role="tab"
-                  aria-selected={idx === safeIndex}
-                  className="fg-ac-btn"
-                  data-color={idx === safeIndex ? 'primary' : undefined}
+                  tabIndex={isSelected ? 0 : -1}
+                  aria-selected={isSelected}
+                  aria-controls={`${node.id}_panel_${idx}`}
+                  className="fg-tab-btn"
+                  data-active={String(isSelected)}
                   onClick={() => setActiveTab(idx)}
                 >
                   {icon && <FilagoIcon name={icon} size={15} />}
@@ -542,7 +607,12 @@ function SchemaNodeView(props: NodeViewProps) {
             })}
           </div>
           {current && (
-            <div role="tabpanel" style={tabGridStyle}>
+            <div
+              id={`${node.id}_panel_${safeIndex}`}
+              role="tabpanel"
+              aria-labelledby={`${node.id}_tab_${safeIndex}`}
+              style={tabGridStyle}
+            >
               {current.children?.map((child) => (
                 <SchemaNodeView
                   key={child.id}
@@ -945,7 +1015,7 @@ function SchemaNodeView(props: NodeViewProps) {
             />
           );
         } else if (node.props?.html && formatted) {
-          content = <div dangerouslySetInnerHTML={{ __html: formatted }} />;
+          content = <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(formatted) }} />;
         } else if (isBadge) {
           content = (
             <span className="fg-ta-badge" data-color={color ?? 'gray'} title={tooltip}>
@@ -1460,12 +1530,6 @@ function SchemaNodeView(props: NodeViewProps) {
         node.kind === 'datetime_picker' ||
         node.kind === 'time_picker'
       ) {
-        const pickerType =
-          node.kind === 'date_picker'
-            ? 'date'
-            : node.kind === 'datetime_picker'
-              ? 'datetime-local'
-              : 'time';
         const minDate = typeof node.props?.min_date === 'string' ? node.props.min_date : undefined;
         const maxDate = typeof node.props?.max_date === 'string' ? node.props.max_date : undefined;
         const timezone = typeof node.props?.timezone === 'string' ? node.props.timezone : undefined;
@@ -1475,37 +1539,95 @@ function SchemaNodeView(props: NodeViewProps) {
         return (
           <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
             <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-              <input
-                id={node.id}
-                name={path}
-                type={pickerType}
-                className="fg-fo-input"
-                disabled={node.disabled}
-                readOnly={readOnly}
-                required={node.required}
-                min={minDate}
-                max={maxDate}
-                step={seconds ? 1 : undefined}
-                aria-describedby={node.a11y?.described_by}
+            {node.kind === 'time_picker' ? (
+              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                <input
+                  id={node.id}
+                  name={path}
+                  type="time"
+                  className="fg-fo-input"
+                  disabled={node.disabled}
+                  readOnly={readOnly}
+                  required={node.required}
+                  min={minDate}
+                  max={maxDate}
+                  step={seconds ? 1 : undefined}
+                  aria-describedby={node.a11y?.described_by}
+                  value={strVal}
+                  onChange={(e) => emitChange(path, e.target.value)}
+                  onBlur={() => onBlur?.(path, node)}
+                />
+                {strVal && !node.disabled && !readOnly && (
+                  <button
+                    type="button"
+                    className="fg-ac-btn fg-icon-btn fg-btn-xs"
+                    aria-label="Clear time"
+                    onClick={() => emitChange(path, '')}
+                  >
+                    <FilagoIcon name="heroicon-o-x-mark" size={14} />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <DateCalendarField
+                node={node}
+                path={path}
                 value={strVal}
-                onChange={(e) => emitChange(path, e.target.value)}
+                readOnly={readOnly}
+                onChange={(next) => emitChange(path, next)}
                 onBlur={() => onBlur?.(path, node)}
               />
-              {strVal && !node.disabled && !readOnly && (
-                <button
-                  type="button"
-                  className="fg-ac-btn fg-icon-btn fg-btn-xs"
-                  aria-label="Clear date"
-                  onClick={() => emitChange(path, '')}
-                >
-                  <FilagoIcon name="heroicon-o-x-mark" size={14} />
-                </button>
-              )}
-            </div>
+            )}
             {timezone && (
               <small style={{ opacity: 0.7, fontSize: '0.75rem' }}>Timezone: {timezone}</small>
             )}
+            {renderFooter()}
+          </div>
+        );
+      }
+
+      if (node.kind === 'table_select' || node.kind === 'modal_table_select') {
+        return (
+          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
+            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
+            <TableSelectField
+              node={node}
+              path={path}
+              value={value}
+              options={options}
+              modal={node.kind === 'modal_table_select'}
+              onChange={(next) => emitChange(path, next)}
+              onBlur={() => onBlur?.(path, node)}
+              onSearchOptions={onSearchOptions}
+            />
+            {renderFooter()}
+          </div>
+        );
+      }
+
+      if (node.kind === 'custom_field') {
+        const compLabel =
+          typeof node.props?.component === 'string'
+            ? node.props.component
+            : typeof node.props?.view === 'string'
+              ? node.props.view
+              : 'custom_field';
+        return (
+          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
+            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
+            <input
+              id={node.id}
+              name={path}
+              type="text"
+              className="fg-fo-input"
+              disabled={node.disabled}
+              readOnly={readOnly}
+              placeholder={node.placeholder ?? `Custom field (${compLabel})`}
+              aria-describedby={node.a11y?.described_by}
+              value={typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '')}
+              onChange={(e) => emitChange(path, e.target.value)}
+              onBlur={() => onBlur?.(path, node)}
+            />
             {renderFooter()}
           </div>
         );
@@ -1535,14 +1657,18 @@ function SchemaNodeView(props: NodeViewProps) {
         );
       }
 
+      const extraAttr = safeExtraAttributes(node.props?.extra_attributes);
+
       if (node.kind === 'textarea') {
+        const autosize = Boolean(node.props?.autosize);
         return (
           <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
             <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
             <textarea
+              {...extraAttr.attrs}
               id={node.id}
               name={path}
-              className="fg-fo-input"
+              className={extraAttr.className ? `fg-fo-input ${extraAttr.className}` : 'fg-fo-input'}
               rows={Number(node.props?.rows ?? 4)}
               disabled={node.disabled}
               readOnly={readOnly}
@@ -1551,8 +1677,15 @@ function SchemaNodeView(props: NodeViewProps) {
               maxLength={typeof node.props?.max_length === 'number' ? node.props.max_length : undefined}
               placeholder={node.placeholder}
               aria-describedby={node.a11y?.described_by}
+              style={autosize ? { resize: 'none', overflow: 'hidden' } : undefined}
               value={String(value ?? '')}
-              onChange={(e) => emitChange(path, e.target.value)}
+              onChange={(e) => {
+                if (autosize) {
+                  e.currentTarget.style.height = 'auto';
+                  e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+                }
+                emitChange(path, e.target.value);
+              }}
               onBlur={() => onBlur?.(path, node)}
             />
             {renderFooter()}
@@ -1566,9 +1699,12 @@ function SchemaNodeView(props: NodeViewProps) {
       const isRevealable = isPassword && Boolean(node.props?.revealable);
       const effectiveType = isRevealable && revealPassword ? 'text' : inputType;
       const mask = typeof node.props?.mask === 'string' ? node.props.mask : undefined;
+      const moneyDecimals =
+        typeof node.props?.money_decimals === 'number' ? node.props.money_decimals : 2;
       const datalist = (node.props?.datalist as string[] | undefined) ?? [];
       const datalistId = datalist.length > 0 ? `${node.id}_datalist` : undefined;
       const hasAffix = Boolean(prefixText || prefixIcon || suffixText || suffixIcon || isRevealable);
+      const baseInputClass = hasAffix ? 'fg-input-bare' : 'fg-fo-input';
 
       return (
         <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
@@ -1586,11 +1722,12 @@ function SchemaNodeView(props: NodeViewProps) {
               )}
 
               <input
+                {...extraAttr.attrs}
                 id={node.id}
                 name={path}
                 type={effectiveType}
                 list={datalistId}
-                className={hasAffix ? 'fg-input-bare' : 'fg-fo-input'}
+                className={extraAttr.className ? `${baseInputClass} ${extraAttr.className}` : baseInputClass}
                 disabled={node.disabled}
                 readOnly={readOnly}
                 required={node.required}
@@ -1598,7 +1735,7 @@ function SchemaNodeView(props: NodeViewProps) {
                 autoComplete={
                   typeof node.props?.autocomplete === 'string'
                     ? node.props.autocomplete
-                    : undefined
+                    : (extraAttr.attrs.autoComplete as string | undefined)
                 }
                 min={typeof node.props?.min === 'number' ? node.props.min : undefined}
                 max={typeof node.props?.max === 'number' ? node.props.max : undefined}
@@ -1613,7 +1750,9 @@ function SchemaNodeView(props: NodeViewProps) {
                 aria-describedby={node.a11y?.described_by}
                 value={String(value ?? '')}
                 onChange={(e) => {
-                  const nextVal = mask ? applyInputMask(e.target.value, mask) : e.target.value;
+                  const nextVal = mask
+                    ? applyInputMask(e.target.value, mask, moneyDecimals)
+                    : e.target.value;
                   emitChange(path, nextVal);
                 }}
                 onBlur={() => onBlur?.(path, node)}
@@ -1836,10 +1975,10 @@ function RepeaterField(props: NodeViewProps) {
                           {reorderable && (
                             <>
                               <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move item up" disabled={node.disabled || idx === 0} onClick={() => moveItem(key, -1)}>
-                                ↑
+                                <FilagoIcon name="heroicon-o-chevron-up" size={13} />
                               </button>
                               <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move item down" disabled={node.disabled || idx === keys.length - 1} onClick={() => moveItem(key, 1)}>
-                                ↓
+                                <FilagoIcon name="heroicon-o-chevron-down" size={13} />
                               </button>
                             </>
                           )}
@@ -1909,7 +2048,7 @@ function RepeaterField(props: NodeViewProps) {
                           disabled={node.disabled || idx === 0}
                           onClick={() => moveItem(key, -1)}
                         >
-                          ↑
+                          <FilagoIcon name="heroicon-o-chevron-up" size={13} />
                         </button>
                         <button
                           type="button"
@@ -1918,7 +2057,7 @@ function RepeaterField(props: NodeViewProps) {
                           disabled={node.disabled || idx === keys.length - 1}
                           onClick={() => moveItem(key, 1)}
                         >
-                          ↓
+                          <FilagoIcon name="heroicon-o-chevron-down" size={13} />
                         </button>
                       </>
                     )}
@@ -2028,6 +2167,9 @@ function BuilderFieldView(props: NodeViewProps) {
 
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+
+  useOutsideClick(pickerRef, () => setPickerOpen(false), pickerOpen);
 
   const isItemCollapsed = (key: string) =>
     collapsedMap[key] !== undefined ? collapsedMap[key] : defaultCollapsed;
@@ -2163,7 +2305,7 @@ function BuilderFieldView(props: NodeViewProps) {
                         disabled={node.disabled || idx === 0}
                         onClick={() => moveBlock(key, -1)}
                       >
-                        ↑
+                        <FilagoIcon name="heroicon-o-chevron-up" size={13} />
                       </button>
                       <button
                         type="button"
@@ -2172,7 +2314,7 @@ function BuilderFieldView(props: NodeViewProps) {
                         disabled={node.disabled || idx === keys.length - 1}
                         onClick={() => moveBlock(key, 1)}
                       >
-                        ↓
+                        <FilagoIcon name="heroicon-o-chevron-down" size={13} />
                       </button>
                     </>
                   )}
@@ -2212,7 +2354,17 @@ function BuilderFieldView(props: NodeViewProps) {
         })}
       </div>
 
-      <div className="fg-builder-picker">
+      <div
+        ref={pickerRef}
+        className="fg-builder-picker"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && pickerOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            setPickerOpen(false);
+          }
+        }}
+      >
         <button
           type="button"
           className="fg-ac-btn"

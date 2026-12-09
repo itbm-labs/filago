@@ -25,7 +25,7 @@ Implement any of these interfaces on your Resource struct to opt into additional
 - **`filago.NestedResource`**: `ParentResourceSlug() string` — mounts under `/{panel}/{parent}/{parentRecord}/{slug}`. Implement `filago.ParentScopedResource` with `ParentForeignKey() string` to scope child queries and URLs to the active parent; parent authorization runs before the child handler.
 - **`filago.SingularResource`**: `Singular() bool`, `SingularRecordKey(ctx)` — single-record resource (View/Edit/Update without Index).
 - **`filago.ModalResource`**: `SimpleModalMode() bool` — runs Create, Edit, and View inside lazy Action modals over the Index table.
-- **`filago.GlobalSearchableResource[T]`**: `GlobalSearchTitle(T)`, `GlobalSearchDetails(T)` — customizes `Cmd+K` hits.
+- **`filago.GlobalSearchableResource[T]`**: `GlobalSearchTitle(T)`, `GlobalSearchDetails(T)` — customizes `Cmd+K` hits. Pair with optional **`filago.GloballySearchableAttributesResource`** (`GloballySearchableAttributes() []string`), **`filago.GlobalSearchURLResource[T]`** (`GlobalSearchURL(record T, baseURL string) string`), and **`filago.GlobalSearchActionsResource[T]`** (`GlobalSearchActions(ctx, record T, baseURL string) []wire.ActionDescriptor`) for custom searchable attributes, destination URLs, and inline result actions.
 - **`filago.RecordTitleResource[T]`**: `RecordTitle(record T) string` — supplies a human-readable record title for breadcrumbs and page headers.
 - **`filago.RecordSubNavigationResource[T]`**: `RecordSubNavigation(ctx, record T, baseURL string) []wire.NavItem` — renders per-record sub-navigation on View and Edit pages (positioned via `Panel.SubNavigationPosition("start" | "end" | "top")`).
 - **`filago.ActionableResource[T]`**: `Actions() []*action.Action` — registers actions surfaced automatically in table rows by default. Call `.AsHeader()` or `.AsBulk()` to surface an action in the header or bulk toolbar; `.AsRow()` is the default.
@@ -36,7 +36,7 @@ Implement any of these interfaces on your Resource struct to opt into additional
 
 Repositories implementing `data.TrashedFinder[T]` (both `data/laravelgo.Repository[T]` when `SoftDeleteColumn` is set and `data.MemoryRepository[T]` when `SoftDelete: true`) integrate automatically with:
 - `table.TrashedFilter()` (`without`, `with`, `only`).
-- `TableRow.Trashed` visual state and built-in `Restore` / `ForceDelete` row actions guarded by `ResourcePolicy[T].Restore` and `ForceDelete`.
+- `TableRow.Trashed` visual state and built-in `Restore` / `ForceDelete` row actions guarded by `ResourcePolicy[T].Restore` and `ForceDelete`, plus `action.BulkRestoreAction` and `action.BulkForceDeleteAction` for bulk toolbar workflows.
 - `data.FindIncludingTrashed` and `data.IsRecordTrashed` so sub-protocol evaluations and restore flows can inspect trashed records cleanly.
 
 ## Lifecycle Hooks (`LifecycleHooks[T]`)
@@ -53,9 +53,11 @@ Enable `panel.DatabaseTransactions()` to automatically wrap `Store`, `Update`, a
 
 Override `Policy() filago.ResourcePolicy[T]` (`ViewAny`, `View`, `Create`, `Update`, `Delete`, `Restore`, `ForceDelete`, `Reorder`), or wrap Laravel Go `auth.Ability[U]` functions with `filago.AbilityPolicy[User, Order]`.
 
+For production panels, enable `panel.StrictAuthorization(true)` so any resource that does not override `Policy()` defaults to `filago.DenyAllPolicy[T]{}` instead of `filago.AllowAllPolicy[T]{}`. Bulk actions automatically validate submitted `bulk_record_keys` through `filago.BulkKeyValidator` so unauthorized or cross-tenant keys are dropped before execution.
+
 ## Interactive Relation Managers (`RelationManager[Parent, Child]`)
 
-Return `[]filago.RegisteredRelationManager` from `RelationManagers()` using `filago.BindRelationManager`. Relation Managers support full modal CRUD (`Form`, `Infolist`), pivot & association workflows (`PivotSchema`, `AttachFn`/`DetachFn`, `AssociateFn`/`DissociateFn`, `SearchAttachableOptions`), custom `Actions`, inline cell editing, drag-and-drop reordering, and live table queries over `GET /{panel}/_relation/table`:
+Return `[]filago.RegisteredRelationManager` from `RelationManagers()` using `filago.BindRelationManager`. Relation Managers support full modal CRUD (`Form`, `Infolist`), pivot & association workflows (`PivotSchema`, `AttachFn`/`DetachFn`, `AssociateFn`/`DissociateFn`, `SearchAttachableOptions`), built-in `DetachBulkAction` and `DissociateBulkAction`, custom `Actions`, inline cell editing, drag-and-drop reordering, and live table queries over `GET /{panel}/_relation/table` (requiring a signed parent-bound `context_token`):
 
 ```go
 relRepo := laravelgo.NewRelated[Order, LineItem](laravelgo.RelatedConfig[Order, LineItem]{
@@ -82,7 +84,7 @@ filago.BindRelationManager(filago.RelationManager[Order, LineItem]{
 })
 ```
 
-For `belongs_to_many` / `morph_to_many` relations, `laravelgo.NewRelated` also implements `data.PivotRepository[Parent, Child]` (`Attach`, `Detach`, `Sync`); for `has_many` / `morph_many`, it implements `data.AssociateRepository[Parent, Child]` (`Associate`, `Dissociate`). When `AttachFn`/`DetachFn`/`AssociateFn`/`DissociateFn` are omitted, Filago wires them automatically when the repository satisfies those interfaces.
+For `belongs_to_many` / `morph_to_many` relations, `laravelgo.NewRelated` also implements `data.PivotRepository[Parent, Child]` (`Attach`, `Detach`, `Sync`); for `has_many` / `morph_many`, it implements `data.AssociateRepository[Parent, Child]` (`Associate`, `Dissociate`). When `AttachFn`/`DetachFn`/`AssociateFn`/`DissociateFn` are omitted, Filago wires them automatically when the repository satisfies those interfaces. When write authorization callbacks (`CanCreate`, `CanEdit`, `CanDelete`, `CanAttach`, `CanDetach`, `CanAssociate`, `CanDissociate`) are nil, Filago defaults them to the parent resource's `Update` policy (`filago.ParentCanUpdate(ctx)`).
 
 Authorized Relation Managers render as interactive tabbed sub-tables on `Filago/ResourceView` and `Filago/ResourceForm` (edit mode).
 
@@ -104,7 +106,7 @@ settingsPage := filago.NewPage("billing-settings", "Billing Settings").
 
 - Calling `.WithSchema(bp)` and `.OnSubmit(fn)` automatically mounts `POST {base}/{slug}`, evaluates reactive `/_schema/evaluate` calls, validates input, commits staged uploads, and handles 422 errors (`filago.FormPage` / `filago.PageSchemaResolver`).
 - Calling `.WithActions(...)` exposes lazy header/modal actions resolved through `/_action/mount` and `/_action/submit` (`filago.ActionablePage`).
-- `filago.NewDashboard(title, widgets...)` also supports `.WithFiltersSchema(bp)`, `.WithActions(acts...)`, and `.WithSlug(slug)`.
+- `filago.NewDashboard(title, widgets...)` also supports `.WithFiltersSchema(bp)`, `.WithActions(acts...)`, `.WithCanAccess(fn)` (enforced on both `GET` and `POST`), and `.WithSlug(slug)`.
 
 ## ListRecords Tabs & Resource Widgets
 

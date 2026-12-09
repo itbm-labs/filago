@@ -156,7 +156,7 @@ func (s *HMACSigner) Verify(token string, expectedUserID, expectedSessionID, exp
 	if claims.UserID != expectedUserID {
 		return zero, ErrScopeMismatch
 	}
-	if expectedSessionID != "" && claims.SessionID != expectedSessionID {
+	if claims.SessionID != expectedSessionID {
 		return zero, ErrScopeMismatch
 	}
 	if claims.TenantID != expectedTenantID {

@@ -93,10 +93,17 @@ func GenerateTOTP(secret string, t time.Time, cfg TOTPConfig) (string, error) {
 
 // VerifyTOTP validates code against secret at time t allowing +/- cfg.Skew periods.
 func VerifyTOTP(secret, code string, t time.Time, cfg TOTPConfig) bool {
+	_, ok := VerifyTOTPStep(secret, code, t, cfg)
+	return ok
+}
+
+// VerifyTOTPStep validates code against secret at time t allowing +/- cfg.Skew periods
+// and returns the matched RFC 6238 counter step so callers can prevent code replay within a window.
+func VerifyTOTPStep(secret, code string, t time.Time, cfg TOTPConfig) (int64, bool) {
 	cfg = cfg.normalized()
 	clean := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
 	if len(clean) != cfg.Digits {
-		return false
+		return 0, false
 	}
 
 	baseCounter := int64(math.Floor(float64(t.Unix()) / cfg.Period.Seconds()))
@@ -107,13 +114,13 @@ func VerifyTOTP(secret, code string, t time.Time, cfg TOTPConfig) bool {
 		}
 		expected, err := computeHOTP(secret, uint64(step), cfg.Digits)
 		if err != nil {
-			return false
+			return 0, false
 		}
 		if subtle.ConstantTimeCompare([]byte(clean), []byte(expected)) == 1 {
-			return true
+			return step, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 func computeHOTP(secret string, counter uint64, digits int) (string, error) {
@@ -154,12 +161,18 @@ func GenerateNumericOTP(digits int) (string, error) {
 		digits = 6
 	}
 	out := make([]byte, digits)
-	buf := make([]byte, digits)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("filago/security: generate numeric OTP: %w", err)
-	}
-	for i, b := range buf {
-		out[i] = '0' + (b % 10)
+	for i := 0; i < digits; i++ {
+		for {
+			var b [1]byte
+			if _, err := rand.Read(b[:]); err != nil {
+				return "", fmt.Errorf("filago/security: generate numeric OTP: %w", err)
+			}
+			// Rejection sampling avoids modulo bias (250 is largest multiple of 10 <= 256).
+			if b[0] < 250 {
+				out[i] = '0' + (b[0] % 10)
+				break
+			}
+		}
 	}
 	return string(out), nil
 }

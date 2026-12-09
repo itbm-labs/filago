@@ -34,6 +34,9 @@ func Evaluate(bp *Blueprint, ec *EvalContext, contextToken string, revision int6
 	if err != nil {
 		return wire.SchemaPayload{}, err
 	}
+	if nodes == nil {
+		nodes = make([]wire.SchemaNode, 0)
+	}
 	payload.State = CloneState(ec.State)
 	payload.Nodes = nodes
 	return payload, nil
@@ -151,18 +154,20 @@ func EvaluatePatch(bp *Blueprint, ec *EvalContext, req wire.SchemaEvalRequest, p
 
 	// Snapshot prior node states (before trigger) so we can compute minimal node_patches & a11y announcements.
 	beforeEC := &EvalContext{
-		Ctx:          ec.Ctx,
-		Operation:    ec.Operation,
-		PanelID:      ec.PanelID,
-		TenantID:     ec.TenantID,
-		UserID:       ec.UserID,
-		RecordKey:    ec.RecordKey,
-		Locale:       ec.Locale,
-		Record:       ec.Record,
-		UploadStager: ec.UploadStager,
-		State:        CloneState(beforeState),
-		Dirty:        make(map[string]struct{}),
-		Mutations:    make(map[string]any),
+		Ctx:                     ec.Ctx,
+		Operation:               ec.Operation,
+		PanelID:                 ec.PanelID,
+		TenantID:                ec.TenantID,
+		UserID:                  ec.UserID,
+		RecordKey:               ec.RecordKey,
+		Locale:                  ec.Locale,
+		Record:                  ec.Record,
+		UploadStager:            ec.UploadStager,
+		Translate:               ec.Translate,
+		LoadRelationshipOptions: ec.LoadRelationshipOptions,
+		State:                   CloneState(beforeState),
+		Dirty:                   make(map[string]struct{}),
+		Mutations:               make(map[string]any),
 	}
 	if len(req.PrevState) == 0 {
 		hydrateBlueprintState(bp.Nodes(), beforeEC, "", false)

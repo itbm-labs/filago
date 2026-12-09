@@ -394,6 +394,7 @@ type ExportJob struct {
 	TenantID    string         `json:"tenant_id,omitempty"`
 	Exporter    string         `json:"exporter"`
 	Label       string         `json:"label,omitempty"`
+	Format      string         `json:"format,omitempty"` // "csv" (default) | "xlsx"
 	FileDisk    string         `json:"file_disk,omitempty"`
 	FileName    string         `json:"file_name,omitempty"`
 	Columns     []string       `json:"columns,omitempty"`

@@ -23,9 +23,9 @@ type Rule func(ec *EvalContext, label string, value any) string
 
 // Required verifies the value is non-nil and non-empty.
 func Required() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
-			return fmt.Sprintf("The %s field is required.", label)
+			return ec.T("validation.required", fmt.Sprintf("The %s field is required.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -33,20 +33,20 @@ func Required() Rule {
 
 // MinLength validates minimum string length (in runes) or slice/map item count.
 func MinLength(min int) Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		switch v := value.(type) {
 		case string:
 			if len([]rune(v)) < min {
-				return fmt.Sprintf("The %s field must be at least %d characters.", label, min)
+				return ec.T("validation.min.string", fmt.Sprintf("The %s field must be at least %d characters.", label, min), map[string]any{"attribute": label, "min": min})
 			}
 		default:
 			rv := reflect.ValueOf(value)
 			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map {
 				if rv.Len() < min {
-					return fmt.Sprintf("The %s field must have at least %d items.", label, min)
+					return ec.T("validation.min.array", fmt.Sprintf("The %s field must have at least %d items.", label, min), map[string]any{"attribute": label, "min": min})
 				}
 			}
 		}
@@ -56,20 +56,20 @@ func MinLength(min int) Rule {
 
 // MaxLength validates maximum string length (in runes) or slice/map item count.
 func MaxLength(max int) Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		switch v := value.(type) {
 		case string:
 			if len([]rune(v)) > max {
-				return fmt.Sprintf("The %s field must not exceed %d characters.", label, max)
+				return ec.T("validation.max.string", fmt.Sprintf("The %s field must not exceed %d characters.", label, max), map[string]any{"attribute": label, "max": max})
 			}
 		default:
 			rv := reflect.ValueOf(value)
 			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map {
 				if rv.Len() > max {
-					return fmt.Sprintf("The %s field must not have more than %d items.", label, max)
+					return ec.T("validation.max.array", fmt.Sprintf("The %s field must not have more than %d items.", label, max), map[string]any{"attribute": label, "max": max})
 				}
 			}
 		}
@@ -79,14 +79,14 @@ func MaxLength(max int) Rule {
 
 // Email validates RFC 5322 email syntax.
 func Email() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		s := strings.TrimSpace(fmt.Sprint(value))
 		addr, err := mail.ParseAddress(s)
 		if err != nil || addr.Address != s || !strings.Contains(s, "@") {
-			return fmt.Sprintf("The %s field must be a valid email address.", label)
+			return ec.T("validation.email", fmt.Sprintf("The %s field must be a valid email address.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -94,13 +94,13 @@ func Email() Rule {
 
 // URL validates that value is an http or https URL with a host.
 func URL() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		u, err := url.Parse(strings.TrimSpace(fmt.Sprint(value)))
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Sprintf("The %s field must be a valid URL.", label)
+			return ec.T("validation.url", fmt.Sprintf("The %s field must be a valid URL.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -109,7 +109,7 @@ func URL() Rule {
 // Regex validates that value matches the compiled regular expression.
 func Regex(pattern string, customMessage ...string) Rule {
 	re := regexp.MustCompile(pattern)
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
@@ -117,7 +117,7 @@ func Regex(pattern string, customMessage ...string) Rule {
 			if len(customMessage) > 0 && customMessage[0] != "" {
 				return customMessage[0]
 			}
-			return fmt.Sprintf("The %s field format is invalid.", label)
+			return ec.T("validation.regex", fmt.Sprintf("The %s field format is invalid.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -125,12 +125,12 @@ func Regex(pattern string, customMessage ...string) Rule {
 
 // Numeric validates that value parses as a finite number.
 func Numeric() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if _, ok := asFloat(value); !ok {
-			return fmt.Sprintf("The %s field must be a number.", label)
+			return ec.T("validation.numeric", fmt.Sprintf("The %s field must be a number.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -138,13 +138,13 @@ func Numeric() Rule {
 
 // Min validates a numeric lower bound.
 func Min(minVal float64) Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		n, ok := asFloat(value)
 		if !ok || n < minVal {
-			return fmt.Sprintf("The %s field must be at least %g.", label, minVal)
+			return ec.T("validation.min.numeric", fmt.Sprintf("The %s field must be at least %g.", label, minVal), map[string]any{"attribute": label, "min": minVal})
 		}
 		return ""
 	}
@@ -152,13 +152,13 @@ func Min(minVal float64) Rule {
 
 // Max validates a numeric upper bound.
 func Max(maxVal float64) Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		n, ok := asFloat(value)
 		if !ok || n > maxVal {
-			return fmt.Sprintf("The %s field must not be greater than %g.", label, maxVal)
+			return ec.T("validation.max.numeric", fmt.Sprintf("The %s field must not be greater than %g.", label, maxVal), map[string]any{"attribute": label, "max": maxVal})
 		}
 		return ""
 	}
@@ -166,13 +166,13 @@ func Max(maxVal float64) Rule {
 
 // Between validates that a numeric value falls inclusively between min and max.
 func Between(min, max float64) Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		n, ok := asFloat(value)
 		if !ok || n < min || n > max {
-			return fmt.Sprintf("The %s field must be between %g and %g.", label, min, max)
+			return ec.T("validation.between.numeric", fmt.Sprintf("The %s field must be between %g and %g.", label, min, max), map[string]any{"attribute": label, "min": min, "max": max})
 		}
 		return ""
 	}
@@ -180,12 +180,12 @@ func Between(min, max float64) Rule {
 
 // Integer validates that value is an integral number (int, integral float, or base-10 integer string).
 func Integer() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if !isIntegerValue(value) {
-			return fmt.Sprintf("The %s field must be an integer.", label)
+			return ec.T("validation.integer", fmt.Sprintf("The %s field must be an integer.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -193,7 +193,7 @@ func Integer() Rule {
 
 // Boolean validates that value is a boolean (bool, 0/1, "0"/"1", "true"/"false").
 func Boolean() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if value == nil {
 			return ""
 		}
@@ -237,20 +237,20 @@ func Boolean() Rule {
 				return ""
 			}
 		}
-		return fmt.Sprintf("The %s field must be true or false.", label)
+		return ec.T("validation.boolean", fmt.Sprintf("The %s field must be true or false.", label), map[string]any{"attribute": label})
 	}
 }
 
 // Alpha validates that value contains only Unicode letters.
 func Alpha() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		s := fmt.Sprint(value)
 		for _, r := range s {
 			if !unicode.IsLetter(r) {
-				return fmt.Sprintf("The %s field must only contain letters.", label)
+				return ec.T("validation.alpha", fmt.Sprintf("The %s field must only contain letters.", label), map[string]any{"attribute": label})
 			}
 		}
 		return ""
@@ -259,14 +259,14 @@ func Alpha() Rule {
 
 // AlphaNum validates that value contains only Unicode letters and digits.
 func AlphaNum() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		s := fmt.Sprint(value)
 		for _, r := range s {
 			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				return fmt.Sprintf("The %s field must only contain letters and numbers.", label)
+				return ec.T("validation.alpha_num", fmt.Sprintf("The %s field must only contain letters and numbers.", label), map[string]any{"attribute": label})
 			}
 		}
 		return ""
@@ -275,12 +275,12 @@ func AlphaNum() Rule {
 
 // UUID validates that value parses as a valid UUID.
 func UUID() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if _, err := uuid.Parse(strings.TrimSpace(fmt.Sprint(value))); err != nil {
-			return fmt.Sprintf("The %s field must be a valid UUID.", label)
+			return ec.T("validation.uuid", fmt.Sprintf("The %s field must be a valid UUID.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -288,12 +288,12 @@ func UUID() Rule {
 
 // IP validates that value parses as a valid IPv4 or IPv6 address.
 func IP() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if net.ParseIP(strings.TrimSpace(fmt.Sprint(value))) == nil {
-			return fmt.Sprintf("The %s field must be a valid IP address.", label)
+			return ec.T("validation.ip", fmt.Sprintf("The %s field must be a valid IP address.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -301,7 +301,7 @@ func IP() Rule {
 
 // JSON validates that value is a valid JSON string or byte slice.
 func JSON() Rule {
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
@@ -315,14 +315,14 @@ func JSON() Rule {
 				return ""
 			}
 		}
-		return fmt.Sprintf("The %s field must be a valid JSON string.", label)
+		return ec.T("validation.json", fmt.Sprintf("The %s field must be a valid JSON string.", label), map[string]any{"attribute": label})
 	}
 }
 
 // StartsWith validates that value begins with at least one of the supplied prefixes.
 func StartsWith(prefixes ...string) Rule {
 	list := append([]string(nil), prefixes...)
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) || len(list) == 0 {
 			return ""
 		}
@@ -332,14 +332,15 @@ func StartsWith(prefixes ...string) Rule {
 				return ""
 			}
 		}
-		return fmt.Sprintf("The %s field must start with one of the following: %s.", label, strings.Join(list, ", "))
+		vals := strings.Join(list, ", ")
+		return ec.T("validation.starts_with", fmt.Sprintf("The %s field must start with one of the following: %s.", label, vals), map[string]any{"attribute": label, "values": vals})
 	}
 }
 
 // EndsWith validates that value ends with at least one of the supplied suffixes.
 func EndsWith(suffixes ...string) Rule {
 	list := append([]string(nil), suffixes...)
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) || len(list) == 0 {
 			return ""
 		}
@@ -349,7 +350,8 @@ func EndsWith(suffixes ...string) Rule {
 				return ""
 			}
 		}
-		return fmt.Sprintf("The %s field must end with one of the following: %s.", label, strings.Join(list, ", "))
+		vals := strings.Join(list, ", ")
+		return ec.T("validation.ends_with", fmt.Sprintf("The %s field must end with one of the following: %s.", label, vals), map[string]any{"attribute": label, "values": vals})
 	}
 }
 
@@ -359,12 +361,12 @@ func In(allowed ...string) Rule {
 	for _, a := range allowed {
 		set[a] = struct{}{}
 	}
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if _, ok := set[fmt.Sprint(value)]; !ok {
-			return fmt.Sprintf("The selected %s is invalid.", label)
+			return ec.T("validation.in", fmt.Sprintf("The selected %s is invalid.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -376,12 +378,12 @@ func NotIn(disallowed ...string) Rule {
 	for _, d := range disallowed {
 		set[d] = struct{}{}
 	}
-	return func(_ *EvalContext, label string, value any) string {
+	return func(ec *EvalContext, label string, value any) string {
 		if isEmptyValue(value) {
 			return ""
 		}
 		if _, banned := set[fmt.Sprint(value)]; banned {
-			return fmt.Sprintf("The selected %s is invalid.", label)
+			return ec.T("validation.not_in", fmt.Sprintf("The selected %s is invalid.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -411,7 +413,7 @@ func Confirmed(otherPath ...string) Rule {
 		}
 		other := ec.Get(target)
 		if other == nil || !valuesEqual(value, other) {
-			return fmt.Sprintf("The %s field confirmation does not match.", label)
+			return ec.T("validation.confirmed", fmt.Sprintf("The %s field confirmation does not match.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -424,7 +426,7 @@ func Same(otherPath string) Rule {
 			return ""
 		}
 		if ec == nil || !valuesEqual(value, ec.Get(otherPath)) {
-			return fmt.Sprintf("The %s field must match %s.", label, otherPath)
+			return ec.T("validation.same", fmt.Sprintf("The %s field must match %s.", label, otherPath), map[string]any{"attribute": label, "other": otherPath})
 		}
 		return ""
 	}
@@ -438,7 +440,7 @@ func Different(otherPath string) Rule {
 		}
 		other := ec.Get(otherPath)
 		if !isEmptyValue(other) && valuesEqual(value, other) {
-			return fmt.Sprintf("The %s field and %s must be different.", label, otherPath)
+			return ec.T("validation.different", fmt.Sprintf("The %s field and %s must be different.", label, otherPath), map[string]any{"attribute": label, "other": otherPath})
 		}
 		return ""
 	}
@@ -448,7 +450,7 @@ func Different(otherPath string) Rule {
 func RequiredIf(otherPath string, expected any) Rule {
 	return func(ec *EvalContext, label string, value any) string {
 		if ec != nil && valuesEqual(ec.Get(otherPath), expected) && isEmptyValue(value) {
-			return fmt.Sprintf("The %s field is required when %s is %v.", label, otherPath, expected)
+			return ec.T("validation.required_if", fmt.Sprintf("The %s field is required when %s is %v.", label, otherPath, expected), map[string]any{"attribute": label, "other": otherPath, "value": expected})
 		}
 		return ""
 	}
@@ -458,7 +460,7 @@ func RequiredIf(otherPath string, expected any) Rule {
 func RequiredUnless(otherPath string, expected any) Rule {
 	return func(ec *EvalContext, label string, value any) string {
 		if (ec == nil || !valuesEqual(ec.Get(otherPath), expected)) && isEmptyValue(value) {
-			return fmt.Sprintf("The %s field is required unless %s is %v.", label, otherPath, expected)
+			return ec.T("validation.required_unless", fmt.Sprintf("The %s field is required unless %s is %v.", label, otherPath, expected), map[string]any{"attribute": label, "other": otherPath, "values": expected})
 		}
 		return ""
 	}
@@ -473,7 +475,8 @@ func RequiredWith(paths ...string) Rule {
 		}
 		for _, p := range list {
 			if !isEmptyValue(ec.Get(p)) {
-				return fmt.Sprintf("The %s field is required when %s is present.", label, strings.Join(list, ", "))
+				vals := strings.Join(list, ", ")
+				return ec.T("validation.required_with", fmt.Sprintf("The %s field is required when %s is present.", label, vals), map[string]any{"attribute": label, "values": vals})
 			}
 		}
 		return ""
@@ -489,7 +492,8 @@ func RequiredWithout(paths ...string) Rule {
 		}
 		for _, p := range list {
 			if ec == nil || isEmptyValue(ec.Get(p)) {
-				return fmt.Sprintf("The %s field is required when %s is not present.", label, strings.Join(list, ", "))
+				vals := strings.Join(list, ", ")
+				return ec.T("validation.required_without", fmt.Sprintf("The %s field is required when %s is not present.", label, vals), map[string]any{"attribute": label, "values": vals})
 			}
 		}
 		return ""
@@ -524,14 +528,14 @@ func compareDateRule(target string, cmp func(val, ref time.Time) bool, desc stri
 		}
 		valTime, ok := parseDateTime(value)
 		if !ok {
-			return fmt.Sprintf("The %s field must be a valid date.", label)
+			return ec.T("validation.date", fmt.Sprintf("The %s field must be a valid date.", label), map[string]any{"attribute": label})
 		}
 		refTime, ok := resolveTargetDateTime(ec, target)
 		if !ok {
 			return ""
 		}
 		if !cmp(valTime, refTime) {
-			return fmt.Sprintf("The %s field must be a date %s %s.", label, desc, target)
+			return ec.T("validation.date_compare", fmt.Sprintf("The %s field must be a date %s %s.", label, desc, target), map[string]any{"attribute": label, "comparison": desc, "date": target})
 		}
 		return ""
 	}
@@ -550,7 +554,7 @@ func Distinct() Rule {
 			for i := 0; i < rv.Len(); i++ {
 				key := canonicalDistinctKey(rv.Index(i).Interface())
 				if _, dup := seen[key]; dup {
-					return fmt.Sprintf("The %s field has a duplicate value.", label)
+					return ec.T("validation.distinct", fmt.Sprintf("The %s field has a duplicate value.", label), map[string]any{"attribute": label})
 				}
 				seen[key] = struct{}{}
 			}
@@ -588,7 +592,7 @@ func Distinct() Rule {
 				}
 			}
 			if matches > 1 {
-				return fmt.Sprintf("The %s field has a duplicate value.", label)
+				return ec.T("validation.distinct", fmt.Sprintf("The %s field has a duplicate value.", label), map[string]any{"attribute": label})
 			}
 		}
 		return ""
@@ -616,7 +620,7 @@ func Unique(ignoreRecord bool, scopedToTenant bool, check UniqueCheckFunc) Rule 
 			return fmt.Sprintf("Unable to verify uniqueness for %s.", label)
 		}
 		if !ok {
-			return fmt.Sprintf("The %s has already been taken.", label)
+			return ec.T("validation.unique", fmt.Sprintf("The %s has already been taken.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}
@@ -634,7 +638,7 @@ func Exists(scopedToTenant bool, check ExistsCheckFunc) Rule {
 		}
 		ok, err := check(ec.Ctx, tenantID, value)
 		if err != nil || !ok {
-			return fmt.Sprintf("The selected %s does not exist.", label)
+			return ec.T("validation.exists", fmt.Sprintf("The selected %s does not exist.", label), map[string]any{"attribute": label})
 		}
 		return ""
 	}

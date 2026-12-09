@@ -39,26 +39,32 @@ type AuthURLConfig struct {
 
 // PanelConfig carries immutable panel styling, locale, layout, and endpoint metadata.
 type PanelConfig struct {
-	ID                        string         `json:"id"`
-	Path                      string         `json:"path"`
-	BrandName                 string         `json:"brand_name"`
-	BrandLogo                 string         `json:"brand_logo,omitempty"`
-	Favicon                   string         `json:"favicon,omitempty"`
-	ViteTheme                 string         `json:"vite_theme,omitempty"`
-	Locale                    string         `json:"locale"`
-	Dir                       string         `json:"dir"`       // "ltr" | "rtl"
-	DarkMode                  string         `json:"dark_mode"` // "system" | "light" | "dark"
-	Colors                    ColorPalette   `json:"colors"`
-	Layout                    LayoutConfig   `json:"layout"`
-	SubNavigationPosition     string         `json:"sub_navigation_position,omitempty"` // "start" | "end" | "top"
-	UnsavedChangesAlerts      bool           `json:"unsaved_changes_alerts,omitempty"`
-	DatabaseNotifications     bool           `json:"database_notifications,omitempty"`
-	NotificationsPollInterval string         `json:"notifications_poll_interval,omitempty"`
-	UnreadNotificationsCount  int            `json:"unread_notifications_count,omitempty"`
-	GlobalSearchURL           string         `json:"global_search_url,omitempty"`
-	UploadStageURL            string         `json:"upload_stage_url,omitempty"`
-	AuthURLs                  *AuthURLConfig `json:"auth_urls,omitempty"`
-	Reverb                    ReverbConfig   `json:"reverb"`
+	ID                        string            `json:"id"`
+	Path                      string            `json:"path"`
+	BrandName                 string            `json:"brand_name"`
+	BrandLogo                 string            `json:"brand_logo,omitempty"`
+	DarkModeBrandLogo         string            `json:"dark_mode_brand_logo,omitempty"`
+	BrandLogoHeight           string            `json:"brand_logo_height,omitempty"`
+	Favicon                   string            `json:"favicon,omitempty"`
+	Font                      string            `json:"font,omitempty"`
+	MaxContentWidth           string            `json:"max_content_width,omitempty"`
+	ViteTheme                 string            `json:"vite_theme,omitempty"`
+	Locale                    string            `json:"locale"`
+	Dir                       string            `json:"dir"`       // "ltr" | "rtl"
+	DarkMode                  string            `json:"dark_mode"` // "system" | "light" | "dark"
+	Colors                    ColorPalette      `json:"colors"`
+	Layout                    LayoutConfig      `json:"layout"`
+	SubNavigationPosition     string            `json:"sub_navigation_position,omitempty"` // "start" | "end" | "top"
+	UnsavedChangesAlerts      bool              `json:"unsaved_changes_alerts,omitempty"`
+	DatabaseNotifications     bool              `json:"database_notifications,omitempty"`
+	NotificationsPollInterval string            `json:"notifications_poll_interval,omitempty"`
+	UnreadNotificationsCount  int               `json:"unread_notifications_count,omitempty"`
+	GlobalSearchURL           string            `json:"global_search_url,omitempty"`
+	GlobalSearchKeyBindings   []string          `json:"global_search_key_bindings,omitempty"`
+	UploadStageURL            string            `json:"upload_stage_url,omitempty"`
+	AuthURLs                  *AuthURLConfig    `json:"auth_urls,omitempty"`
+	Translations              map[string]string `json:"translations,omitempty"`
+	Reverb                    ReverbConfig      `json:"reverb"`
 }
 
 // ColorPalette maps semantic roles to Tailwind v4 palette names or CSS color tokens.
@@ -73,9 +79,11 @@ type ColorPalette struct {
 
 // LayoutConfig controls panel shell chrome behavior.
 type LayoutConfig struct {
-	TopNavigation      bool `json:"top_navigation"`
-	SidebarCollapsible bool `json:"sidebar_collapsible"`
-	SPAPrefetch        bool `json:"spa_prefetch"`
+	TopNavigation      bool  `json:"top_navigation"`
+	SidebarCollapsible bool  `json:"sidebar_collapsible"`
+	SPAPrefetch        bool  `json:"spa_prefetch"`
+	Topbar             *bool `json:"topbar,omitempty"`
+	Navigation         *bool `json:"navigation,omitempty"`
 }
 
 // ReverbConfig lists the authorized private Reverb channels for the active session.
@@ -170,10 +178,11 @@ type RenderHookEntry struct {
 
 // SearchResult is a single Global Search (Cmd+K) hit returned by GET /{panel}/_search.
 type SearchResult struct {
-	Resource string            `json:"resource"`
-	Title    string            `json:"title"`
-	URL      string            `json:"url"`
-	Details  map[string]string `json:"details,omitempty"`
+	Resource string             `json:"resource"`
+	Title    string             `json:"title"`
+	URL      string             `json:"url"`
+	Details  map[string]string  `json:"details,omitempty"`
+	Actions  []ActionDescriptor `json:"actions,omitempty"`
 }
 
 // ResponsiveSpan specifies responsive grid column counts or spans (1-12).
@@ -325,6 +334,7 @@ type TablePayload struct {
 	EmptyState           *TableEmptyState         `json:"empty_state,omitempty"`
 	CardGrid             *ResponsiveSpan          `json:"card_grid,omitempty"`
 	Reorderable          ReorderConfig            `json:"reorderable"`
+	ReorderableColumns   bool                     `json:"reorderable_columns,omitempty"`
 	Tabs                 []TableTab               `json:"tabs,omitempty"`
 	Query                TableQueryState          `json:"query"`
 	ActiveIndicators     []FilterIndicator        `json:"active_indicators,omitempty"`
@@ -403,6 +413,7 @@ type TableRow struct {
 	Group        string               `json:"group,omitempty"`
 	URL          string               `json:"url,omitempty"`
 	RecordAction string               `json:"record_action,omitempty"`
+	Classes      string               `json:"classes,omitempty"`
 	Trashed      bool                 `json:"trashed,omitempty"`
 	Cells        map[string]CellValue `json:"cells"`
 	Actions      []ActionDescriptor   `json:"actions,omitempty"`
@@ -535,8 +546,10 @@ type ModalConfig struct {
 	StickyHeader       bool               `json:"sticky_header,omitempty"`
 	StickyFooter       bool               `json:"sticky_footer,omitempty"`
 	SubmitLabel        string             `json:"submit_label"`
+	SubmitColor        string             `json:"submit_color,omitempty"`
 	CancelLabel        string             `json:"cancel_label"`
 	CloseByClick       bool               `json:"close_by_click"`
+	CloseByEscape      *bool              `json:"close_by_escape,omitempty"`
 	A11yRole           string             `json:"a11y_role"` // "dialog" | "alertdialog"
 	ExtraFooterActions []ActionDescriptor `json:"extra_footer_actions,omitempty"`
 }

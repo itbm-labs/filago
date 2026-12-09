@@ -51,6 +51,7 @@ type Blueprint struct {
 	bulkActions          []wire.ActionDescriptor
 	rowActions           RowActionFunc
 	recordURL            func(ctx context.Context, record any, key string) string
+	recordClasses        func(ctx context.Context, record any, key string) string
 	recordAction         string
 	emptyState           *wire.TableEmptyState
 	defaultSort          *wire.SortState
@@ -64,6 +65,7 @@ type Blueprint struct {
 	pollInterval         string
 	selectAllAcrossPages bool
 	deselectAfterBulk    bool
+	reorderableColumns   bool
 	eagerLoads           []string
 	cardGrid             *wire.ResponsiveSpan
 	reorderable          wire.ReorderConfig
@@ -336,6 +338,18 @@ func (b *Builder[T]) EmptyState(heading, description, icon string, actions ...wi
 	return b
 }
 
+// EmptyStateActions attaches call-to-action buttons to the table's empty state.
+func (b *Builder[T]) EmptyStateActions(actions ...wire.ActionDescriptor) *Builder[T] {
+	if len(actions) == 0 {
+		return b
+	}
+	if b.bp.emptyState == nil {
+		b.bp.emptyState = &wire.TableEmptyState{Heading: "No records found"}
+	}
+	b.bp.emptyState.Actions = append(b.bp.emptyState.Actions, actions...)
+	return b
+}
+
 // RecordURL resolves a clickable row navigation URL for each record.
 func (b *Builder[T]) RecordURL(fn func(ctx context.Context, record T, key string) string) *Builder[T] {
 	if fn == nil {
@@ -348,6 +362,24 @@ func (b *Builder[T]) RecordURL(fn func(ctx context.Context, record T, key string
 		}
 		if ptr, ok := record.(*T); ok && ptr != nil {
 			return fn(ctx, *ptr, key)
+		}
+		return ""
+	}
+	return b
+}
+
+// RecordClasses computes conditional CSS class names applied to each rendered table row.
+func (b *Builder[T]) RecordClasses(fn func(record T) string) *Builder[T] {
+	if fn == nil {
+		b.bp.recordClasses = nil
+		return b
+	}
+	b.bp.recordClasses = func(_ context.Context, record any, _ string) string {
+		if typed, ok := record.(T); ok {
+			return fn(typed)
+		}
+		if ptr, ok := record.(*T); ok && ptr != nil {
+			return fn(*ptr)
 		}
 		return ""
 	}
@@ -403,6 +435,16 @@ func (b *Builder[T]) DeselectAfterBulk(v ...bool) *Builder[T] {
 		val = v[0]
 	}
 	b.bp.deselectAfterBulk = val
+	return b
+}
+
+// ReorderableColumns allows users to reorder visible table columns in the column manager UI.
+func (b *Builder[T]) ReorderableColumns(v ...bool) *Builder[T] {
+	val := true
+	if len(v) > 0 {
+		val = v[0]
+	}
+	b.bp.reorderableColumns = val
 	return b
 }
 
@@ -675,7 +717,7 @@ func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Rep
 		cells := make(map[string]wire.CellValue, len(bp.columnMap))
 		bp.walkColumns(func(col *Column) {
 			if !col.isLayout() {
-				cells[col.key] = col.evaluateCell(item)
+				cells[col.key] = col.evaluateCell(ctx, item)
 			}
 		})
 		var rowActs []wire.ActionDescriptor
@@ -685,6 +727,10 @@ func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Rep
 		rowURL := ""
 		if bp.recordURL != nil {
 			rowURL = bp.recordURL(ctx, item, key)
+		}
+		rowClasses := ""
+		if bp.recordClasses != nil {
+			rowClasses = bp.recordClasses(ctx, item, key)
 		}
 		groupVal := ""
 		if activeGroup != nil {
@@ -698,6 +744,7 @@ func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Rep
 			Key:          key,
 			Group:        groupVal,
 			URL:          rowURL,
+			Classes:      rowClasses,
 			RecordAction: bp.recordAction,
 			Trashed:      data.IsRecordTrashed(repo, item),
 			Cells:        cells,
@@ -757,6 +804,7 @@ func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Rep
 		PollInterval:         bp.pollInterval,
 		SelectAllAcrossPages: bp.selectAllAcrossPages,
 		DeselectAfterBulk:    bp.deselectAfterBulk,
+		ReorderableColumns:   bp.reorderableColumns,
 		HiddenColumns:        hiddenCols,
 		EmptyState:           cloneEmptyState(bp.emptyState),
 		CardGrid:             bp.cardGrid,

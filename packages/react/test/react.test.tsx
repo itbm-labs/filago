@@ -29,6 +29,9 @@ import {
   parsePollIntervalMs,
   renderSafeMarkdown,
   resolveColumnSpanStyle,
+  safeExtraAttributes,
+  sanitizeHtml,
+  translateUI,
   type SharedProps,
   type TablePayload,
 } from '../src/index.js';
@@ -948,5 +951,312 @@ describe('@filago/react runtime & Inertia page shells', () => {
       ),
       false,
     );
+  });
+
+  it('sanitizes untrusted HTML, filters unsafe extra attributes, masks money values, and translates UI strings', () => {
+    const clean = sanitizeHtml(
+      '<p>Hello <strong>world</strong></p><script>alert(1)</script><img src="x" onerror="evil()"><a href="javascript:alert(1)">Bad</a><a href="https://example.com" onclick="bad()">Good</a>',
+    );
+    assert.match(clean, /<p>Hello <strong>world<\/strong><\/p>/);
+    assert.doesNotMatch(clean, /<script/i);
+    assert.doesNotMatch(clean, /onerror/i);
+    assert.doesNotMatch(clean, /onclick/i);
+    assert.doesNotMatch(clean, /javascript:/i);
+    assert.match(clean, /href="https:\/\/example\.com"/);
+
+    const extra = safeExtraAttributes({
+      class: 'custom-field-class',
+      'data-testid': 'amount-input',
+      'aria-describedby': 'amount-help',
+      autoComplete: 'off',
+      onclick: 'alert(1)',
+      dangerouslySetInnerHTML: { __html: '<script>' },
+      href: 'javascript:evil()',
+    });
+    assert.equal(extra.className, 'custom-field-class');
+    assert.equal(extra.attrs['data-testid'], 'amount-input');
+    assert.equal(extra.attrs['aria-describedby'], 'amount-help');
+    assert.equal(extra.attrs.autoComplete, 'off');
+    assert.equal('onclick' in extra.attrs, false);
+    assert.equal('dangerouslySetInnerHTML' in extra.attrs, false);
+    assert.equal('href' in extra.attrs, false);
+
+    assert.equal(applyInputMask('12345.678', 'money', 2), '12,345.67');
+    assert.equal(applyInputMask('9876543', 'money', 0), '9,876,543');
+
+    assert.equal(
+      translateUI({ 'table.search': 'Buscar registros' }, 'table.search', 'Search…'),
+      'Buscar registros',
+    );
+    assert.equal(translateUI(undefined, 'table.search', 'Search…'), 'Search…');
+  });
+
+  it('renders FusedGroup, custom DateCalendarField, TableSelect, ModalTableSelect, CustomField, ARIA tabs, and sanitized HTML infolist entries', () => {
+    const SignaturePad = ({ value }: { value: unknown }) =>
+      React.createElement('div', { className: 'sig-pad' }, `SIG:${String(value ?? '')}`);
+
+    const registry = createFilagoReactApp({
+      fields: { SignaturePad },
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        FilagoProvider,
+        { registry },
+        React.createElement(SchemaRenderer, {
+          state: {
+            price: '1234.50',
+            currency: 'GBP',
+            due_date: '2026-06-15',
+            customer_id: 'c1',
+            reviewer_id: 'r2',
+            signature: 'signed-ok',
+            raw_html: '<p>Safe <em>markup</em></p><script>boom()</script>',
+          },
+          nodes: [
+            {
+              id: 'fg_price',
+              kind: 'fused_group',
+              visible: true,
+              children: [
+                {
+                  id: 'f_price',
+                  kind: 'text_input',
+                  path: 'price',
+                  label: 'Amount',
+                  visible: true,
+                  props: { mask: 'money', money_decimals: 2, extra_attributes: { 'data-qa': 'price-field', onclick: 'bad()' } },
+                },
+                {
+                  id: 'f_currency',
+                  kind: 'text_input',
+                  path: 'currency',
+                  label: 'Currency',
+                  visible: true,
+                },
+              ],
+            },
+            {
+              id: 'f_cal',
+              kind: 'date_picker',
+              path: 'due_date',
+              label: 'Scheduled Date',
+              visible: true,
+              props: { native: false, disabled_dates: ['2026-06-16'] },
+            },
+            {
+              id: 'f_ts',
+              kind: 'table_select',
+              path: 'customer_id',
+              label: 'Customer',
+              visible: true,
+              props: {
+                options: [
+                  { value: 'c1', label: 'Northwind', description: 'Gold' },
+                  { value: 'c2', label: 'Globex', description: 'Silver' },
+                ],
+              },
+            },
+            {
+              id: 'f_mts',
+              kind: 'modal_table_select',
+              path: 'reviewer_id',
+              label: 'Reviewer',
+              visible: true,
+              props: {
+                options: [{ value: 'r2', label: 'Priya Shah', description: 'Lead Reviewer' }],
+              },
+            },
+            {
+              id: 'f_sig',
+              kind: 'custom_field',
+              path: 'signature',
+              label: 'Signature',
+              visible: true,
+              props: { component: 'SignaturePad' },
+            },
+            {
+              id: 'tabs_aria',
+              kind: 'tabs',
+              visible: true,
+              children: [
+                { id: 'ta0', kind: 'tab', label: 'Overview', visible: true, children: [] },
+                { id: 'ta1', kind: 'tab', label: 'Security', visible: true, children: [] },
+              ],
+            },
+            {
+              id: 'e_html',
+              kind: 'text_entry',
+              path: 'raw_html',
+              label: 'Formatted Notes',
+              visible: true,
+              props: { html: true, formatted: '<p>Safe <em>markup</em></p><script>boom()</script>' },
+            },
+          ],
+        }),
+      ),
+    );
+
+    assert.match(html, /fg-fused-group/);
+    assert.match(html, /data-qa="price-field"/);
+    assert.doesNotMatch(html, /onclick=/);
+    assert.match(html, /fg-datepicker-trigger/);
+    assert.match(html, /fg-table-select/);
+    assert.match(html, /Northwind/);
+    assert.match(html, /fg-modal-table-select/);
+    assert.match(html, /Priya Shah/);
+    assert.match(html, /SIG:signed-ok/);
+    assert.match(html, /aria-controls="tabs_aria_panel_0"/);
+    assert.match(html, /aria-labelledby="tabs_aria_tab_0"/);
+    assert.match(html, /<em>markup<\/em>/);
+    assert.doesNotMatch(html, /<script>boom/);
+  });
+
+  it('renders TableRenderer aria-sort, row classes, reorderable columns, numbered offset pagination, and sanitized HTML cells', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(TableRenderer, {
+        translations: { 'table.search': 'Filter orders…' },
+        table: {
+          ...sampleTable,
+          reorderable_columns: true,
+          query: { sort: { column: 'number', direction: 'asc' } },
+          columns: [
+            { key: 'number', kind: 'text', label: 'Order #', sortable: true, toggleable: false, visible: true },
+            { key: 'bio', kind: 'text', label: 'Notes', sortable: false, toggleable: true, visible: true, props: { html: true } },
+          ],
+          rows: [
+            {
+              key: 'ord_500',
+              classes: 'order-priority-row',
+              cells: {
+                number: { value: 'INV-500', formatted: 'INV-500' },
+                bio: { value: '<b>VIP</b><script>xss()</script>', formatted: '<b>VIP</b><script>xss()</script>' },
+              },
+              actions: [],
+            },
+          ],
+          pagination: { mode: 'offset', page: 3, per_page: 10, total: 100 },
+        },
+      }),
+    );
+
+    assert.match(html, /aria-sort="ascending"/);
+    assert.match(html, /order-priority-row/);
+    assert.match(html, /<b>VIP<\/b>/);
+    assert.doesNotMatch(html, /<script>xss/);
+    assert.match(html, /fg-pagination/);
+    assert.match(html, /aria-current="page"/);
+    assert.match(html, /Move Order # left/);
+    assert.match(html, /Filter orders…/);
+  });
+
+  it('renders PanelLayout branding/layout toggles, ActionModalStack submit_color, AuthPage MFA enrolment/email OTP, and ProfilePage QR SVG & disable password', () => {
+    const layoutHtml = renderToStaticMarkup(
+      <PanelLayout
+        filago={{
+          ...sampleShared,
+          panel: {
+            ...sampleShared.panel,
+            brand_logo: '/logo-light.svg',
+            dark_mode_brand_logo: '/logo-dark.svg',
+            brand_logo_height: '2.25rem',
+            font: 'Plus Jakarta Sans',
+            max_content_width: '96rem',
+            dark_mode: 'dark',
+            layout: {
+              top_navigation: false,
+              sidebar_collapsible: true,
+              spa_prefetch: true,
+              topbar: false,
+              navigation: false,
+            },
+          },
+          render_hooks: {
+            'panels::footer': [{ component: 'CustomFooter' }],
+          },
+        }}
+        title="Clean Canvas"
+      >
+        <p>Body content</p>
+      </PanelLayout>,
+    );
+    assert.match(layoutHtml, /--fg-max-content-width:96rem/);
+    assert.match(layoutHtml, /Plus Jakarta Sans/);
+    assert.doesNotMatch(layoutHtml, /class="fg-topbar"/);
+    assert.doesNotMatch(layoutHtml, /class="fg-sidebar"/);
+
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(ActionModalStack, {
+        layers: [
+          {
+            frame: { action: 'delete', record_key: '1' },
+            operation: 'delete',
+            actionToken: 'tok_del',
+            modal: {
+              heading: 'Delete Record',
+              width: 'sm',
+              slide_over: false,
+              submit_label: 'Confirm Delete',
+              submit_color: 'danger',
+              cancel_label: 'Cancel',
+              close_by_click: false,
+              close_by_escape: false,
+              a11y_role: 'alertdialog',
+            },
+            errors: {},
+          },
+        ],
+        onCloseTop: () => {},
+        onSubmitTop: () => {},
+      }),
+    );
+    assert.match(modalHtml, /data-color="danger"[^>]*>Confirm Delete<\/button>/);
+
+    const mfaEnrolHtml = renderToStaticMarkup(
+      React.createElement(AuthPage, {
+        mode: 'mfa',
+        brand_name: 'Acme Ops',
+        mfa_enrollment_required: true,
+        mfa_methods: ['totp', 'email_otp'],
+        mfa_setup_url: '/admin/mfa/setup',
+        mfa_enable_url: '/admin/mfa/enable',
+        mfa_email_otp_url: '/admin/mfa/email-otp/send',
+      }),
+    );
+    assert.match(mfaEnrolHtml, /Set Up Two-Factor Authentication/);
+    assert.match(mfaEnrolHtml, /Set up authenticator app/);
+
+    const mfaEmailHtml = renderToStaticMarkup(
+      React.createElement(AuthPage, {
+        mode: 'mfa',
+        brand_name: 'Acme Ops',
+        mfa_methods: ['totp', 'email_otp'],
+        mfa_email_otp_url: '/admin/mfa/email-otp/send',
+      }),
+    );
+    assert.match(mfaEmailHtml, /Send code via email/);
+
+    const profileSetupHtml = renderToStaticMarkup(
+      React.createElement(ProfilePage, {
+        filago: sampleShared,
+        user: { name: 'Alex Rivera', email: 'alex@acme.test' },
+        mfa_enabled: false,
+        mfa_secret: 'JBSWY3DPEHPK3PXP',
+        mfa_qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21"/></svg>',
+      }),
+    );
+    assert.match(profileSetupHtml, /fg-qr-code/);
+    assert.match(profileSetupHtml, /data:image\/svg\+xml;utf8,/);
+
+    const profileEnabledHtml = renderToStaticMarkup(
+      React.createElement(ProfilePage, {
+        filago: sampleShared,
+        user: { name: 'Alex Rivera', email: 'alex@acme.test' },
+        mfa_enabled: true,
+        mfa_confirmed: true,
+      }),
+    );
+    assert.match(profileEnabledHtml, /id="fg-mfa-disable-pw"/);
+    assert.match(profileEnabledHtml, /Confirm your password/);
   });
 });

@@ -40,7 +40,14 @@ func Admin(signingKey []byte) *filago.Panel {
 	p := filago.NewPanel("admin").
 		SetPath("/admin").
 		BrandName("Acme Ops").
+		DarkModeBrandLogo("/images/logo-dark.svg").
+		BrandLogoHeight("2rem").
+		Font("Inter").
+		MaxContentWidth("84rem").
 		Locale("en-GB", "ltr").
+		Translations("en-GB", map[string]string{
+			"table.search": "Search records…",
+		}).
 		DarkMode("system").
 		Colors(wire.ColorPalette{
 			Primary: "amber",
@@ -50,9 +57,11 @@ func Admin(signingKey []byte) *filago.Panel {
 			Info:    "sky",
 			Gray:    "zinc",
 		}).
+		StrictAuthorization(true).
 		DatabaseTransactions().
 		UnsavedChangesAlerts().
 		DatabaseNotifications(true, "30s").
+		GlobalSearchKeyBindings("mod+k", "/").
 		SubNavigationPosition("start").
 		NavigationGroups(
 			filago.NavGroupConfig{Label: "Shop", Icon: "heroicon-o-shopping-bag", Collapsible: true, Sort: 1},
@@ -72,6 +81,7 @@ func Admin(signingKey []byte) *filago.Panel {
 	return filago.WithLaravelAuth[User](p, filago.LaravelAuthConfig[User]{
 		TOTPIssuer: "Acme Ops",
 		MFAStore:   filago.NewMemoryMFAStore(), // Replace with a DB-backed filago.MFAStore in production
+		// Optional: wire Email OTP delivery via SendEmailOTP: func(ctx context.Context, user User, code string) error { ... }
 	})
 }
 ```
@@ -102,7 +112,7 @@ func Options() laravel.Options {
 - Private Reverb WebSocket channel authorizers (`RegisterChannels`).
 - Filago's canonical database migrations (`filago_notifications`, `filago_imports`, `filago_exports`).
 - Queue job handlers (`action.Jobs()` — `action.ExportJob` and `action.ImportJob`).
-- CLI generators (`make:filago-*`) and hourly scheduled cleanup for `filago:prune-tmp-uploads`.
+- All 14 CLI generators (`make:filago-*`) and hourly scheduled cleanup for `filago:prune-tmp-uploads`.
 
 Set `FILAGO_SIGNING_KEY` (or call `Panel.ContextSigner(...)`) in production so context/action tokens remain valid across restarts and replicas. Without it, `Boot()` generates a process-local random key.
 
@@ -114,7 +124,7 @@ Alternatively, mount manually inside `routes/web.go` and `routes/channels.go` vi
 npm install @filago/core @filago/react
 ```
 
-Register Filago's Inertia v3 pages, Inertia router, custom extensions, and design tokens in `resources/js/app.tsx`:
+Register Filago's Inertia v3 pages, Inertia router, custom extensions, and design tokens in `resources/js/app.tsx` (for Tailwind CSS v4 projects that also want utility tokens, import `@import "@filago/react/theme.css";` in your CSS entry alongside `@filago/react/styles.css`):
 
 ```tsx
 import '../css/app.css';

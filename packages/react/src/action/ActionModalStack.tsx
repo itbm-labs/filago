@@ -12,7 +12,8 @@ import {
 } from '@filago/core';
 import { SchemaRenderer, type SchemaRendererProps } from '../schema/SchemaRenderer.js';
 import { FilagoIcon } from '../components/Icon.js';
-import { semanticColorText } from '../utils/helpers.js';
+import { semanticColorText, translateUI } from '../utils/helpers.js';
+import { useFocusTrap } from '../utils/a11y.js';
 
 export interface ModalLayerClientPatch {
   state?: Record<string, unknown>;
@@ -44,6 +45,7 @@ export interface ActionModalStackProps {
   headers?: Record<string, string>;
   submitting?: boolean;
   actionsForKeyBindings?: KeyBindingAction[];
+  translations?: Record<string, string>;
 }
 
 /**
@@ -132,6 +134,7 @@ export function ActionModalStack({
   headers,
   submitting = false,
   actionsForKeyBindings,
+  translations,
 }: ActionModalStackProps) {
   const [internalSubmitting, setInternalSubmitting] = useState(false);
   const [localPatches, setLocalPatches] = useState<
@@ -148,6 +151,11 @@ export function ActionModalStack({
 
   const prevStatesRef = useRef<Record<number, Record<string, unknown>>>({});
   const evaluatorsRef = useRef<Map<string, SchemaEvaluatorClient>>(new Map());
+  const topDialogRef = useRef<HTMLDivElement>(null);
+  const isBusy = submitting || internalSubmitting;
+  const topLayer = layers.length > 0 ? layers[layers.length - 1] : undefined;
+
+  useFocusTrap(topDialogRef, layers.length > 0);
 
   // Clean up local patches when stack shrinks
   useEffect(() => {
@@ -190,17 +198,19 @@ export function ActionModalStack({
     return client;
   };
 
-  // Escape closes top modal
+  // Escape closes top modal unless busy, already handled by nested widget, or close_by_escape === false
   useEffect(() => {
     if (layers.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseTop();
-      }
+      if (e.key !== 'Escape' || e.defaultPrevented || isBusy) return;
+      if (topLayer?.modal.close_by_escape === false) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseTop();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [layers.length, onCloseTop]);
+  }, [layers.length, isBusy, topLayer, onCloseTop]);
 
   // Key bindings for top modal extra footer actions
   const topModalBindings = useMemo<KeyBindingAction[]>(() => {
@@ -227,8 +237,6 @@ export function ActionModalStack({
   useActionKeyBindings(actionsForKeyBindings, layers.length === 0);
 
   if (layers.length === 0) return null;
-
-  const isBusy = submitting || internalSubmitting;
 
   const evaluateModalLive = (
     layer: ActiveModalLayer,
@@ -343,6 +351,7 @@ export function ActionModalStack({
             }}
           >
             <div
+              ref={isTop ? topDialogRef : undefined}
               className="fg-ac-modal"
               data-width={modal.width}
               data-sticky-header={modal.sticky_header ? 'true' : undefined}
@@ -371,7 +380,7 @@ export function ActionModalStack({
                 <button
                   type="button"
                   className="fg-ac-btn fg-icon-btn fg-btn-xs"
-                  aria-label="Close modal"
+                  aria-label={translateUI(translations, 'close', 'Close')}
                   disabled={isBusy}
                   onClick={onCloseTop}
                 >
@@ -477,15 +486,17 @@ export function ActionModalStack({
                       disabled={isBusy}
                       onClick={onCloseTop}
                     >
-                      {modal.cancel_label || 'Cancel'}
+                      {modal.cancel_label || translateUI(translations, 'cancel', 'Cancel')}
                     </button>
                     <button
                       type="submit"
                       className="fg-ac-btn"
-                      data-color="primary"
+                      data-color={modal.submit_color || 'primary'}
                       disabled={isBusy}
                     >
-                      {isBusy ? 'Submitting…' : modal.submit_label || 'Submit'}
+                      {isBusy
+                        ? translateUI(translations, 'submitting', 'Submitting…')
+                        : modal.submit_label || translateUI(translations, 'submit', 'Submit')}
                     </button>
                   </div>
                 </div>

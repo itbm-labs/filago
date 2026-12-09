@@ -287,14 +287,9 @@ func executePaginate[T any](
 			cols = defaultSearchCols
 		}
 		if len(cols) > 0 {
-			pattern := "%" + q + "%"
 			base = base.WhereGroup(func(g *model.Builder[T]) *model.Builder[T] {
 				for i, col := range cols {
-					if i == 0 {
-						g = g.WhereLike(col, pattern, false)
-					} else {
-						g = g.OrWhereLike(col, pattern, false)
-					}
+					g = applyLikeClause(g, col, "%", q, "%", false, i > 0)
 				}
 				return g
 			})
@@ -505,10 +500,59 @@ func computeModelAggregates[T any](ctx context.Context, base *model.Builder[T], 
 
 func columnAllowed(allowed map[string]struct{}, col string) bool {
 	if len(allowed) == 0 {
-		return true
+		return false
 	}
 	_, ok := allowed[col]
 	return ok
+}
+
+func isSafeSQLIdentifier(col string) bool {
+	if col == "" {
+		return false
+	}
+	for i := 0; i < len(col); i++ {
+		ch := col[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || (i > 0 && ((ch >= '0' && ch <= '9') || ch == '.')) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func escapeLikeLiteral(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func applyLikeClause[T any](q *model.Builder[T], col, prefix, raw, suffix string, negate, useOr bool) *model.Builder[T] {
+	if !strings.ContainsAny(raw, `%_\`) {
+		pattern := prefix + raw + suffix
+		if negate {
+			if useOr {
+				return q.OrWhereGroup(func(sub *model.Builder[T]) *model.Builder[T] {
+					return sub.WhereNotLike(col, pattern, false)
+				})
+			}
+			return q.WhereNotLike(col, pattern, false)
+		}
+		if useOr {
+			return q.OrWhereLike(col, pattern, false)
+		}
+		return q.WhereLike(col, pattern, false)
+	}
+	if !isSafeSQLIdentifier(col) {
+		return q
+	}
+	pattern := prefix + escapeLikeLiteral(raw) + suffix
+	expr := "LOWER(" + col + ") LIKE LOWER(?) ESCAPE '\\'"
+	if negate {
+		expr = "LOWER(" + col + ") NOT LIKE LOWER(?) ESCAPE '\\'"
+	}
+	if useOr {
+		return q.OrWhereRaw(expr, pattern)
+	}
+	return q.WhereRaw(expr, pattern)
 }
 
 func validateQuerySpec(
@@ -558,13 +602,31 @@ func validateQuerySpec(
 
 func validateFilterClauses(allowed map[string]struct{}, clauses []data.FilterClause) error {
 	for _, c := range clauses {
-		if c.Key != "" && !columnAllowed(allowed, c.Key) {
-			return fmt.Errorf("%w: filter %q", data.ErrInvalidColumn, c.Key)
-		}
 		if len(c.Children) > 0 {
 			if err := validateFilterClauses(allowed, c.Children); err != nil {
 				return err
 			}
+			continue
+		}
+		if c.Key == "" || !columnAllowed(allowed, c.Key) {
+			return fmt.Errorf("%w: filter %q", data.ErrInvalidColumn, c.Key)
+		}
+		op := strings.ToLower(strings.TrimSpace(c.Operator))
+		if op == "" {
+			op = "eq"
+		}
+		switch op {
+		case "eq", "neq", "gt", "gte", "lt", "lte",
+			"contains", "not_contains", "starts_with", "ends_with",
+			"in", "not_in", "null", "not_null",
+			"date_eq", "date_gt", "date_lt", "is_true", "is_false":
+		case "between":
+			rv := reflect.ValueOf(c.Value)
+			if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) || rv.Len() != 2 {
+				return fmt.Errorf("%w: between filter %q requires 2 bounds", data.ErrInvalidColumn, c.Key)
+			}
+		default:
+			return fmt.Errorf("%w: unsupported filter operator %q", data.ErrInvalidColumn, c.Operator)
 		}
 	}
 	return nil
@@ -635,26 +697,13 @@ func applyClause[T any](q *model.Builder[T], c data.FilterClause, useOr bool) *m
 		}
 		return q.WhereLe(c.Key, c.Value)
 	case "contains":
-		pattern := "%" + fmt.Sprint(c.Value) + "%"
-		if useOr {
-			return q.OrWhereLike(c.Key, pattern, false)
-		}
-		return q.WhereLike(c.Key, pattern, false)
+		return applyLikeClause(q, c.Key, "%", fmt.Sprint(c.Value), "%", false, useOr)
 	case "not_contains":
-		pattern := "%" + fmt.Sprint(c.Value) + "%"
-		return applyGrouped(func(sub *model.Builder[T]) *model.Builder[T] {
-			return sub.WhereNotLike(c.Key, pattern, false)
-		})
+		return applyLikeClause(q, c.Key, "%", fmt.Sprint(c.Value), "%", true, useOr)
 	case "starts_with":
-		pattern := fmt.Sprint(c.Value) + "%"
-		return applyGrouped(func(sub *model.Builder[T]) *model.Builder[T] {
-			return sub.WhereLike(c.Key, pattern, false)
-		})
+		return applyLikeClause(q, c.Key, "", fmt.Sprint(c.Value), "%", false, useOr)
 	case "ends_with":
-		pattern := "%" + fmt.Sprint(c.Value)
-		return applyGrouped(func(sub *model.Builder[T]) *model.Builder[T] {
-			return sub.WhereLike(c.Key, pattern, false)
-		})
+		return applyLikeClause(q, c.Key, "%", fmt.Sprint(c.Value), "", false, useOr)
 	case "in":
 		vals := normalizeSliceArg(c.Value)
 		return applyGrouped(func(sub *model.Builder[T]) *model.Builder[T] {

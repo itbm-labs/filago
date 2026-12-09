@@ -36,7 +36,11 @@ export interface PanelConfig {
   path: string;
   brand_name: string;
   brand_logo?: string;
+  dark_mode_brand_logo?: string;
+  brand_logo_height?: string;
   favicon?: string;
+  font?: string;
+  max_content_width?: string;
   vite_theme?: string;
   locale: string;
   dir: 'ltr' | 'rtl';
@@ -49,8 +53,10 @@ export interface PanelConfig {
   notifications_poll_interval?: string;
   unread_notifications_count?: number;
   global_search_url?: string;
+  global_search_key_bindings?: string[];
   upload_stage_url?: string;
   auth_urls?: AuthURLConfig;
+  translations?: Record<string, string>;
   reverb: ReverbConfig;
 }
 
@@ -67,6 +73,8 @@ export interface LayoutConfig {
   top_navigation: boolean;
   sidebar_collapsible: boolean;
   spa_prefetch: boolean;
+  topbar?: boolean;
+  navigation?: boolean;
 }
 
 export interface ReverbConfig {
@@ -151,6 +159,7 @@ export interface SearchResult {
   title: string;
   url: string;
   details?: Record<string, string>;
+  actions?: ActionDescriptor[];
 }
 
 export interface ResponsiveSpan {
@@ -288,6 +297,7 @@ export interface TablePayload {
   empty_state?: TableEmptyState;
   card_grid?: ResponsiveSpan;
   reorderable: ReorderConfig;
+  reorderable_columns?: boolean;
   tabs?: TableTab[];
   query: TableQueryState;
   active_indicators?: FilterIndicator[];
@@ -358,6 +368,7 @@ export interface TableRow {
   group?: string;
   url?: string;
   record_action?: string;
+  classes?: string;
   trashed?: boolean;
   cells: Record<string, CellValue>;
   actions?: ActionDescriptor[];
@@ -477,8 +488,10 @@ export interface ModalConfig {
   sticky_header?: boolean;
   sticky_footer?: boolean;
   submit_label: string;
+  submit_color?: string;
   cancel_label: string;
   close_by_click: boolean;
+  close_by_escape?: boolean;
   a11y_role: 'dialog' | 'alertdialog';
   extra_footer_actions?: ActionDescriptor[];
 }

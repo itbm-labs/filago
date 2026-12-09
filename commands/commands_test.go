@@ -50,6 +50,11 @@ func TestAllFilagoGeneratorsAndPruneCommand(t *testing.T) {
 		{"make:filago-exporter --dir=" + tmpDir + " Order", filepath.Join(tmpDir, "order_exporter.go")},
 		{"make:filago-importer --dir=" + tmpDir + " Order", filepath.Join(tmpDir, "order_importer.go")},
 		{"make:filago-plugin --dir=" + tmpDir + " AuditLog", filepath.Join(tmpDir, "audit_log_plugin.go")},
+		{"make:filago-user --dir=" + tmpDir + " --name=Alice --email=alice@example.com AdminUser", filepath.Join(tmpDir, "admin_user.go")},
+		{"make:filago-theme --dir=" + tmpDir + " admin", filepath.Join(tmpDir, "admin.css")},
+		{"make:filago-form --dir=" + tmpDir + " OrderForm", filepath.Join(tmpDir, "order_form.go")},
+		{"make:filago-table --dir=" + tmpDir + " OrdersTable", filepath.Join(tmpDir, "orders_table.go")},
+		{"make:filago-infolist --dir=" + tmpDir + " OrderInfolist", filepath.Join(tmpDir, "order_infolist.go")},
 	}
 
 	for _, tc := range cases {

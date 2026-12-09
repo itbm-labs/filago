@@ -603,3 +603,286 @@ func (*{{.TypeName}}) Boot(_ *filago.Panel) error {
 	return nil
 }
 `
+
+// -----------------------------------------------------------------------------
+// 10. make:filago-user
+// -----------------------------------------------------------------------------
+
+type MakeUserCommand struct {
+	generatorFlags
+	email    string
+	name     string
+	password string
+}
+
+func (*MakeUserCommand) Name() string { return "make:filago-user" }
+func (*MakeUserCommand) Description() string {
+	return "Scaffold a Filago PanelUser model and password-hashing admin seed helper"
+}
+func (*MakeUserCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "name", Description: "User struct name (e.g. AdminUser)", Required: false}}
+}
+func (cmd *MakeUserCommand) Flags(fs *flag.FlagSet) {
+	cmd.bind(fs, "users", "users")
+	fs.StringVar(&cmd.name, "name", "Admin", "Default seeded administrator display name")
+	fs.StringVar(&cmd.email, "email", "admin@example.com", "Default seeded administrator email")
+}
+func (cmd *MakeUserCommand) Run(_ context.Context, c *console.Console) error {
+	raw := "AdminUser"
+	if len(c.Args) > 0 && strings.TrimSpace(c.Args[0]) != "" {
+		raw = c.Args[0]
+	}
+	typeName := toPascal(raw)
+	td := templateData{
+		Package:   cmd.pkg,
+		TypeName:  typeName,
+		Slug:      cmd.email,
+		ModelName: cmd.name,
+		FileBase:  data.ToSnakeCase(typeName),
+	}
+	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, userTemplate, td)
+}
+
+const userTemplate = `package {{.Package}}
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// {{.TypeName}} implements filago.PanelUser for authenticating into Filago panels.
+type {{.TypeName}} struct {
+	ID           string ` + "`json:\"id\" db:\"id\"`" + `
+	Name         string ` + "`json:\"name\" db:\"name\"`" + `
+	Email        string ` + "`json:\"email\" db:\"email\"`" + `
+	PasswordHash string ` + "`json:\"-\" db:\"password_hash\"`" + `
+	AvatarURL    string ` + "`json:\"avatar_url\" db:\"avatar_url\"`" + `
+}
+
+func (u *{{.TypeName}}) FilagoID() string   { return u.ID }
+func (u *{{.TypeName}}) FilagoName() string { return u.Name }
+func (u *{{.TypeName}}) FilagoAvatarURL() *string {
+	if u.AvatarURL == "" {
+		return nil
+	}
+	cp := u.AvatarURL
+	return &cp
+}
+func (u *{{.TypeName}}) CanAccessPanel(_ context.Context, _ string) bool { return true }
+
+// NewSeed{{.TypeName}} creates a {{.TypeName}} with a bcrypt-hashed password.
+// When rawPassword is empty, a random 24-byte password is generated and returned.
+func NewSeed{{.TypeName}}(rawPassword string) (*{{.TypeName}}, string, error) {
+	if rawPassword == "" {
+		buf := make([]byte, 24)
+		if _, err := rand.Read(buf); err != nil {
+			return nil, "", fmt.Errorf("generate password: %w", err)
+		}
+		rawPassword = base64.RawURLEncoding.EncodeToString(buf)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(rawPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, "", fmt.Errorf("hash password: %w", err)
+	}
+	return &{{.TypeName}}{
+		ID:           "usr_admin",
+		Name:         "{{.ModelName}}",
+		Email:        "{{.Slug}}",
+		PasswordHash: string(hash),
+	}, rawPassword, nil
+}
+`
+
+// -----------------------------------------------------------------------------
+// 11. make:filago-theme
+// -----------------------------------------------------------------------------
+
+type MakeThemeCommand struct {
+	dir   string
+	force bool
+}
+
+func (*MakeThemeCommand) Name() string { return "make:filago-theme" }
+func (*MakeThemeCommand) Description() string {
+	return "Scaffold a custom Filago Tailwind CSS v4 / .fg-* theme stylesheet"
+}
+func (*MakeThemeCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "panel", Description: "Panel slug (e.g. admin)", Required: true}}
+}
+func (cmd *MakeThemeCommand) Flags(fs *flag.FlagSet) {
+	fs.StringVar(&cmd.dir, "dir", "resources/css/filago", "Target directory for generated theme CSS")
+	fs.BoolVar(&cmd.force, "force", false, "Overwrite existing file if present")
+}
+func (cmd *MakeThemeCommand) Run(_ context.Context, c *console.Console) error {
+	slug := toSlug(c.Args[0])
+	targetPath := filepath.Join(cmd.dir, slug+".css")
+	if !cmd.force {
+		if _, err := os.Stat(targetPath); err == nil {
+			return fmt.Errorf("file already exists: %s (pass --force to overwrite)", targetPath)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return fmt.Errorf("mkdir %s: %w", filepath.Dir(targetPath), err)
+	}
+	css := fmt.Sprintf(`/* Filago custom theme for the %q panel.
+ * Import alongside @filago/react/theme.css (Tailwind CSS v4) or @filago/react/styles.css.
+ */
+@import "@filago/react/theme.css";
+
+.fg-panel[data-panel="%s"] {
+  --fg-primary-500: #d97706;
+  --fg-primary-600: #b45309;
+  --fg-radius: 0.75rem;
+  --fg-font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+`, slug, slug)
+	if err := os.WriteFile(targetPath, []byte(css), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", targetPath, err)
+	}
+	c.Successf("Created %s", targetPath)
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+// 12. make:filago-form
+// -----------------------------------------------------------------------------
+
+type MakeFormCommand struct {
+	generatorFlags
+	model string
+}
+
+func (*MakeFormCommand) Name() string { return "make:filago-form" }
+func (*MakeFormCommand) Description() string {
+	return "Scaffold a standalone Filago Form schema builder"
+}
+func (*MakeFormCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "name", Description: "Form name (e.g. OrderForm)", Required: true}}
+}
+func (cmd *MakeFormCommand) Flags(fs *flag.FlagSet) {
+	cmd.bind(fs, "schemas", "schemas")
+	fs.StringVar(&cmd.model, "model", "map[string]any", "Target Go record type")
+}
+func (cmd *MakeFormCommand) Run(_ context.Context, c *console.Console) error {
+	name := strings.TrimSuffix(toPascal(c.Args[0]), "Form")
+	td := templateData{
+		Package:   cmd.pkg,
+		TypeName:  name + "Form",
+		ModelName: cmd.model,
+		FileBase:  data.ToSnakeCase(name) + "_form",
+	}
+	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, formTemplate, td)
+}
+
+const formTemplate = `package {{.Package}}
+
+import "github.com/itbm-labs/filago/schema"
+
+// Build{{.TypeName}} constructs an immutable reactive form Blueprint.
+func Build{{.TypeName}}() *schema.Blueprint {
+	return schema.NewBuilder[{{.ModelName}}]().
+		Components(
+			schema.Section("Details",
+				schema.TextInput("name").Label("Name").Required(),
+			).ColumnsCount(2),
+		).
+		Build()
+}
+`
+
+// -----------------------------------------------------------------------------
+// 13. make:filago-table
+// -----------------------------------------------------------------------------
+
+type MakeTableCommand struct {
+	generatorFlags
+	model string
+}
+
+func (*MakeTableCommand) Name() string        { return "make:filago-table" }
+func (*MakeTableCommand) Description() string { return "Scaffold a standalone Filago Table blueprint" }
+func (*MakeTableCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "name", Description: "Table name (e.g. OrdersTable)", Required: true}}
+}
+func (cmd *MakeTableCommand) Flags(fs *flag.FlagSet) {
+	cmd.bind(fs, "tables", "tables")
+	fs.StringVar(&cmd.model, "model", "map[string]any", "Target Go record type")
+}
+func (cmd *MakeTableCommand) Run(_ context.Context, c *console.Console) error {
+	name := strings.TrimSuffix(toPascal(c.Args[0]), "Table")
+	td := templateData{
+		Package:   cmd.pkg,
+		TypeName:  name + "Table",
+		Slug:      data.ToSnakeCase(name),
+		ModelName: cmd.model,
+		FileBase:  data.ToSnakeCase(name) + "_table",
+	}
+	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, tableTemplate, td)
+}
+
+const tableTemplate = `package {{.Package}}
+
+import "github.com/itbm-labs/filago/table"
+
+// Build{{.TypeName}} constructs an immutable standalone Table Blueprint.
+func Build{{.TypeName}}() *table.Blueprint {
+	return table.NewBuilder[{{.ModelName}}]("{{.Slug}}").
+		Columns(
+			table.TextColumn("id").Label("ID").Sortable(),
+			table.TextColumn("name").Label("Name").Sortable().Searchable(),
+		).
+		Build()
+}
+`
+
+// -----------------------------------------------------------------------------
+// 14. make:filago-infolist
+// -----------------------------------------------------------------------------
+
+type MakeInfolistCommand struct {
+	generatorFlags
+	model string
+}
+
+func (*MakeInfolistCommand) Name() string { return "make:filago-infolist" }
+func (*MakeInfolistCommand) Description() string {
+	return "Scaffold a standalone Filago Infolist schema blueprint"
+}
+func (*MakeInfolistCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{{Name: "name", Description: "Infolist name (e.g. OrderInfolist)", Required: true}}
+}
+func (cmd *MakeInfolistCommand) Flags(fs *flag.FlagSet) {
+	cmd.bind(fs, "schemas", "schemas")
+	fs.StringVar(&cmd.model, "model", "map[string]any", "Target Go record type")
+}
+func (cmd *MakeInfolistCommand) Run(_ context.Context, c *console.Console) error {
+	name := strings.TrimSuffix(toPascal(c.Args[0]), "Infolist")
+	td := templateData{
+		Package:   cmd.pkg,
+		TypeName:  name + "Infolist",
+		ModelName: cmd.model,
+		FileBase:  data.ToSnakeCase(name) + "_infolist",
+	}
+	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, infolistTemplate, td)
+}
+
+const infolistTemplate = `package {{.Package}}
+
+import "github.com/itbm-labs/filago/schema"
+
+// Build{{.TypeName}} constructs an immutable Infolist Blueprint.
+func Build{{.TypeName}}() *schema.Blueprint {
+	return schema.NewBuilder[{{.ModelName}}]().
+		Components(
+			schema.Section("Overview",
+				schema.TextEntry("id").Copyable(),
+				schema.TextEntry("name"),
+			).ColumnsCount(2),
+		).
+		Build()
+}
+`

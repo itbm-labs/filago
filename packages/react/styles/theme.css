@@ -1,0 +1,57 @@
+/* Filago Tailwind CSS v4 @theme token layer.
+ * Import alongside `@import "tailwindcss";` in Tailwind CSS v4 projects:
+ *
+ *   @import "tailwindcss";
+ *   @import "@filago/react/theme.css";
+ *   @import "@filago/react/styles.css";
+ */
+
+@theme {
+  --font-sans: var(--fg-font-family, 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+
+  --color-primary-50: var(--fg-primary-50, #fffbeb);
+  --color-primary-100: var(--fg-primary-100, #fef3c7);
+  --color-primary-200: var(--fg-primary-200, #fde68a);
+  --color-primary-400: var(--fg-primary-400, #fbbf24);
+  --color-primary-500: var(--fg-primary-500, #f59e0b);
+  --color-primary-600: var(--fg-primary-600, #d97706);
+  --color-primary-700: var(--fg-primary-700, #b45309);
+  --color-primary-800: var(--fg-primary-800, #92400e);
+  --color-primary-900: var(--fg-primary-900, #78350f);
+  --color-primary-950: var(--fg-primary-950, #451a03);
+
+  --color-danger-50: var(--fg-danger-50, #fff1f2);
+  --color-danger-100: var(--fg-danger-100, #ffe4e6);
+  --color-danger-500: var(--fg-danger-500, #f43f5e);
+  --color-danger-600: var(--fg-danger-600, #e11d48);
+  --color-danger-700: var(--fg-danger-700, #be123c);
+
+  --color-success-50: var(--fg-success-50, #ecfdf5);
+  --color-success-100: var(--fg-success-100, #d1fae5);
+  --color-success-500: var(--fg-success-500, #10b981);
+  --color-success-600: var(--fg-success-600, #059669);
+  --color-success-700: var(--fg-success-700, #047857);
+
+  --color-warning-50: var(--fg-warning-50, #fffbeb);
+  --color-warning-100: var(--fg-warning-100, #fef3c7);
+  --color-warning-500: var(--fg-warning-500, #f59e0b);
+  --color-warning-600: var(--fg-warning-600, #d97706);
+  --color-warning-700: var(--fg-warning-700, #b45309);
+
+  --color-info-50: var(--fg-info-50, #f0f9ff);
+  --color-info-100: var(--fg-info-100, #e0f2fe);
+  --color-info-500: var(--fg-info-500, #0ea5e9);
+  --color-info-600: var(--fg-info-600, #0284c7);
+  --color-info-700: var(--fg-info-700, #0369a1);
+
+  --color-gray-50: var(--fg-gray-50, #fafafa);
+  --color-gray-100: var(--fg-gray-100, #f4f4f5);
+  --color-gray-200: var(--fg-gray-200, #e4e4e7);
+  --color-gray-400: var(--fg-gray-400, #a1a1aa);
+  --color-gray-500: var(--fg-gray-500, #71717a);
+  --color-gray-600: var(--fg-gray-600, #52525b);
+  --color-gray-700: var(--fg-gray-700, #3f3f46);
+  --color-gray-800: var(--fg-gray-800, #27272a);
+  --color-gray-900: var(--fg-gray-900, #18181b);
+  --color-gray-950: var(--fg-gray-950, #09090b);
+}

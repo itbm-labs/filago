@@ -12,12 +12,17 @@ Register all Filago commands via `filago.Package(panel).WithCommands(commands.Al
 | `make:filago-widget <Name>` | Scaffolds a dashboard/resource `Widget` (supports `--type=stats\|chart\|table\|custom`). |
 | `make:filago-relation <Name>` | Scaffolds a typed `RelationManager[Parent, Child]`. |
 | `make:filago-cluster <Name>` | Scaffolds a `filago.Cluster`. |
-| `make:filago-exporter <Name>` | Scaffolds a streaming CSV exporter using `action.ExportCSV`. |
+| `make:filago-exporter <Name>` | Scaffolds a streaming CSV/XLSX exporter using `action.ExportCSV` / `action.ExportXLSX`. |
 | `make:filago-importer <Name>` | Scaffolds a streaming CSV importer using `action.ImportCSV`. |
 | `make:filago-plugin <Name>` | Scaffolds a reusable `filago.Plugin`. |
+| `make:filago-user [Name]` | Scaffolds a `filago.PanelUser` struct with a bcrypt-hashing admin seed helper (`--name`, `--email`). |
+| `make:filago-theme <panel>` | Scaffolds a custom panel stylesheet importing `@filago/react/theme.css` (`--dir`). |
+| `make:filago-form <Name>` | Scaffolds a standalone `schema.Blueprint` form builder (`--model`). |
+| `make:filago-table <Name>` | Scaffolds a standalone `table.Blueprint` builder (`--model`). |
+| `make:filago-infolist <Name>` | Scaffolds a standalone `schema.Blueprint` infolist builder (`--model`). |
 | `filago:prune-tmp-uploads` | Deletes abandoned staged files in `filago-tmp/` older than `--older-than` (default `24h`). |
 
-All `make:filago-*` generators support `--dir`, `--package`, `--module`, and `--force` and run `go/format` on generated output.
+All Go `make:filago-*` generators support `--dir`, `--package`, `--module`, and `--force` and run `go/format` on generated output (`make:filago-theme` supports `--dir` and `--force`).
 
 ## Testing with `filagotest`
 
@@ -32,27 +37,19 @@ func TestOrdersCRUD(t *testing.T) {
 		ActingAs(adminUser).
 		Tenant("acme")
 
-	// Visit Resource Index and verify table totals
-	idx := ft.VisitResource("orders")
+	// Visit Resource Index, search/filter/sort, and verify visible records & columns
+	idx := ft.SearchTable("orders", "INV-")
 	filagotest.AssertTableTotal(t, idx, 2)
+	filagotest.AssertCanSeeTableRecords(t, idx, "ord_1")
+	filagotest.AssertTableColumnVisible(t, idx, "number")
 
-	// Verify server-side validation
-	bad := ft.StoreResource("orders", map[string]any{"number": ""})
-	filagotest.AssertValidationError(t, bad, "number")
+	// Verify server-side validation via Filament-style FillForm
+	bad := ft.FillForm("orders", map[string]any{"number": ""})
+	filagotest.AssertFormHasErrors(t, bad, "number")
 
-	// Exercise lazy Action mount + submit
-	tok := filagotest.TableToken(t, idx)
-	mounted := ft.MountAction(wire.ActionMountRequest{
-		ContextToken: tok,
-		MountStack:   []wire.MountFrame{{Action: "refund", RecordKey: "ord_1"}},
-	})
-	mounted.AssertOK()
-	m := mounted.JSON[wire.ActionMountResponse]()
-
-	submitted := ft.SubmitAction(wire.ActionSubmitRequest{
-		ActionToken: m.ActionToken,
-		MountStack:  []wire.MountFrame{{Action: "refund", RecordKey: "ord_1"}},
-		State:       map[string]any{"reason": "Customer requested"},
+	// Mount & submit a table row action in one call
+	submitted := ft.CallTableAction("orders", "refund", "ord_1", map[string]any{
+		"reason": "Customer requested",
 	})
 	out := filagotest.AssertActionOutcome(t, submitted, "close")
 	filagotest.AssertNotificationTitle(t, out, "Order refunded")
@@ -66,5 +63,6 @@ func TestOrdersCRUD(t *testing.T) {
   - `filagotest.WithMigrations()` — registers Filago's built-in migrations (`filago_notifications`, `filago_imports`, `filago_exports`).
   - `filagotest.WithLaravelOptions(opts...)` — forwards options such as `laraveltest.FakeDisk("local")`.
 - **Auth & Navigation Helpers:** `ActingAs(user)`, `Guest()`, `Tenant(slug)`, `Login(email, password)`, `Logout()`, `Visit(relPath)`, `VisitProfile()`, `VisitResource(slug)`, `VisitCreate(slug)`, `VisitView(slug, key)`, `VisitEdit(slug, key)`, `GlobalSearch(query)`.
-- **CRUD & Sub-Protocol Helpers:** `StoreResource`, `UpdateResource`, `DeleteResource`, `EvaluateSchema`, `ValidateWizardStep`, `FetchRelationTable(resourceSlug, recordKey, relationKey, extraQuery...)`, `MutateCell`, `MountAction`, `SubmitAction`, `StageUpload`, `DeleteUpload(token)`, and `Client()`.
-- **Assertions & Token Extractors:** `AssertTableTotal`, `AssertValidationError`, `AssertActionOutcome`, `AssertNotificationTitle`, `TableToken`, `SchemaToken`.
+- **Filament-Style DSL Helpers (`filagotest/dsl.go`):** `FillForm(slug, state)`, `FillEditForm(slug, recordKey, state)`, `SearchTable(slug, query)`, `FilterTable(slug, filters)`, `SortTable(slug, column, direction)`, `CallAction(slug, actionName, formData)`, `CallTableAction(slug, actionName, recordKey, formData)`, `CallBulkAction(slug, actionName, keys, formData)`.
+- **Low-Level CRUD & Sub-Protocol Helpers:** `StoreResource`, `UpdateResource`, `DeleteResource`, `EvaluateSchema`, `ValidateWizardStep`, `FetchRelationTable(resourceSlug, recordKey, relationKey, extraQuery...)` (automatically mints a valid parent-bound `context_token`), `MutateCell`, `MountAction`, `SubmitAction`, `StageUpload`, `DeleteUpload(token)`, and `Client()`.
+- **Assertions & Token Extractors:** `AssertTableTotal`, `AssertValidationError`, `AssertActionOutcome`, `AssertNotificationTitle`, `AssertFormSet`, `AssertFormHasErrors`, `AssertFormHasNoErrors`, `AssertCanSeeTableRecords`, `AssertCanNotSeeTableRecords`, `AssertTableColumnExists`, `AssertTableColumnVisible`, `AssertTableColumnHidden`, `TableToken`, `SchemaToken`.

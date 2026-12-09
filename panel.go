@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/itbm-labs/filago/notify"
@@ -29,7 +30,11 @@ type Panel struct {
 	domain                    string
 	brandName                 string
 	brandLogo                 string
+	darkModeBrandLogo         string
+	brandLogoHeight           string
 	favicon                   string
+	font                      string
+	maxContentWidth           string
 	viteTheme                 string
 	locale                    string
 	dir                       string
@@ -41,6 +46,8 @@ type Panel struct {
 	databaseTransactions      bool
 	databaseNotifications     bool
 	notificationsPollInterval string
+	strictAuthorization       bool
+	globalSearchKeyBindings   []string
 	loginOn                   bool
 	registrationOn            bool
 	passwordResetOn           bool
@@ -55,6 +62,7 @@ type Panel struct {
 	signer       ContextSigner
 	uploadStager schema.TempUploadStager
 	broadcaster  notify.Broadcaster
+	translator   Translator
 	middleware   []Middleware
 
 	clusters         []Cluster
@@ -70,6 +78,9 @@ type Panel struct {
 	navigationGroups map[string]NavGroupConfig
 	plugins          []Plugin
 	renderHooks      map[string][]RenderHookFunc
+
+	rateLimitOnce sync.Once
+	rateLimiter   *memoryRateLimiter
 
 	booted atomic.Bool
 }
@@ -97,6 +108,7 @@ func NewPanel(id string) *Panel {
 			SPAPrefetch:        true,
 		},
 		broadcaster:      notify.NewLaravelBroadcaster(),
+		translator:       NewMapTranslator(),
 		clusterMap:       make(map[string]Cluster),
 		resourceMap:      make(map[string]RegisteredResource),
 		pageMap:          make(map[string]Page),
@@ -116,6 +128,7 @@ func (p *Panel) ID() string                            { return p.id }
 func (p *Panel) Path() string                          { return p.path }
 func (p *Panel) Domain() string                        { return p.domain }
 func (p *Panel) DatabaseTransactionsEnabled() bool     { return p.databaseTransactions }
+func (p *Panel) StrictAuthorizationEnabled() bool      { return p.strictAuthorization }
 func (p *Panel) Signer() ContextSigner                 { return p.signer }
 func (p *Panel) UploadStager() schema.TempUploadStager { return p.uploadStager }
 func (p *Panel) Broadcaster() notify.Broadcaster       { return p.broadcaster }
@@ -156,9 +169,33 @@ func (p *Panel) BrandLogo(url string) *Panel {
 	return p
 }
 
+func (p *Panel) DarkModeBrandLogo(url string) *Panel {
+	p.assertMutable()
+	p.darkModeBrandLogo = url
+	return p
+}
+
+func (p *Panel) BrandLogoHeight(height string) *Panel {
+	p.assertMutable()
+	p.brandLogoHeight = strings.TrimSpace(height)
+	return p
+}
+
 func (p *Panel) Favicon(url string) *Panel {
 	p.assertMutable()
 	p.favicon = url
+	return p
+}
+
+func (p *Panel) Font(family string) *Panel {
+	p.assertMutable()
+	p.font = strings.TrimSpace(family)
+	return p
+}
+
+func (p *Panel) MaxContentWidth(width string) *Panel {
+	p.assertMutable()
+	p.maxContentWidth = strings.TrimSpace(width)
 	return p
 }
 
@@ -187,6 +224,60 @@ func (p *Panel) Locale(locale, dir string) *Panel {
 		dir = "ltr"
 	}
 	p.dir = dir
+	return p
+}
+
+// Translator configures a custom localization Translator for panel validation and UI strings.
+func (p *Panel) Translator(t Translator) *Panel {
+	p.assertMutable()
+	p.translator = t
+	return p
+}
+
+// Translations registers or overrides localized messages for locale on the panel's MapTranslator.
+func (p *Panel) Translations(locale string, messages map[string]string) *Panel {
+	p.assertMutable()
+	mt, ok := p.translator.(*MapTranslator)
+	if !ok || mt == nil {
+		mt = NewMapTranslator()
+		p.translator = mt
+	}
+	mt.Add(locale, messages)
+	return p
+}
+
+// StrictAuthorization enforces default-deny when a Resource has no explicit Policy()
+// (matching Filament's ->strictAuthorization()).
+func (p *Panel) StrictAuthorization(enabled ...bool) *Panel {
+	p.assertMutable()
+	v := true
+	if len(enabled) > 0 {
+		v = enabled[0]
+	}
+	p.strictAuthorization = v
+	return p
+}
+
+// Topbar shows or hides the panel topbar chrome.
+func (p *Panel) Topbar(enabled bool) *Panel {
+	p.assertMutable()
+	v := enabled
+	p.layout.Topbar = &v
+	return p
+}
+
+// Navigation shows or hides the primary navigation sidebar/menu.
+func (p *Panel) Navigation(enabled bool) *Panel {
+	p.assertMutable()
+	v := enabled
+	p.layout.Navigation = &v
+	return p
+}
+
+// GlobalSearchKeyBindings customizes keyboard shortcuts that open Global Search (e.g., "mod+k", "/").
+func (p *Panel) GlobalSearchKeyBindings(bindings ...string) *Panel {
+	p.assertMutable()
+	p.globalSearchKeyBindings = append([]string(nil), bindings...)
 	return p
 }
 

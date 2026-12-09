@@ -1328,7 +1328,7 @@ func (a *mockAuthProvider) DisableMFA(_ *web.Request, user filago.PanelUser, pas
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	u := a.usersByID[user.FilagoID()]
-	if password != "" && u.Password != password {
+	if password == "" || u.Password != password {
 		return filago.ErrInvalidCredentials
 	}
 	u.MFAEnabled = false
@@ -1462,8 +1462,16 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 	ft.Client().PostJSON("/admin/mfa", map[string]any{"recovery_code": recoveryCodes[0]}).AssertOK().AssertJSONPath("verified", true)
 	ft.Visit("").AssertOK()
 
-	// Disable MFA cleanly.
-	ft.Client().DeleteJSON("/admin/profile/mfa").AssertOK().AssertJSONPath("enabled", false)
+	// Disabling MFA requires the current password (empty or wrong password -> 422).
+	ft.Client().DeleteJSON("/admin/profile/mfa").AssertUnprocessable()
+	ft.Client().PostJSON("/admin/profile/mfa", map[string]any{
+		"action":   "disable",
+		"password": "wrong-password",
+	}).AssertUnprocessable()
+	ft.Client().PostJSON("/admin/profile/mfa", map[string]any{
+		"action":   "disable",
+		"password": "resetpass789",
+	}).AssertOK().AssertJSONPath("enabled", false)
 }
 
 // Also verify LaravelAuthProvider[U] against real go.laravel.com/auth.Session + SQLite DB.

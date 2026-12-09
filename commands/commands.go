@@ -21,6 +21,11 @@ func All(stagers ...schema.TempUploadStager) []laravel.Command {
 		&MakeExporterCommand{},
 		&MakeImporterCommand{},
 		&MakePluginCommand{},
+		&MakeUserCommand{},
+		&MakeThemeCommand{},
+		&MakeFormCommand{},
+		&MakeTableCommand{},
+		&MakeInfolistCommand{},
 		&PruneTmpUploadsCommand{Stagers: stagers},
 	}
 }

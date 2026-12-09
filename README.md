@@ -138,25 +138,25 @@ export const filago = createFilagoReactApp({
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`filago`](panel.go) | `Panel`, `AuthProvider` / `WithLaravelAuth[U]`, `Resource[T]`, `BindResource`, interactive `RelationManager[Parent, Child]`, `Cluster`, `Plugin`, `CustomPageBuilder`, `DashboardPage`, `TenantProvider` (`SubdomainTenantProvider`, `TenantRegistrar`, `TenantProfileProvider`, `TenantBillingProvider`), `RegisterRoutes`, `RegisterChannels`, `Package`, and standalone render helpers. |
+| [`filago`](panel.go) | `Panel` (branding, layout toggles, `StrictAuthorization`, `Translator`/`MapTranslator` i18n), `AuthProvider` / `EmailOTPProvider` / `WithLaravelAuth[U]`, `Resource[T]`, `DenyAllPolicy[T]`, `BindResource`, interactive `RelationManager[Parent, Child]`, `Cluster`, `Plugin`, `CustomPageBuilder`, `DashboardPage`, `TenantProvider` (`SubdomainTenantProvider`, `TenantRegistrar`, `TenantProfileProvider`, `TenantBillingProvider`), `RegisterRoutes`, `RegisterChannels`, `Package`, and standalone render helpers. |
 | [`filago/wire`](wire/v1.go) | Pure serializable Wire Protocol `v1.0` JSON DTOs shared 1:1 with `@filago/core`. |
-| [`filago/security`](security/signer.go) | HMAC-SHA256 `ContextSigner` + RFC 6238 TOTP, numeric email OTP, and SHA-256 recovery code MFA helpers. |
-| [`filago/data`](data/repository.go) | `Repository[T]`, `TrashedFinder[T]`, `PivotRepository[Parent, Child]`, `AssociateRepository[Parent, Child]`, `QuerySpec`, `RelationAggregate`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and [`data/laravelgo`](data/laravelgo/repository.go) ORM & [`NewRelated`](data/laravelgo/relations.go) / `UniqueCheck` / `ExistsCheck` adapters. |
-| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext` (with `Parent` `../` paths), reactive patch engine, 22 Form Fields, Layouts (`Section.Relationship`, server-validated `Wizard`), Primes, Infolist Entries (`RepeatableEntry`), 35 validation rules, HTML sanitizer, and MIME-sniffed two-phase `DiskUploadStager` + `UploadInspector`. |
-| [`filago/table`](table/blueprint.go) | Display, layout (`SplitColumns`/`StackColumns`/`PanelColumn`), relation-aggregate, and inline editable columns, Filters (`FormFilter`, `DateRangeFilter`, typed `QueryBuilderFilter`), Summarizers, Grouping, ListRecords Tabs, selective session persistence (`HiddenColumns` + `ResetSession`), `ExecuteWithRecords`, and optimistic cell rollback engine. |
-| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `SubmitWithOptions` (deferred upload commit + bulk `SelectAll` resolution), `Halt()`, password confirmation, bulk chunking, streaming & queued CSV Import/Export (`ExportJob`/`ImportJob`, `filago_exports`/`filago_imports`, `SampleCSV`, `WriteFailedRowsCSV`). |
+| [`filago/security`](security/signer.go) | HMAC-SHA256 `ContextSigner` + RFC 6238 TOTP (with replay-safe step tracking), pure-Go ISO/IEC 18004 QR SVG (`GenerateQRCodeSVG`), unbiased numeric email OTP, and SHA-256 recovery code MFA helpers. |
+| [`filago/data`](data/repository.go) | `Repository[T]`, `TrashedFinder[T]`, `PivotRepository[Parent, Child]`, `AssociateRepository[Parent, Child]`, `QuerySpec`, `RelationAggregate`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and [`data/laravelgo`](data/laravelgo/repository.go) ORM & [`NewRelated`](data/laravelgo/relations.go) / `UniqueCheck` / `ExistsCheck` adapters with fail-closed column allow-lists and escaped LIKE search. |
+| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext` (with `Parent` `../` paths, `Translate`, and `LoadRelationshipOptions`), reactive patch engine, 25 Form Fields (including `TableSelect`, `ModalTableSelect`, `CustomField`/`ViewField`, `MoneyMask`, `Autosize`), Layouts (`FusedGroup`, `Section.Relationship`, server-validated `Wizard`), Primes, Infolist Entries (`RepeatableEntry`, `ViewEntry`), 35 localized validation rules, HTML sanitizer, and MIME-sniffed two-phase `DiskUploadStager` + existing-state verification & rollback cleanup. |
+| [`filago/table`](table/blueprint.go) | Display (`ImageColumn.Disk` URL resolution), layout (`SplitColumns`/`StackColumns`/`PanelColumn`), relation-aggregate, and inline editable columns, Filters (`FormFilter`, `DateRangeFilter`, typed `QueryBuilderFilter`), Summarizers, Grouping, ListRecords Tabs, `EmptyStateActions`, `RecordClasses`, `ReorderableColumns`, selective session persistence (`HiddenColumns` + `ResetSession`), `ExecuteWithRecords`, and optimistic cell rollback engine. |
+| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `SubmitWithOptions` (deferred upload commit + bulk key authorization validation + `SelectAll` resolution), `Halt()`, fail-closed password confirmation, bulk chunking (`BulkRestoreAction`, `BulkForceDeleteAction`, `DetachBulkAction`, `DissociateBulkAction`), streaming & queued CSV + pure-Go OOXML XLSX Import/Export (`ExportCSV`, `ExportXLSX`, `WriteXLSX`, `ExportActionWithFormat`, `ExportJob`/`ImportJob`, `filago_exports`/`filago_imports`, `SampleCSV`, `WriteFailedRowsCSV`). |
 | [`filago/widget`](widget/widget.go) | `StatsOverviewWidget`, `ChartWidget`, `TableWidget[T]`, `CustomWidget`, `HasFiltersForm`, concurrent `task.Map` runner, and `inertia.Defer` + `BuildInertiaPropsWithLive` (`inertia.LiveOn`). |
 | [`filago/notify`](notify/notify.go) | Fluent Notification builder, multi-flash / Database (`filago_notifications` with `CountUnread`, `DeleteDatabase`, `ClearDatabase`) / Reverb broadcasters, and canonical DB migrations (`filago_notifications`, `filago_imports`, `filago_exports`). |
-| [`filago/commands`](commands/commands.go) | All 9 `make:filago-*` CLI generators + `filago:prune-tmp-uploads`. |
-| [`filago/filagotest`](filagotest/filagotest.go) | In-memory testing DSL (`WithSQLite`, `Login`/`Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, `DeleteUpload`) built on `go.laravel.com/laraveltest`. |
-| [`examples/commerce`](examples/commerce/README.md) | Multi-tenant commerce panel example with end-to-end `filagotest` suite. |
+| [`filago/commands`](commands/commands.go) | All 14 `make:filago-*` CLI generators + `filago:prune-tmp-uploads`. |
+| [`filago/filagotest`](filagotest/filagotest.go) | In-memory Filament-style testing DSL (`WithSQLite`, `FillForm`, `SearchTable`, `FilterTable`, `SortTable`, `CallAction`, `CallTableAction`, `CallBulkAction`, `AssertFormSet`, `AssertCanSeeTableRecords`, `AssertTableColumnVisible`, `Login`/`Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, `DeleteUpload`) built on `go.laravel.com/laraveltest`. |
+| [`examples/commerce`](examples/commerce/README.md) | Single-tenant & multi-tenant (`NewMultiTenantAdminPanel`) commerce panel example with end-to-end `filagotest` isolation suite. |
 
 ### Frontend Packages
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`@filago/core`](packages/core/README.md) | 1:1 Wire Protocol `v1.0` TypeScript types, `FilagoRouter`/`createDefaultRouter`, revision-tracked `SchemaEvaluatorClient` + `validateWizardStep`, `ActionStackClient` (`patchLayer`), `mutateTableCell`, `stageUpload`/`deleteStagedUpload`, `subscribeFilagoReverb`/`subscribeChannelEvents`, and safe non-JSON HTTP error parsing. |
-| [`@filago/react`](packages/react/README.md) | All 8 built-in Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth`, `Filago/Profile`, `Filago/TenantForm`, `Filago/CustomPage`), `createFilagoReactApp` registry, `FilagoIcon`, `useFilagoRouter`, `QueryBuilderInput`, dynamic `panel.colors`, system dark mode, mobile drawer, global toasts, full field/entry/table/modal/SVG chart renderers, Tailwind v4 `.fg-*` tokens, and RTL/WCAG support. |
+| [`@filago/core`](packages/core/README.md) | 1:1 Wire Protocol `v1.0` TypeScript types, `FilagoRouter`/`createDefaultRouter`, revision-tracked `SchemaEvaluatorClient` + `validateWizardStep`, `ActionStackClient` (`patchLayer`), `mutateTableCell`, `reorderTableRows`, `stageUpload`/`deleteStagedUpload`, `subscribeFilagoReverb`/`subscribeChannelEvents`, and safe non-JSON HTTP error parsing. |
+| [`@filago/react`](packages/react/README.md) | All 8 built-in Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth` with MFA enrolment & Email OTP, `Filago/Profile` with QR SVG, `Filago/TenantForm`, `Filago/CustomPage`), `createFilagoReactApp` registry, `FilagoIcon`, `useFilagoRouter`, `DateCalendarField`, `TableSelectField`, `QueryBuilderInput`, defence-in-depth `sanitizeHtml`/`safeExtraAttributes`, WCAG focus-trapped modals/drawers, dynamic 50–950 `panel.colors`, Tailwind CSS v4 `@filago/react/theme.css` + standalone `@filago/react/styles.css`, dark mode, mobile drawer, global toasts, interactive SVG charts with tooltips, numbered pagination, column reordering, and RTL/i18n support. |
 
 ---
 
@@ -174,6 +174,11 @@ laravel make:filago-cluster Settings
 laravel make:filago-exporter Order
 laravel make:filago-importer Order
 laravel make:filago-plugin AuditLog
+laravel make:filago-user AdminUser --email=admin@example.com
+laravel make:filago-theme admin
+laravel make:filago-form OrderForm
+laravel make:filago-table OrdersTable
+laravel make:filago-infolist OrderInfolist
 laravel filago:prune-tmp-uploads --older-than=24h
 ```
 
@@ -186,11 +191,12 @@ ft := filagotest.New(t, panel, filagotest.WithSQLite(), filagotest.WithMigration
 	ActingAs(adminUser).
 	Tenant("acme")
 
-idx := ft.VisitResource("orders")
+idx := ft.SearchTable("orders", "INV-")
 filagotest.AssertTableTotal(t, idx, 1)
+filagotest.AssertCanSeeTableRecords(t, idx, "ord_1")
 
-bad := ft.StoreResource("orders", map[string]any{"number": ""})
-filagotest.AssertValidationError(t, bad, "number")
+bad := ft.FillForm("orders", map[string]any{"number": ""})
+filagotest.AssertFormHasErrors(t, bad, "number")
 ```
 
 Run the full Go and frontend test suites locally:

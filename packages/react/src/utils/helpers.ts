@@ -304,36 +304,51 @@ export function buildThemeVariables(colors?: ColorPalette): React.CSSProperties 
   const primary = resolvePaletteScale(colors.primary, 'amber');
   vars['--fg-primary-50'] = primary[50];
   vars['--fg-primary-100'] = primary[100];
+  vars['--fg-primary-200'] = primary[200];
+  vars['--fg-primary-400'] = primary[400];
   vars['--fg-primary-500'] = primary[500];
   vars['--fg-primary-600'] = primary[600];
   vars['--fg-primary-700'] = primary[700];
+  vars['--fg-primary-800'] = primary[800];
+  vars['--fg-primary-900'] = primary[900];
+  vars['--fg-primary-950'] = primary[950];
 
   const danger = resolvePaletteScale(colors.danger, 'rose');
   vars['--fg-danger-50'] = danger[50];
+  vars['--fg-danger-100'] = danger[100];
   vars['--fg-danger-500'] = danger[500];
   vars['--fg-danger-600'] = danger[600];
+  vars['--fg-danger-700'] = danger[700];
 
   const success = resolvePaletteScale(colors.success, 'emerald');
   vars['--fg-success-50'] = success[50];
+  vars['--fg-success-100'] = success[100];
   vars['--fg-success-500'] = success[500];
   vars['--fg-success-600'] = success[600];
+  vars['--fg-success-700'] = success[700];
 
   const warning = resolvePaletteScale(colors.warning, 'amber');
   vars['--fg-warning-50'] = warning[50];
+  vars['--fg-warning-100'] = warning[100];
   vars['--fg-warning-500'] = warning[500];
   vars['--fg-warning-600'] = warning[600];
+  vars['--fg-warning-700'] = warning[700];
 
   const info = resolvePaletteScale(colors.info, 'sky');
   vars['--fg-info-50'] = info[50];
+  vars['--fg-info-100'] = info[100];
   vars['--fg-info-500'] = info[500];
   vars['--fg-info-600'] = info[600];
+  vars['--fg-info-700'] = info[700];
 
   const gray = resolvePaletteScale(colors.gray, 'zinc');
   vars['--fg-gray-50'] = gray[50];
   vars['--fg-gray-100'] = gray[100];
   vars['--fg-gray-200'] = gray[200];
   vars['--fg-gray-400'] = gray[400];
+  vars['--fg-gray-500'] = gray[500];
   vars['--fg-gray-600'] = gray[600];
+  vars['--fg-gray-700'] = gray[700];
   vars['--fg-gray-800'] = gray[800];
   vars['--fg-gray-900'] = gray[900];
   vars['--fg-gray-950'] = gray[950];
@@ -488,10 +503,26 @@ export function semanticColorSolid(color?: string): string {
 }
 
 /**
- * Applies a simple Filament-compatible client input mask (`9` digit, `a` letter, `*` alphanumeric).
+ * Applies a Filament-compatible client input mask:
+ * - `"money"` formats numeric currency values with thousands grouping and decimal precision
+ * - Pattern strings (`9` digit, `a` letter, `*` alphanumeric)
  */
-export function applyInputMask(raw: string, mask: string): string {
+export function applyInputMask(raw: string, mask: string, decimals = 2): string {
   if (!mask) return raw;
+  if (mask === 'money') {
+    const cleaned = raw.replace(/[^0-9.,-]/g, '');
+    if (!cleaned) return '';
+    const negative = cleaned.startsWith('-');
+    const normalized = cleaned.replace(/-/g, '').replace(/,/g, '');
+    const parts = normalized.split('.');
+    const intDigits = (parts[0] ?? '').replace(/^0+(?=\d)/, '');
+    const grouped = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    if (parts.length > 1 && decimals > 0) {
+      const frac = parts.slice(1).join('').slice(0, decimals);
+      return `${negative ? '-' : ''}${grouped || '0'}.${frac}`;
+    }
+    return `${negative ? '-' : ''}${grouped}`;
+  }
   const cleanChars: string[] = [];
   for (const ch of raw) {
     if (/[a-zA-Z0-9]/.test(ch)) {
@@ -515,6 +546,18 @@ export function applyInputMask(raw: string, mask: string): string {
     }
   }
   return out;
+}
+
+/**
+ * Looks up a localized UI string from PanelConfig.translations, falling back to fallback.
+ */
+export function translateUI(
+  translations: Record<string, string> | undefined,
+  key: string,
+  fallback: string,
+): string {
+  const val = translations?.[key];
+  return typeof val === 'string' && val.length > 0 ? val : fallback;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {

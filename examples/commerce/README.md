@@ -7,6 +7,7 @@ A self-contained example demonstrating an idiomatic **Filago** admin panel built
 - **RelationManager:** `Order -> LineItems` (`has_many`) rendered as a tabbed sub-table on `Filago/ResourceView`.
 - **Clusters & Custom Pages:** `Settings` cluster grouping `Billing Settings`.
 - **Widgets & Plugins:** `StatsOverviewWidget` computing live KPIs and `EnvironmentBannerPlugin` injecting a `panels::topbar.end` Render Hook.
+- **Multi-Tenancy:** `NewMultiTenantAdminPanel` demonstrates path-slug tenant scoping (`TenantProvider`) with end-to-end cross-tenant isolation tests.
 
 ## Run Tests
 

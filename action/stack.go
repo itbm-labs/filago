@@ -191,6 +191,9 @@ type SubmitOptions struct {
 	// ResolveBulkKeys resolves all matching record keys across all pages when
 	// ActionSubmitRequest.SelectAll is true.
 	ResolveBulkKeys func(ctx context.Context, query *wire.TableQueryState) ([]string, error)
+	// ValidateBulkKeys filters/verifies client-supplied BulkRecordKeys against tenant,
+	// parent, and authorization scopes before passing them to RunBulkChunk.
+	ValidateBulkKeys func(ctx context.Context, keys []string) ([]string, error)
 }
 
 // SubmitResult holds the HTTP status and response payload for POST /{panel}/_action/submit.
@@ -246,6 +249,7 @@ func SubmitWithOptions(
 	}
 
 	// Re-evaluate schema visibility/disabled/dehydrated + validation rules server-side (Security Invariant #1).
+	// When an action declares no Schema, sanitizedData remains empty so untrusted client keys are never smuggled in.
 	sanitizedData := make(map[string]any)
 	if act.Schema != nil {
 		allowed, errs := schema.ValidateAndCollectDehydratable(act.Schema, ec)
@@ -279,8 +283,6 @@ func SubmitWithOptions(
 				ec.Set(path, sanitizedData[path])
 			}
 		}
-	} else {
-		sanitizedData = schema.CloneState(req.State)
 	}
 
 	if act.Before != nil {
@@ -305,6 +307,15 @@ func SubmitWithOptions(
 					Err:    errors.New("filago/action: select_all requires ResolveBulkKeys option"),
 				}
 			}
+		} else if len(bulkKeys) > 0 && opts.ValidateBulkKeys != nil {
+			validated, err := opts.ValidateBulkKeys(ctx, bulkKeys)
+			if err != nil {
+				if errors.Is(err, ErrActionUnauthorized) {
+					return SubmitResult{Status: http.StatusForbidden, Err: err}
+				}
+				return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
+			}
+			bulkKeys = validated
 		}
 		if len(bulkKeys) > 0 {
 			chunkSize := act.BulkChunkSize
@@ -317,6 +328,9 @@ func SubmitWithOptions(
 					end = len(bulkKeys)
 				}
 				if err := act.RunBulkChunk(ec, bulkKeys[start:end], sanitizedData); err != nil {
+					if errors.Is(err, ErrActionUnauthorized) {
+						return SubmitResult{Status: http.StatusForbidden, Err: err}
+					}
 					return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
 				}
 			}
