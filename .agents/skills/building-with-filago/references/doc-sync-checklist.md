@@ -7,11 +7,11 @@ Run through this checklist before completing any PR or commit in the Filago repo
    - [ ] Did `wire.Version` change? If yes, update `WIRE_VERSION` in `packages/core/src/wire.ts` and badges in `README.md`.
 2. **Package Guides Check**
    - [ ] `contracts.go` / `panel.go` / `router.go` / `package.go` → `docs/getting-started.md`, `docs/architecture.md`, `docs/multi-tenancy-plugins.md`, `README.md`.
-   - [ ] `resource.go` / `page.go` → `docs/resources.md`, `docs/parity-matrix.md`.
-   - [ ] `schema/` → `docs/schemas.md`, `docs/parity-matrix.md`.
-   - [ ] `table/` → `docs/tables.md`, `docs/parity-matrix.md`.
-   - [ ] `action/` → `docs/actions.md`, `docs/parity-matrix.md`.
-   - [ ] `widget/` / `notify/` → `docs/widgets-notifications.md`, `docs/parity-matrix.md`.
+   - [ ] `resource.go` / `page.go` → `docs/resources.md`, `docs/capabilities.md`.
+   - [ ] `schema/` → `docs/schemas.md`, `docs/capabilities.md`.
+   - [ ] `table/` → `docs/tables.md`, `docs/capabilities.md`.
+   - [ ] `action/` → `docs/actions.md`, `docs/capabilities.md`.
+   - [ ] `widget/` / `notify/` → `docs/widgets-notifications.md`, `docs/capabilities.md`.
    - [ ] `commands/` / `filagotest/` → `docs/cli-and-testing.md`, `README.md`.
    - [ ] `packages/core/` or `packages/react/` → respective package `README.md`, `docs/getting-started.md`, `docs/multi-tenancy-plugins.md`.
 3. **Skill & Changelog Check**
