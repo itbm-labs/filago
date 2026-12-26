@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { ActionDescriptor, SearchResult } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
-import { useFocusTrap } from '../utils/a11y.js';
+import { Badge } from '../components/primitives.js';
+import { useEscapeKey, useFocusTrap } from '../utils/a11y.js';
 import { translateUI } from '../utils/helpers.js';
 
 export interface GlobalSearchProps {
@@ -44,18 +45,7 @@ export function GlobalSearch({
 
   useFocusTrap(dialogRef, open);
 
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  useEscapeKey(open, onClose);
 
   useEffect(() => {
     if (!open) {
@@ -168,11 +158,7 @@ export function GlobalSearch({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                onClose();
-              } else if (e.key === 'ArrowDown') {
+              if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setActiveIndex((i) =>
                   flatOrdered.length === 0 ? 0 : (i + 1) % flatOrdered.length,
@@ -248,9 +234,9 @@ export function GlobalSearch({
                           {details.length > 0 && (
                             <div className="fg-search-item-details">
                               {details.map(([k, v]) => (
-                                <span key={k} className="fg-ta-badge" data-color="gray">
+                                <Badge key={k} color="gray">
                                   {k}: {v}
-                                </span>
+                                </Badge>
                               ))}
                             </div>
                           )}

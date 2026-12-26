@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { FileMeta, SchemaNode, SelectOption } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
-import { useFocusTrap, useOutsideClick } from '../utils/a11y.js';
+import { Badge } from '../components/primitives.js';
+import { useEscapeKey, useFocusTrap, useOutsideClick } from '../utils/a11y.js';
 import {
+  escapeHtml,
   formatBytes,
   isImageUrl,
   renderSafeMarkdown,
@@ -23,13 +25,32 @@ export interface InlineActionDescriptor {
   a11y_label?: string;
 }
 
-function escapeHtmlAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+function mergeOptions(current: SelectOption[], incoming: SelectOption[]): SelectOption[] {
+  const byValue = new Map(current.map((o) => [o.value, o]));
+  for (const o of incoming) byValue.set(o.value, o);
+  return Array.from(byValue.values());
+}
+
+function filterOptions(options: SelectOption[], search: string): SelectOption[] {
+  const q = search.trim().toLowerCase();
+  if (!q) return options;
+  return options.filter((o) =>
+    [o.label, o.value, o.description].some((text) => text?.toLowerCase().includes(q)),
+  );
+}
+
+/** Normalises a single or multiple select value to a list of strings. */
+export function toSelectedValues(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String);
+  return value === undefined || value === null || value === '' ? [] : [String(value)];
+}
+
+function restoreSelection(el: HTMLTextAreaElement, start: number, end: number): void {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  requestAnimationFrame(() => {
+    el.focus();
+    el.setSelectionRange(start, end);
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -85,11 +106,7 @@ export function RichSelectField({
   );
 
   useEffect(() => {
-    setKnownOptions((prev) => {
-      const byVal = new Map(prev.map((o) => [o.value, o]));
-      for (const o of options) byVal.set(o.value, o);
-      return Array.from(byVal.values());
-    });
+    setKnownOptions((prev) => mergeOptions(prev, options));
   }, [options]);
 
   useEffect(() => {
@@ -105,11 +122,7 @@ export function RichSelectField({
         .then((fetched) => {
           if (cancelled) return;
           setAsyncOptions(fetched);
-          setKnownOptions((prev) => {
-            const byVal = new Map(prev.map((o) => [o.value, o]));
-            for (const o of fetched) byVal.set(o.value, o);
-            return Array.from(byVal.values());
-          });
+          setKnownOptions((prev) => mergeOptions(prev, fetched));
         })
         .catch(() => {
           if (!cancelled) setAsyncOptions([]);
@@ -121,6 +134,7 @@ export function RichSelectField({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      setSearching(false);
     };
   }, [open, search, isSearchable, isAsync, onSearchOptions, path]);
 
@@ -149,28 +163,11 @@ export function RichSelectField({
     );
   }
 
-  const selectedValues = isMultiple
-    ? Array.isArray(value)
-      ? value.map(String)
-      : value
-        ? [String(value)]
-        : []
-    : value !== undefined && value !== null && value !== ''
-      ? [String(value)]
-      : [];
+  const selectedValues = toSelectedValues(value);
 
   const optionByValue = new Map(knownOptions.map((o) => [o.value, o]));
   const baseList = asyncOptions ?? options;
-  const q = search.trim().toLowerCase();
-  const filteredOptions =
-    !isAsync && q
-      ? baseList.filter(
-          (o) =>
-            o.label.toLowerCase().includes(q) ||
-            o.value.toLowerCase().includes(q) ||
-            (o.description && o.description.toLowerCase().includes(q)),
-        )
-      : baseList;
+  const filteredOptions = isAsync ? baseList : filterOptions(baseList, search);
 
   const toggleValue = (val: string) => {
     if (isMultiple) {
@@ -254,6 +251,22 @@ export function RichSelectField({
     open && activeIndex >= 0 && activeIndex < filteredOptions.length
       ? `${node.id}_opt_${activeIndex}`
       : undefined;
+  const selectedOption = isMultiple ? undefined : optionByValue.get(selectedValues[0]);
+  const triggerProps = {
+    id: node.id,
+    type: 'button',
+    role: 'combobox',
+    'aria-expanded': open,
+    'aria-haspopup': 'listbox',
+    'aria-controls': `${node.id}_listbox`,
+    'aria-activedescendant': activeOptionId,
+    'aria-describedby': node.a11y?.described_by,
+    disabled: node.disabled,
+    onClick: () => {
+      setOpen((prev) => !prev);
+      setActiveIndex(-1);
+    },
+  } as const;
 
   return (
     <div
@@ -265,24 +278,7 @@ export function RichSelectField({
       <div className="fg-fo-input fg-select-trigger" data-disabled={String(Boolean(node.disabled))}>
         <div className="fg-select-values">
           {selectedValues.length === 0 ? (
-            <button
-              id={node.id}
-              type="button"
-              role="combobox"
-              aria-expanded={open}
-              aria-haspopup="listbox"
-              aria-controls={`${node.id}_listbox`}
-              aria-activedescendant={activeOptionId}
-              aria-describedby={node.a11y?.described_by}
-              disabled={node.disabled}
-              className="fg-select-trigger-btn fg-select-placeholder"
-              onClick={() => {
-                if (!node.disabled) {
-                  setOpen((prev) => !prev);
-                  setActiveIndex(-1);
-                }
-              }}
-            >
+            <button {...triggerProps} className="fg-select-trigger-btn fg-select-placeholder">
               {node.placeholder ?? 'Select an option'}
             </button>
           ) : isMultiple ? (
@@ -314,55 +310,20 @@ export function RichSelectField({
                 );
               })}
               <button
-                id={node.id}
-                type="button"
-                role="combobox"
+                {...triggerProps}
                 aria-label={node.label ?? 'Toggle options'}
-                aria-expanded={open}
-                aria-haspopup="listbox"
-                aria-controls={`${node.id}_listbox`}
-                aria-activedescendant={activeOptionId}
-                disabled={node.disabled}
                 className="fg-select-trigger-btn"
-                onClick={() => {
-                  if (!node.disabled) {
-                    setOpen((prev) => !prev);
-                    setActiveIndex(-1);
-                  }
-                }}
               />
             </>
           ) : (
-            (() => {
-              const opt = optionByValue.get(selectedValues[0]);
-              return (
-                <button
-                  id={node.id}
-                  type="button"
-                  role="combobox"
-                  aria-expanded={open}
-                  aria-haspopup="listbox"
-                  aria-controls={`${node.id}_listbox`}
-                  aria-activedescendant={activeOptionId}
-                  aria-describedby={node.a11y?.described_by}
-                  disabled={node.disabled}
-                  className="fg-select-trigger-btn fg-select-single"
-                  onClick={() => {
-                    if (!node.disabled) {
-                      setOpen((prev) => !prev);
-                      setActiveIndex(-1);
-                    }
-                  }}
-                >
-                  {opt?.icon && (
-                    <span style={{ color: semanticColorText(opt.color), display: 'inline-flex' }}>
-                      <FilagoIcon name={opt.icon} size={15} />
-                    </span>
-                  )}
-                  {renderOptionLabel(opt?.label ?? selectedValues[0])}
-                </button>
-              );
-            })()
+            <button {...triggerProps} className="fg-select-trigger-btn fg-select-single">
+              {selectedOption?.icon && (
+                <span style={{ color: semanticColorText(selectedOption.color), display: 'inline-flex' }}>
+                  <FilagoIcon name={selectedOption.icon} size={15} />
+                </span>
+              )}
+              {renderOptionLabel(selectedOption?.label ?? selectedValues[0])}
+            </button>
           )}
         </div>
 
@@ -419,7 +380,7 @@ export function RichSelectField({
           )}
 
           <ul id={`${node.id}_listbox`} role="listbox" aria-multiselectable={isMultiple} className="fg-select-list">
-            {!isMultiple && selectablePlaceholder && selectedValues.length > 0 && !q && (
+            {!isMultiple && selectablePlaceholder && selectedValues.length > 0 && !search.trim() && (
               <li role="option" aria-selected={false}>
                 <button
                   type="button"
@@ -668,7 +629,7 @@ export function RichEditorField({
             value=""
             onChange={(e) => {
               if (!e.target.value) return;
-              insertSnippet(`{{${escapeHtmlAttr(e.target.value)}}}`);
+              insertSnippet(`{{${escapeHtml(e.target.value)}}}`);
             }}
           >
             <option value="">+ Merge tag</option>
@@ -688,7 +649,7 @@ export function RichEditorField({
             value=""
             onChange={(e) => {
               if (!e.target.value) return;
-              const safeBlk = escapeHtmlAttr(e.target.value);
+              const safeBlk = escapeHtml(e.target.value);
               insertSnippet(`<div data-block="${safeBlk}"><p>${safeBlk}</p></div>`);
             }}
           >
@@ -824,6 +785,16 @@ export function RichEditorField({
 // Markdown Editor (Write / Preview Tabs + Toolbar + Safe Markdown Preview)
 // -----------------------------------------------------------------------------
 
+const MARKDOWN_TOOLBAR_ACTIONS = [
+  { label: 'B', title: 'Bold', before: '**', after: '**', placeholder: 'bold' },
+  { label: 'I', title: 'Italic', before: '*', after: '*', placeholder: 'italic' },
+  { label: 'H2', title: 'Heading', before: '## ', after: '', placeholder: 'Heading' },
+  { label: 'Code', title: 'Code', before: '`', after: '`', placeholder: 'code' },
+  { label: 'Link', title: 'Link', before: '[', after: '](https://example.com)', placeholder: 'link' },
+  { label: 'List', title: 'Bullet list', before: '- ', after: '', placeholder: 'item' },
+  { label: 'Quote', title: 'Quote', before: '> ', after: '', placeholder: 'quote' },
+];
+
 export function MarkdownEditorField({
   node,
   path,
@@ -840,7 +811,7 @@ export function MarkdownEditorField({
   const [tab, setTab] = useState<'write' | 'preview'>('write');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const wrapSelection = (before: string, after = '', fallback = 'text') => {
+  const wrapSelection = (before: string, after: string, fallback: string) => {
     const el = textareaRef.current;
     if (!el || node.disabled) {
       onChange(`${value}${before}${fallback}${after}`);
@@ -852,13 +823,7 @@ export function MarkdownEditorField({
     const next = `${value.slice(0, start)}${before}${selected}${after}${value.slice(end)}`;
     onChange(next);
     const selStart = start + before.length;
-    const selEnd = selStart + selected.length;
-    if (typeof requestAnimationFrame !== 'undefined') {
-      requestAnimationFrame(() => {
-        el.focus();
-        el.setSelectionRange(selStart, selEnd);
-      });
-    }
+    restoreSelection(el, selStart, selStart + selected.length);
   };
 
   return (
@@ -889,27 +854,18 @@ export function MarkdownEditorField({
 
         {tab === 'write' && (
           <div style={{ display: 'inline-flex', gap: '0.25rem', flexWrap: 'wrap' }}>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Bold" onClick={() => wrapSelection('**', '**', 'bold')}>
-              B
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Italic" onClick={() => wrapSelection('*', '*', 'italic')}>
-              I
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Heading" onClick={() => wrapSelection('## ', '', 'Heading')}>
-              H2
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Code" onClick={() => wrapSelection('`', '`', 'code')}>
-              Code
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Link" onClick={() => wrapSelection('[', '](https://example.com)', 'link')}>
-              Link
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Bullet list" onClick={() => wrapSelection('- ', '', 'item')}>
-              List
-            </button>
-            <button type="button" className="fg-ac-btn fg-btn-xs" disabled={node.disabled} title="Quote" onClick={() => wrapSelection('> ', '', 'quote')}>
-              Quote
-            </button>
+            {MARKDOWN_TOOLBAR_ACTIONS.map((btn) => (
+              <button
+                key={btn.title}
+                type="button"
+                className="fg-ac-btn fg-btn-xs"
+                disabled={node.disabled}
+                title={btn.title}
+                onClick={() => wrapSelection(btn.before, btn.after, btn.placeholder)}
+              >
+                {btn.label}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -948,7 +904,7 @@ export function MarkdownEditorField({
 // -----------------------------------------------------------------------------
 
 function highlightCodeHtml(code: string, language: string): string {
-  const escaped = escapeHtmlAttr(code);
+  const escaped = escapeHtml(code);
   const lang = language.toLowerCase();
   if (!escaped || lang === 'plain' || lang === 'text') {
     return escaped + '\n';
@@ -1046,10 +1002,10 @@ export function CodeEditorField({
   return (
     <div className="fg-code-editor">
       <div className="fg-code-editor-header">
-        <span className="fg-ta-badge" data-color="gray">
+        <Badge color="gray">
           <FilagoIcon name="heroicon-o-code-bracket" size={13} />
           <span style={{ marginInlineStart: '0.25rem' }}>{language}</span>
-        </span>
+        </Badge>
         <small style={{ opacity: 0.7 }}>
           {lines.length} line(s) · {escapeTab ? 'Tab will leave editor' : 'Esc then Tab to leave'}
         </small>
@@ -1111,17 +1067,12 @@ export function CodeEditorField({
                     onChange(next);
                     const nextStart = Math.max(lineStart, start - 2);
                     const nextEnd = Math.max(lineStart, end - 2);
-                    if (typeof requestAnimationFrame !== 'undefined') {
-                      requestAnimationFrame(() => el.setSelectionRange(nextStart, nextEnd));
-                    }
+                    restoreSelection(el, nextStart, nextEnd);
                   }
                 } else {
                   const next = `${value.slice(0, start)}  ${value.slice(end)}`;
                   onChange(next);
-                  const nextPos = start + 2;
-                  if (typeof requestAnimationFrame !== 'undefined') {
-                    requestAnimationFrame(() => el.setSelectionRange(nextPos, nextPos));
-                  }
+                  restoreSelection(el, start + 2, start + 2);
                 }
               } else if (escapeTab) {
                 setEscapeTab(false);
@@ -1399,7 +1350,7 @@ export function CheckboxListField({
   onBlur?: () => void;
 }) {
   const [search, setSearch] = useState('');
-  const selected = Array.isArray(value) ? value.map(String) : value ? [String(value)] : [];
+  const selected = toSelectedValues(value);
   const searchable = Boolean(node.props?.searchable);
   const bulkToggleable = Boolean(node.props?.bulk_toggleable);
   const columns = Number(node.props?.columns ?? 1);
@@ -1538,11 +1489,7 @@ export function FileUploadField({
   const downloadable = Boolean(node.props?.downloadable);
   const openable = Boolean(node.props?.openable);
 
-  const tokens = Array.isArray(value)
-    ? value.map(String).filter(Boolean)
-    : value
-      ? [String(value)]
-      : [];
+  const tokens = toSelectedValues(value).filter(Boolean);
 
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -1570,6 +1517,25 @@ export function FileUploadField({
       urls.clear();
     };
   }, []);
+
+  const stageFile = async (file: File, reportProgress?: (percent: number) => void) => {
+    const res = await onUpload!(file, reportProgress);
+    const { token, meta } = typeof res === 'string' ? { token: res, meta: undefined } : res;
+    const localUrl =
+      file.type.startsWith('image/') && typeof URL !== 'undefined' && URL.createObjectURL
+        ? URL.createObjectURL(file)
+        : undefined;
+    if (localUrl) blobUrlsRef.current.add(localUrl);
+    setMetaMap((prev) => ({
+      ...prev,
+      [token]: {
+        name: meta?.name ?? file.name,
+        sizeBytes: meta?.size_bytes ?? file.size,
+        previewUrl: meta?.preview_url || localUrl,
+      },
+    }));
+    return token;
+  };
 
   const resolvePreviewUrl = (tok: string): string | undefined => {
     const cached = metaMap[tok]?.previewUrl;
@@ -1620,30 +1586,15 @@ export function FileUploadField({
     setProgress(5);
     try {
       for (const file of validFiles) {
-        const res = await onUpload(file, (pct) => setProgress(pct));
-        const token = typeof res === 'string' ? res : res.token;
-        const meta = typeof res === 'string' ? undefined : res.meta;
-        added.push(token);
-        const localUrl =
-          file.type.startsWith('image/') && typeof URL !== 'undefined' && URL.createObjectURL
-            ? URL.createObjectURL(file)
-            : undefined;
-        if (localUrl) blobUrlsRef.current.add(localUrl);
-        setMetaMap((prev) => ({
-          ...prev,
-          [token]: {
-            name: meta?.name ?? file.name,
-            sizeBytes: meta?.size_bytes ?? file.size,
-            previewUrl: meta?.preview_url || localUrl,
-          },
-        }));
+        added.push(await stageFile(file, setProgress));
       }
-      onChange(isMultiple ? [...tokens, ...added] : added[0]);
     } catch (err) {
       setUploadErr((err as Error).message || 'Upload failed.');
     } finally {
       setProgress(null);
     }
+    // Keep the files that uploaded before a later file in the batch failed.
+    if (added.length > 0) onChange(isMultiple ? [...tokens, ...added] : added[0]);
   };
 
   const removeToken = async (tok: string) => {
@@ -1663,9 +1614,7 @@ export function FileUploadField({
     const target = idx + dir;
     if (target < 0 || target >= tokens.length) return;
     const next = [...tokens];
-    const tmp = next[idx];
-    next[idx] = next[target];
-    next[target] = tmp;
+    [next[idx], next[target]] = [next[target], next[idx]];
     onChange(next);
   };
 
@@ -1675,21 +1624,8 @@ export function FileUploadField({
     try {
       const filename = metaMap[originalTok]?.name || 'edited-image.png';
       const editedFile = new File([blob], filename, { type: blob.type || 'image/png' });
-      const res = await onUpload(editedFile);
-      const nextTok = typeof res === 'string' ? res : res.token;
-      const meta = typeof res === 'string' ? undefined : res.meta;
-      const localUrl =
-        typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : undefined;
-      if (localUrl) blobUrlsRef.current.add(localUrl);
+      const nextTok = await stageFile(editedFile);
       revokeBlobUrl(metaMap[originalTok]?.previewUrl);
-      setMetaMap((prev) => ({
-        ...prev,
-        [nextTok]: {
-          name: meta?.name ?? filename,
-          sizeBytes: meta?.size_bytes ?? blob.size,
-          previewUrl: meta?.preview_url || localUrl,
-        },
-      }));
       if (isMultiple) {
         onChange(tokens.map((t) => (t === originalTok ? nextTok : t)));
       } else {
@@ -1702,9 +1638,9 @@ export function FileUploadField({
           // Non-fatal cleanup error
         }
       }
-      setEditingToken(null);
     } catch (err) {
       setUploadErr((err as Error).message || 'Failed to save edited image.');
+    } finally {
       setEditingToken(null);
     }
   };
@@ -1871,6 +1807,7 @@ export function FileUploadField({
       {editingToken && editingSrc && (
         <ImageEditorModal
           src={editingSrc}
+          mimeType={imageMimeType(metaMap[editingToken]?.name ?? editingToken)}
           aspectRatios={aspectRatios}
           onCancel={() => setEditingToken(null)}
           onSave={(blob) => void replaceEditedImage(editingToken, blob)}
@@ -1880,13 +1817,57 @@ export function FileUploadField({
   );
 }
 
+const IMAGE_PREVIEW_MAX_PX = 640;
+
+/** Returns the export type for an edited image, so that a JPEG or WebP keeps its format. */
+export function imageMimeType(filename: string): string {
+  const ext = /\.(\w+)$/.exec(filename)?.[1].toLowerCase();
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  return ext === 'webp' ? 'image/webp' : 'image/png';
+}
+
+function drawEditedImage(
+  canvas: HTMLCanvasElement,
+  img: HTMLImageElement,
+  edit: { rotation: number; zoom: number; ratio: string },
+  maxDimension = Infinity,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const swap = Math.abs(edit.rotation % 180) === 90;
+  let outW = swap ? img.height : img.width;
+  let outH = swap ? img.width : img.height;
+
+  const ratioMatch = /^(\d+):(\d+)$/.exec(edit.ratio);
+  if (ratioMatch) {
+    const target = Number(ratioMatch[1]) / Number(ratioMatch[2]);
+    if (outW / outH > target) {
+      outW = Math.round(outH * target);
+    } else {
+      outH = Math.round(outW / target);
+    }
+  }
+
+  const fit = Math.min(1, maxDimension / Math.max(outW, outH));
+  canvas.width = Math.max(1, Math.round(outW * fit));
+  canvas.height = Math.max(1, Math.round(outH * fit));
+
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((edit.rotation * Math.PI) / 180);
+  ctx.scale(edit.zoom * fit, edit.zoom * fit);
+  ctx.drawImage(img, -img.width / 2, -img.height / 2);
+}
+
 function ImageEditorModal({
   src,
+  mimeType,
   aspectRatios,
   onCancel,
   onSave,
 }: {
   src: string;
+  mimeType: string;
   aspectRatios: string[];
   onCancel: () => void;
   onSave: (blob: Blob) => void;
@@ -1895,85 +1876,44 @@ function ImageEditorModal({
   const [ratio, setRatio] = useState<string>(aspectRatios[0] ?? 'free');
   const [zoom, setZoom] = useState(1);
   const [canvasError, setCanvasError] = useState('');
+  const [image, setImage] = useState<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useFocusTrap(dialogRef, true);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onCancel]);
+  useEscapeKey(true, onCancel);
 
   useEffect(() => {
     if (typeof Image === 'undefined') return;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      imgRef.current = img;
       setCanvasError('');
-      drawCanvas(img, rotation, zoom, ratio);
+      setImage(img);
     };
     img.onerror = () => {
       setCanvasError('Could not load image for editing.');
     };
     img.src = src;
+    return () => {
+      img.onload = null;
+      img.onerror = null;
+    };
   }, [src]);
 
-  const drawCanvas = (img: HTMLImageElement, deg: number, scale: number, selectedRatio: string) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const rad = (deg * Math.PI) / 180;
-    const swap = Math.abs(deg % 180) === 90;
-    let outW = swap ? img.height : img.width;
-    let outH = swap ? img.width : img.height;
-
-    const ratioMatch = /^(\d+):(\d+)$/.exec(selectedRatio);
-    if (ratioMatch) {
-      const target = Number(ratioMatch[1]) / Number(ratioMatch[2]);
-      if (outW / outH > target) {
-        outW = Math.round(outH * target);
-      } else {
-        outH = Math.round(outW / target);
-      }
-    }
-
-    const maxDim = 640;
-    const fit = Math.min(1, maxDim / Math.max(outW, outH));
-    canvas.width = Math.max(1, Math.round(outW * fit));
-    canvas.height = Math.max(1, Math.round(outH * fit));
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.save();
-    ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate(rad);
-    ctx.scale(scale * fit, scale * fit);
-    ctx.drawImage(img, -img.width / 2, -img.height / 2);
-    ctx.restore();
-  };
-
   useEffect(() => {
-    if (imgRef.current) {
-      drawCanvas(imgRef.current, rotation, zoom, ratio);
+    if (image && canvasRef.current) {
+      drawEditedImage(canvasRef.current, image, { rotation, zoom, ratio }, IMAGE_PREVIEW_MAX_PX);
     }
-  }, [rotation, zoom, ratio]);
+  }, [image, rotation, zoom, ratio]);
 
   const handleSave = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!image) return;
     setCanvasError('');
+    // The on-screen canvas is a reduced preview, so export from a full-size canvas.
+    const canvas = document.createElement('canvas');
+    drawEditedImage(canvas, image, { rotation, zoom, ratio });
     try {
       canvas.toBlob((blob) => {
         if (blob) {
@@ -1981,7 +1921,7 @@ function ImageEditorModal({
         } else {
           setCanvasError('Unable to export edited image.');
         }
-      }, 'image/png');
+      }, mimeType);
     } catch {
       setCanvasError(
         'This image cannot be exported due to cross-origin restrictions (CORS). Re-upload the image locally to edit it.',
@@ -2048,7 +1988,7 @@ function ImageEditorModal({
           <button type="button" className="fg-ac-btn" onClick={onCancel}>
             Cancel
           </button>
-          <button type="button" className="fg-ac-btn" data-color="primary" onClick={handleSave}>
+          <button type="button" className="fg-ac-btn" data-color="primary" disabled={!image} onClick={handleSave}>
             Apply &amp; Save
           </button>
         </div>
@@ -2071,27 +2011,41 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function formatDateDisplay(iso: string, displayFormat?: string, includeTime = false): string {
+/**
+ * Formats an ISO date for display. Supported tokens: YYYY or Y, MMMM, MMM or M, MM or m,
+ * DD or d, D, HH or H, mm or i, ss or s.
+ */
+export function formatDateDisplay(iso: string, displayFormat?: string, includeTime = false): string {
   if (!iso) return '';
   const [datePart, timePart] = iso.split(/[T ]/);
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart ?? '');
   if (!m) return iso;
   const [, yyyy, mm, dd] = m;
-  const monthIdx = Math.max(0, Math.min(11, Number(mm) - 1));
-  if (displayFormat) {
-    let formatted = displayFormat
-      .replace(/YYYY|Y/g, yyyy)
-      .replace(/MMMM/g, MONTH_NAMES[monthIdx])
-      .replace(/MMM|M/g, MONTH_NAMES[monthIdx].slice(0, 3))
-      .replace(/MM|m/g, mm)
-      .replace(/DD|d/g, dd);
-    if (includeTime && timePart && !/[Hh]/.test(displayFormat)) {
-      formatted = `${formatted} ${timePart}`;
-    }
-    return formatted;
-  }
-  const base = `${MONTH_NAMES[monthIdx].slice(0, 3)} ${Number(dd)}, ${yyyy}`;
-  return includeTime && timePart ? `${base} ${timePart}` : base;
+  const monthName = MONTH_NAMES[Math.max(0, Math.min(11, Number(mm) - 1))];
+  const [hours = '00', minutes = '00', secs = '00'] = (timePart ?? '').slice(0, 8).split(':');
+  const tokens: Record<string, string> = {
+    YYYY: yyyy,
+    Y: yyyy,
+    MMMM: monthName,
+    MMM: monthName.slice(0, 3),
+    M: monthName.slice(0, 3),
+    MM: mm,
+    m: mm,
+    DD: dd,
+    d: dd,
+    HH: hours,
+    H: hours,
+    mm: minutes,
+    i: minutes,
+    ss: secs,
+    s: secs,
+  };
+  const format = displayFormat || 'MMM D, YYYY';
+  // Replace every token in one pass so that inserted text, such as "Mar", is not parsed again.
+  const formatted = format.replace(/([A-Za-z])\1*/g, (run) =>
+    run === 'D' ? String(Number(dd)) : (tokens[run] ?? run),
+  );
+  return includeTime && timePart && !/H/.test(format) ? `${formatted} ${timePart}` : formatted;
 }
 
 export function DateCalendarField({
@@ -2124,14 +2078,9 @@ export function DateCalendarField({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
 
-  const selectedDatePart = value ? value.split(/[T ]/)[0] ?? '' : '';
-  const selectedTimePart = value && value.includes('T')
-    ? value.split('T')[1]?.slice(0, seconds ? 8 : 5) ?? '00:00'
-    : value && value.includes(' ')
-      ? value.split(' ')[1]?.slice(0, seconds ? 8 : 5) ?? '00:00'
-      : seconds
-        ? '00:00:00'
-        : '00:00';
+  const selectedDatePart = value.split(/[T ]/)[0];
+  const midnight = seconds ? '00:00:00' : '00:00';
+  const selectedTimePart = value.split(/[T ]/)[1]?.slice(0, midnight.length) || midnight;
 
   const initialAnchor = (() => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(selectedDatePart);
@@ -2206,7 +2155,7 @@ export function DateCalendarField({
   const selectDay = (iso: string) => {
     if (isDayDisabled(iso)) return;
     if (isDateTime) {
-      onChange(`${iso}T${selectedTimePart || (seconds ? '00:00:00' : '00:00')}`);
+      onChange(`${iso}T${selectedTimePart}`);
     } else {
       onChange(iso);
       setOpen(false);
@@ -2340,7 +2289,7 @@ export function DateCalendarField({
                 onChange={(e) => {
                   const datePart =
                     selectedDatePart ||
-                    `${viewYear}-${pad2(viewMonth + 1)}-${pad2(new Date().getDate())}`;
+                    `${viewYear}-${pad2(viewMonth + 1)}-${pad2(Math.min(new Date().getDate(), daysInMonth))}`;
                   onChange(`${datePart}T${e.target.value}`);
                 }}
               />
@@ -2400,19 +2349,11 @@ export function TableSelectField({
 
   useFocusTrap(dialogRef, modal && modalOpen);
 
-  useEffect(() => {
-    if (!modal || !modalOpen || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setModalOpen(false);
-        onBlur?.();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [modal, modalOpen, onBlur]);
+  const closeModal = () => {
+    setModalOpen(false);
+    onBlur?.();
+  };
+  useEscapeKey(modal && modalOpen, closeModal);
 
   useEffect(() => {
     if (!onSearchOptions || (!modal && !search.trim()) || (modal && !modalOpen)) return;
@@ -2437,29 +2378,14 @@ export function TableSelectField({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      setSearching(false);
     };
   }, [search, modal, modalOpen, onSearchOptions, path, node.props?.async_options]);
 
-  const selectedValues = isMultiple
-    ? Array.isArray(value)
-      ? value.map(String)
-      : value
-        ? [String(value)]
-        : []
-    : value !== undefined && value !== null && value !== ''
-      ? [String(value)]
-      : [];
+  const selectedValues = toSelectedValues(value);
 
   const sourceList = asyncOpts ?? options;
-  const q = search.trim().toLowerCase();
-  const visibleRows = q
-    ? sourceList.filter(
-        (o) =>
-          o.label.toLowerCase().includes(q) ||
-          o.value.toLowerCase().includes(q) ||
-          (o.description && o.description.toLowerCase().includes(q)),
-      )
-    : sourceList;
+  const visibleRows = filterOptions(sourceList, search);
 
   const toggleVal = (val: string) => {
     if (isMultiple) {
@@ -2603,10 +2529,7 @@ export function TableSelectField({
                 type="button"
                 className="fg-ac-btn fg-icon-btn"
                 aria-label="Close"
-                onClick={() => {
-                  setModalOpen(false);
-                  onBlur?.();
-                }}
+                onClick={closeModal}
               >
                 <FilagoIcon name="heroicon-o-x-mark" size={16} />
               </button>
@@ -2617,10 +2540,7 @@ export function TableSelectField({
                 type="button"
                 className="fg-ac-btn"
                 data-color="primary"
-                onClick={() => {
-                  setModalOpen(false);
-                  onBlur?.();
-                }}
+                onClick={closeModal}
               >
                 Done
               </button>

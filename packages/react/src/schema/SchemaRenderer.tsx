@@ -8,10 +8,11 @@ import {
 } from '@filago/core';
 import { useFilagoRegistry } from '../registry.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { Badge, CopyButton } from '../components/primitives.js';
 import { useOutsideClick } from '../utils/a11y.js';
 import {
   applyInputMask,
-  copyTextToClipboard,
+  fontWeightValue,
   renderSafeMarkdown,
   resolveColumnSpanStyle,
   resolveResponsiveCount,
@@ -33,6 +34,7 @@ import {
   RichSelectField,
   TableSelectField,
   TagsInputField,
+  toSelectedValues,
   type InlineActionDescriptor,
   type UploadHandler,
 } from './FieldWidgets.js';
@@ -168,29 +170,29 @@ function renderInlineActions(
   ));
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className="fg-ac-btn fg-icon-btn fg-btn-xs"
-      aria-label={copied ? 'Copied' : 'Copy to clipboard'}
-      title={copied ? 'Copied!' : 'Copy'}
-      onClick={() => {
-        void copyTextToClipboard(text).then((ok) => {
-          if (ok) {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }
-        });
-      }}
-    >
-      <FilagoIcon
-        name={copied ? 'heroicon-o-clipboard-document-check' : 'heroicon-o-clipboard'}
-        size={14}
-      />
-    </button>
-  );
+function stringProp(node: SchemaNode, name: string): string | undefined {
+  const value = node.props?.[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function numberProp(node: SchemaNode, name: string): number | undefined {
+  const value = node.props?.[name];
+  return typeof value === 'number' ? value : undefined;
+}
+
+function actionsProp(node: SchemaNode, name: string): InlineActionDescriptor[] {
+  return (node.props?.[name] as InlineActionDescriptor[] | undefined) ?? [];
+}
+
+function isChecked(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+function columnGrid(columns: number): React.CSSProperties {
+  return {
+    display: 'grid',
+    gridTemplateColumns: `repeat(${Math.max(1, columns)}, minmax(0, 1fr))`,
+  };
 }
 
 function FieldHeader({
@@ -202,13 +204,12 @@ function FieldHeader({
   path?: string;
   onTriggerAction?: (frame: MountFrame) => void;
 }) {
-  const hint = typeof node.props?.hint === 'string' ? node.props.hint : undefined;
-  const hintIcon = typeof node.props?.hint_icon === 'string' ? node.props.hint_icon : undefined;
-  const hintColor = typeof node.props?.hint_color === 'string' ? node.props.hint_color : undefined;
-  const hintActions =
-    (node.props?.hint_actions as InlineActionDescriptor[] | undefined) ?? [];
+  const hint = stringProp(node, 'hint');
+  const hintIcon = stringProp(node, 'hint_icon');
+  const hintColor = stringProp(node, 'hint_color');
+  const hintActions = actionsProp(node, 'hint_actions');
 
-  if (!node.label && !hint && hintActions.length === 0) return null;
+  if (!node.label && !hint && !hintIcon && hintActions.length === 0) return null;
 
   return (
     <div className="fg-fo-field-header">
@@ -231,6 +232,23 @@ function FieldHeader({
         </div>
       )}
     </div>
+  );
+}
+
+function FieldFooter({ node, errors = [] }: { node: SchemaNode; errors?: string[] }) {
+  return (
+    <>
+      {node.helper_text && (
+        <small id={`${node.id}_hint`} style={{ opacity: 0.75, fontSize: '0.75rem' }}>
+          {node.helper_text}
+        </small>
+      )}
+      {errors.map((err, i) => (
+        <span key={i} className="fg-fo-error" role="alert">
+          {err}
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -262,8 +280,7 @@ function SchemaNodeView(props: NodeViewProps) {
   const [activeTab, setActiveTab] = useState(initialTab);
 
   const stepsCount = node.kind === 'wizard' ? (node.children ?? []).length : 0;
-  const rawStartStep =
-    typeof node.props?.start_on_step === 'number' ? node.props.start_on_step : 0;
+  const rawStartStep = numberProp(node, 'start_on_step') ?? 0;
   const initialStep =
     stepsCount > 0
       ? Math.max(0, Math.min(stepsCount - 1, rawStartStep >= stepsCount ? rawStartStep - 1 : rawStartStep))
@@ -277,8 +294,7 @@ function SchemaNodeView(props: NodeViewProps) {
   const wrapStyle = spanStyleFor(node, parentColumns, defaultFullSpan);
   const gridCols = resolveResponsiveCount(node.columns, 1);
   const gridStyle: React.CSSProperties = {
-    display: 'grid',
-    gridTemplateColumns: `repeat(${Math.max(1, gridCols)}, minmax(0, 1fr))`,
+    ...columnGrid(gridCols),
     gap: '1rem',
   };
 
@@ -302,12 +318,7 @@ function SchemaNodeView(props: NodeViewProps) {
   };
 
   // Custom registered entry / field override from createFilagoApp({ fields, entries })
-  const customCompName =
-    typeof node.props?.component === 'string'
-      ? node.props.component
-      : typeof node.props?.view === 'string'
-        ? node.props.view
-        : node.kind;
+  const customCompName = stringProp(node, 'component') ?? stringProp(node, 'view') ?? node.kind;
   const isEntryKind = node.kind.endsWith('_entry');
   const CustomComp = isEntryKind
     ? (registry.entries[customCompName] ?? registry.fields[customCompName])
@@ -358,7 +369,7 @@ function SchemaNodeView(props: NodeViewProps) {
     return (
       <div
         className="fg-fo-section"
-        style={{ ...wrapStyle, display: 'grid', gridTemplateColumns: `repeat(${Math.max(1, gridCols)}, minmax(0, 1fr))`, gap: '1rem' }}
+        style={{ ...wrapStyle, ...gridStyle }}
       >
         {node.children?.map((child) => (
           <SchemaNodeView key={child.id} {...childShared} node={child} />
@@ -388,13 +399,10 @@ function SchemaNodeView(props: NodeViewProps) {
     case 'section': {
       const isAside = Boolean(node.props?.aside);
       const isCompact = Boolean(node.props?.compact);
-      const icon = typeof node.props?.icon === 'string' ? node.props.icon : undefined;
-      const description =
-        typeof node.props?.description === 'string' ? node.props.description : undefined;
-      const headerActions =
-        (node.props?.header_actions as InlineActionDescriptor[] | undefined) ?? [];
-      const footerActions =
-        (node.props?.footer_actions as InlineActionDescriptor[] | undefined) ?? [];
+      const icon = stringProp(node, 'icon');
+      const description = stringProp(node, 'description');
+      const headerActions = actionsProp(node, 'header_actions');
+      const footerActions = actionsProp(node, 'footer_actions');
 
       const headerBlock = (node.label || description || icon || headerActions.length > 0 || node.collapsible) ? (
         <div
@@ -488,7 +496,7 @@ function SchemaNodeView(props: NodeViewProps) {
             ...(node.kind === 'flex'
               ? { display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-start' }
               : node.kind === 'split'
-                ? { display: 'grid', gridTemplateColumns: `repeat(${Math.max(2, node.children?.length ?? 2)}, minmax(0, 1fr))`, gap: '1rem' }
+                ? { ...columnGrid(Math.max(2, node.children?.length ?? 2)), gap: '1rem' }
                 : gridStyle),
           }}
         >
@@ -509,10 +517,7 @@ function SchemaNodeView(props: NodeViewProps) {
           {node.label && <span className="fg-fo-label">{node.label}</span>}
           <div
             className="fg-fused-group"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: `repeat(${Math.max(1, resolveResponsiveCount(node.columns, node.children?.length ?? 2))}, minmax(0, 1fr))`,
-            }}
+            style={columnGrid(resolveResponsiveCount(node.columns, node.children?.length ?? 2))}
           >
             {node.children?.map((child) => (
               <div key={child.id} className="fg-fused-group-item">
@@ -549,8 +554,7 @@ function SchemaNodeView(props: NodeViewProps) {
       const contained = node.props?.contained !== false;
       const tabGridCols = resolveResponsiveCount(current?.columns, gridCols);
       const tabGridStyle: React.CSSProperties = {
-        display: 'grid',
-        gridTemplateColumns: `repeat(${Math.max(1, tabGridCols)}, minmax(0, 1fr))`,
+        ...columnGrid(tabGridCols),
         gap: '1rem',
       };
 
@@ -577,10 +581,9 @@ function SchemaNodeView(props: NodeViewProps) {
             }}
           >
             {tabs.map((tab, idx) => {
-              const icon = typeof tab.props?.icon === 'string' ? tab.props.icon : undefined;
-              const badge = typeof tab.props?.badge === 'string' ? tab.props.badge : undefined;
-              const badgeColor =
-                typeof tab.props?.badge_color === 'string' ? tab.props.badge_color : 'primary';
+              const icon = stringProp(tab, 'icon');
+              const badge = stringProp(tab, 'badge');
+              const badgeColor = stringProp(tab, 'badge_color') ?? 'primary';
               const isSelected = idx === safeIndex;
               return (
                 <button
@@ -598,9 +601,7 @@ function SchemaNodeView(props: NodeViewProps) {
                   {icon && <FilagoIcon name={icon} size={15} />}
                   <span>{tab.label}</span>
                   {badge && (
-                    <span className="fg-ta-badge" data-color={badgeColor}>
-                      {badge}
-                    </span>
+                    <Badge color={badgeColor}>{badge}</Badge>
                   )}
                 </button>
               );
@@ -636,8 +637,7 @@ function SchemaNodeView(props: NodeViewProps) {
       const mergedErrors = { ...errors, ...wizardStepErrors };
       const stepCols = resolveResponsiveCount(current?.columns, gridCols);
       const stepGridStyle: React.CSSProperties = {
-        display: 'grid',
-        gridTemplateColumns: `repeat(${Math.max(1, stepCols)}, minmax(0, 1fr))`,
+        ...columnGrid(stepCols),
         gap: '1rem',
       };
 
@@ -652,7 +652,9 @@ function SchemaNodeView(props: NodeViewProps) {
         if (onValidateWizardStep) {
           setWizardValidating(true);
           try {
-            const res = await onValidateWizardStep(node.id, safeStep, state);
+            // The server counts every step, including the hidden ones.
+            const serverStep = (node.children ?? []).indexOf(current);
+            const res = await onValidateWizardStep(node.id, serverStep, state);
             if (!res.valid) {
               setWizardStepErrors(res.errors ?? {});
               return;
@@ -672,7 +674,7 @@ function SchemaNodeView(props: NodeViewProps) {
         <div className="fg-fo-section fg-wizard" style={wrapStyle}>
           <ol className="fg-wizard-steps">
             {steps.map((s, idx) => {
-              const icon = typeof s.props?.icon === 'string' ? s.props.icon : undefined;
+              const icon = stringProp(s, 'icon');
               const isCurrent = idx === safeStep;
               const isDone = idx < safeStep;
               const canJump = skippable || idx <= safeStep;
@@ -757,11 +759,10 @@ function SchemaNodeView(props: NodeViewProps) {
 
     case 'callout':
     case 'empty_state': {
-      const color = typeof node.props?.color === 'string' ? node.props.color : 'info';
-      const icon = typeof node.props?.icon === 'string' ? node.props.icon : undefined;
-      const description =
-        typeof node.props?.description === 'string' ? node.props.description : undefined;
-      const actions = (node.props?.actions as InlineActionDescriptor[] | undefined) ?? [];
+      const color = stringProp(node, 'color') ?? 'info';
+      const icon = stringProp(node, 'icon');
+      const description = stringProp(node, 'description');
+      const actions = actionsProp(node, 'actions');
 
       return (
         <div
@@ -789,7 +790,7 @@ function SchemaNodeView(props: NodeViewProps) {
     }
 
     case 'text_prime': {
-      const color = typeof node.props?.color === 'string' ? node.props.color : undefined;
+      const color = stringProp(node, 'color');
       return (
         <p style={{ ...wrapStyle, margin: 0, color: semanticColorText(color) }}>
           {node.label}
@@ -810,7 +811,7 @@ function SchemaNodeView(props: NodeViewProps) {
 
     case 'icon_prime': {
       const iconName = String(node.props?.icon ?? node.label ?? '');
-      const color = typeof node.props?.color === 'string' ? node.props.color : undefined;
+      const color = stringProp(node, 'color');
       return (
         <span style={{ ...wrapStyle, color: semanticColorText(color), display: 'inline-flex', alignItems: 'center' }}>
           <FilagoIcon name={iconName} aria-label={node.label || undefined} />
@@ -830,7 +831,7 @@ function SchemaNodeView(props: NodeViewProps) {
     }
 
     case 'actions': {
-      const actions = (node.props?.actions as InlineActionDescriptor[] | undefined) ?? [];
+      const actions = actionsProp(node, 'actions');
       return (
         <div style={{ ...wrapStyle, display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {renderInlineActions(actions, node.id, onTriggerAction)}
@@ -852,17 +853,15 @@ function SchemaNodeView(props: NodeViewProps) {
       const rawVal = node.props?.value !== undefined ? node.props.value : node.path ? getStatePath(state, node.path) : undefined;
       const isBadge = Boolean(node.props?.badge);
       const copyable = Boolean(node.props?.copyable);
-      const color = typeof node.props?.color === 'string' ? node.props.color : undefined;
-      const icon = typeof node.props?.icon === 'string' ? node.props.icon : undefined;
-      const url = typeof node.props?.url === 'string' ? node.props.url : undefined;
+      const color = stringProp(node, 'color');
+      const icon = stringProp(node, 'icon');
+      const url = stringProp(node, 'url');
       const openInNewTab = Boolean(node.props?.open_in_new_tab);
-      const tooltip = typeof node.props?.tooltip === 'string' ? node.props.tooltip : undefined;
-      const hint = typeof node.props?.hint === 'string' ? node.props.hint : undefined;
-      const hintActions = (node.props?.hint_actions as InlineActionDescriptor[] | undefined) ?? [];
-      const suffixActions = (node.props?.suffix_actions as InlineActionDescriptor[] | undefined) ?? [];
-      const weight = typeof node.props?.weight === 'string' ? node.props.weight : undefined;
-      const fontWeight =
-        weight === 'bold' ? 700 : weight === 'semibold' ? 600 : weight === 'medium' ? 500 : undefined;
+      const tooltip = stringProp(node, 'tooltip');
+      const hint = stringProp(node, 'hint');
+      const hintActions = actionsProp(node, 'hint_actions');
+      const suffixActions = actionsProp(node, 'suffix_actions');
+      const fontWeight = fontWeightValue(node.props?.weight);
 
       const renderEntryValue = () => {
         if (node.kind === 'icon_entry') {
@@ -883,10 +882,10 @@ function SchemaNodeView(props: NodeViewProps) {
         if (node.kind === 'image_entry') {
           const circular = Boolean(node.props?.circular);
           const stacked = Boolean(node.props?.stacked);
-          const sizePx = typeof node.props?.size === 'number' ? node.props.size : undefined;
-          const ring = typeof node.props?.ring === 'number' ? node.props.ring : stacked ? 2 : 0;
-          const limitImages = typeof node.props?.limit_images === 'number' ? node.props.limit_images : 0;
-          const fallback = typeof node.props?.default_image_url === 'string' ? node.props.default_image_url : '';
+          const sizePx = numberProp(node, 'size');
+          const ring = numberProp(node, 'ring') ?? (stacked ? 2 : 0);
+          const limitImages = numberProp(node, 'limit_images') ?? 0;
+          const fallback = stringProp(node, 'default_image_url') ?? '';
 
           const rawList = Array.isArray(rawVal)
             ? rawVal.map(String).filter(Boolean)
@@ -919,9 +918,7 @@ function SchemaNodeView(props: NodeViewProps) {
                 />
               ))}
               {extraCount > 0 && (
-                <span className="fg-ta-badge" data-color="gray">
-                  +{extraCount}
-                </span>
+                <Badge color="gray">+{extraCount}</Badge>
               )}
             </div>
           );
@@ -941,14 +938,12 @@ function SchemaNodeView(props: NodeViewProps) {
         }
 
         if (node.kind === 'code_entry') {
-          const lang = typeof node.props?.language === 'string' ? node.props.language : undefined;
+          const lang = stringProp(node, 'language');
           return (
             <div className="fg-code-entry">
               <div className="fg-code-entry-bar">
                 {lang && (
-                  <span className="fg-ta-badge" data-color="gray">
-                    {lang}
-                  </span>
+                  <Badge color="gray">{lang}</Badge>
                 )}
                 <CopyButton text={formatted} />
               </div>
@@ -960,8 +955,8 @@ function SchemaNodeView(props: NodeViewProps) {
         }
 
         if (node.kind === 'key_value_entry') {
-          const keyLabel = typeof node.props?.key_label === 'string' ? node.props.key_label : 'Key';
-          const valueLabel = typeof node.props?.value_label === 'string' ? node.props.value_label : 'Value';
+          const keyLabel = stringProp(node, 'key_label') ?? 'Key';
+          const valueLabel = stringProp(node, 'value_label') ?? 'Value';
           const entries =
             rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
               ? Object.entries(rawVal as Record<string, unknown>)
@@ -1018,10 +1013,10 @@ function SchemaNodeView(props: NodeViewProps) {
           content = <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(formatted) }} />;
         } else if (isBadge) {
           content = (
-            <span className="fg-ta-badge" data-color={color ?? 'gray'} title={tooltip}>
+            <Badge color={color ?? 'gray'} title={tooltip}>
               {icon && <FilagoIcon name={icon} size={13} />}
               <span>{formatted || '—'}</span>
-            </span>
+            </Badge>
           );
         } else {
           content = (
@@ -1122,7 +1117,7 @@ function SchemaNodeView(props: NodeViewProps) {
                 <SchemaNodeView
                   key={`${child.id}_${key}`}
                   {...childShared}
-                  node={prefixTemplateNode(child, path, key)}
+                  node={prefixTemplateNode(child, `${path}.${key}`, key)}
                 />
               ))}
             </div>
@@ -1137,265 +1132,212 @@ function SchemaNodeView(props: NodeViewProps) {
     default: {
       const path = node.path ?? node.id;
       const value = getStatePath(state, path);
-      const fieldErrors = errors[path] ?? [];
       const options = (node.props?.options as SelectOption[] | undefined) ?? [];
-      const prefixActions =
-        (node.props?.prefix_actions as InlineActionDescriptor[] | undefined) ?? [];
-      const suffixActions =
-        (node.props?.suffix_actions as InlineActionDescriptor[] | undefined) ?? [];
-      const prefixText = typeof node.props?.prefix === 'string' ? node.props.prefix : undefined;
-      const suffixText = typeof node.props?.suffix === 'string' ? node.props.suffix : undefined;
-      const prefixIcon =
-        typeof node.props?.prefix_icon === 'string' ? node.props.prefix_icon : undefined;
-      const suffixIcon =
-        typeof node.props?.suffix_icon === 'string' ? node.props.suffix_icon : undefined;
-      const inputType =
-        typeof node.props?.input_type === 'string' ? node.props.input_type : 'text';
+      const prefixActions = actionsProp(node, 'prefix_actions');
+      const suffixActions = actionsProp(node, 'suffix_actions');
+      const prefixText = stringProp(node, 'prefix');
+      const suffixText = stringProp(node, 'suffix');
+      const prefixIcon = stringProp(node, 'prefix_icon');
+      const suffixIcon = stringProp(node, 'suffix_icon');
+      const inputType = stringProp(node, 'input_type') ?? 'text';
       const readOnly = Boolean(node.props?.read_only);
 
       if (node.kind === 'hidden') {
         return <input type="hidden" name={path} value={String(value ?? '')} />;
       }
 
-      const renderFooter = () => (
-        <>
-          {node.helper_text && (
-            <small id={`${node.id}_hint`} style={{ opacity: 0.75, fontSize: '0.75rem' }}>
-              {node.helper_text}
-            </small>
-          )}
-          {fieldErrors.map((err, i) => (
-            <span key={i} className="fg-fo-error" role="alert">
-              {err}
-            </span>
-          ))}
-        </>
+      const handleBlur = () => onBlur?.(path, node);
+      const renderField = (
+        control: React.ReactNode,
+        header: React.ReactNode = (
+          <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
+        ),
+      ) => (
+        <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
+          {header}
+          {control}
+          <FieldFooter node={node} errors={errors[path]} />
+        </div>
       );
 
       if (node.kind === 'query_builder') {
         const rules = (node.props?.rules as QueryBuilderRuleConfig[] | undefined) ?? [];
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <QueryBuilderInput
-              rules={rules}
-              value={value}
-              disabled={node.disabled}
-              label={node.label}
-              onChange={(next) => emitChange(path, next)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <QueryBuilderInput
+            rules={rules}
+            value={value}
+            disabled={node.disabled}
+            label={node.label}
+            onChange={(next) => emitChange(path, next)}
+          />,
         );
       }
 
       if (node.kind === 'file_upload') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <FileUploadField
-              node={node}
-              value={value}
-              onChange={(next) => emitChange(path, next)}
-              onUpload={onUpload}
-              onDeleteUpload={onDeleteUpload}
-              uploadPreviewBaseUrl={uploadPreviewBaseUrl}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <FileUploadField
+            node={node}
+            value={value}
+            onChange={(next) => emitChange(path, next)}
+            onUpload={onUpload}
+            onDeleteUpload={onDeleteUpload}
+            uploadPreviewBaseUrl={uploadPreviewBaseUrl}
+          />,
         );
       }
 
       if (node.kind === 'rich_editor') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <RichEditorField
-              node={node}
-              path={path}
-              value={String(value ?? '')}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <RichEditorField
+            node={node}
+            path={path}
+            value={String(value ?? '')}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'markdown_editor') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <MarkdownEditorField
-              node={node}
-              path={path}
-              value={String(value ?? '')}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <MarkdownEditorField
+            node={node}
+            path={path}
+            value={String(value ?? '')}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'code_editor') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <CodeEditorField
-              node={node}
-              path={path}
-              value={String(value ?? '')}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <CodeEditorField
+            node={node}
+            path={path}
+            value={String(value ?? '')}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'checkbox_list') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <CheckboxListField
-              node={node}
-              value={value}
-              options={options}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <CheckboxListField
+            node={node}
+            value={value}
+            options={options}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'radio') {
         const inline = Boolean(node.props?.inline);
         const columns = Number(node.props?.columns ?? 1);
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <div
-              role="radiogroup"
-              aria-label={node.label}
-              style={
-                inline
-                  ? { display: 'flex', gap: '1rem', flexWrap: 'wrap' }
-                  : { display: 'grid', gridTemplateColumns: `repeat(${Math.max(1, columns)}, minmax(0, 1fr))`, gap: '0.5rem' }
-              }
-            >
-              {options.map((opt) => (
-                <label key={opt.value} className="fg-checkbox-item">
-                  <input
-                    type="radio"
-                    name={path}
-                    value={opt.value}
-                    checked={String(value ?? '') === opt.value}
-                    disabled={node.disabled || opt.disabled}
-                    onChange={() => emitChange(path, opt.value)}
-                    onBlur={() => onBlur?.(path, node)}
-                  />
-                  <span>
-                    <span style={{ display: 'block', fontWeight: 500 }}>{opt.label}</span>
-                    {opt.description && (
-                      <small style={{ display: 'block', opacity: 0.72, fontSize: '0.75rem' }}>
-                        {opt.description}
-                      </small>
-                    )}
-                  </span>
-                </label>
-              ))}
-            </div>
-            {renderFooter()}
-          </div>
+        return renderField(
+          <div
+            role="radiogroup"
+            aria-label={node.label}
+            style={
+              inline
+                ? { display: 'flex', gap: '1rem', flexWrap: 'wrap' }
+                : { ...columnGrid(columns), gap: '0.5rem' }
+            }
+          >
+            {options.map((opt) => (
+              <label key={opt.value} className="fg-checkbox-item">
+                <input
+                  type="radio"
+                  name={path}
+                  value={opt.value}
+                  checked={String(value ?? '') === opt.value}
+                  disabled={node.disabled || opt.disabled}
+                  onChange={() => emitChange(path, opt.value)}
+                  onBlur={handleBlur}
+                />
+                <span>
+                  <span style={{ display: 'block', fontWeight: 500 }}>{opt.label}</span>
+                  {opt.description && (
+                    <small style={{ display: 'block', opacity: 0.72, fontSize: '0.75rem' }}>
+                      {opt.description}
+                    </small>
+                  )}
+                </span>
+              </label>
+            ))}
+          </div>,
         );
       }
 
       if (node.kind === 'toggle_buttons') {
         const isMultiple = Boolean(node.props?.multiple);
         const isGrouped = Boolean(node.props?.grouped);
-        const selectedArr = isMultiple
-          ? Array.isArray(value)
-            ? value.map(String)
-            : value
-              ? [String(value)]
-              : []
-          : [String(value ?? '')];
+        const selectedArr = toSelectedValues(value);
 
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <div
-              role="group"
-              aria-label={node.label}
-              className={isGrouped ? 'fg-btn-group' : 'fg-toggle-btn-list'}
-            >
-              {options.map((opt) => {
-                const isSelected = selectedArr.includes(opt.value);
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    aria-pressed={isSelected}
-                    className="fg-ac-btn"
-                    data-color={isSelected ? (opt.color ?? 'primary') : undefined}
-                    disabled={node.disabled || opt.disabled}
-                    onClick={() => {
-                      if (isMultiple) {
-                        const next = isSelected
-                          ? selectedArr.filter((v) => v !== opt.value)
-                          : [...selectedArr, opt.value];
-                        emitChange(path, next);
-                      } else {
-                        emitChange(path, opt.value);
-                      }
-                    }}
-                  >
-                    {opt.icon && <FilagoIcon name={opt.icon} size={15} />}
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {renderFooter()}
-          </div>
+        return renderField(
+          <div
+            role="group"
+            aria-label={node.label}
+            className={isGrouped ? 'fg-btn-group' : 'fg-toggle-btn-list'}
+          >
+            {options.map((opt) => {
+              const isSelected = selectedArr.includes(opt.value);
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className="fg-ac-btn"
+                  data-color={isSelected ? (opt.color ?? 'primary') : undefined}
+                  disabled={node.disabled || opt.disabled}
+                  onClick={() => {
+                    if (isMultiple) {
+                      const next = isSelected
+                        ? selectedArr.filter((v) => v !== opt.value)
+                        : [...selectedArr, opt.value];
+                      emitChange(path, next);
+                    } else {
+                      emitChange(path, opt.value);
+                    }
+                  }}
+                >
+                  {opt.icon && <FilagoIcon name={opt.icon} size={15} />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>,
         );
       }
 
       if (node.kind === 'tags_input') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <TagsInputField
-              node={node}
-              path={path}
-              value={value}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <TagsInputField
+            node={node}
+            path={path}
+            value={value}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'key_value') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <KeyValueField
-              node={node}
-              value={value}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <KeyValueField
+            node={node}
+            value={value}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'toggle') {
-        const checked = value === true || value === 1 || value === '1' || value === 'true';
+        const checked = isChecked(value);
         return (
           <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
@@ -1410,7 +1352,7 @@ function SchemaNodeView(props: NodeViewProps) {
                     disabled={node.disabled}
                     checked={checked}
                     onChange={(e) => emitChange(path, e.target.checked)}
-                    onBlur={() => onBlur?.(path, node)}
+                    onBlur={handleBlur}
                   />
                   <span className="fg-switch-track">
                     <span className="fg-switch-thumb" />
@@ -1422,13 +1364,13 @@ function SchemaNodeView(props: NodeViewProps) {
                 </span>
               </label>
             </div>
-            {renderFooter()}
+            <FieldFooter node={node} errors={errors[path]} />
           </div>
         );
       }
 
       if (node.kind === 'checkbox') {
-        const checked = value === true || value === 1 || value === '1' || value === 'true';
+        const checked = isChecked(value);
         return (
           <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
             <label htmlFor={node.id} className="fg-checkbox-item">
@@ -1439,22 +1381,22 @@ function SchemaNodeView(props: NodeViewProps) {
                 disabled={node.disabled}
                 checked={checked}
                 onChange={(e) => emitChange(path, e.target.checked)}
-                onBlur={() => onBlur?.(path, node)}
+                onBlur={handleBlur}
               />
               <span className="fg-fo-label">
                 {node.label}
                 {node.required && <span aria-hidden="true"> *</span>}
               </span>
             </label>
-            {renderFooter()}
+            <FieldFooter node={node} errors={errors[path]} />
           </div>
         );
       }
 
       if (node.kind === 'slider') {
-        const min = typeof node.props?.min === 'number' ? node.props.min : 0;
-        const max = typeof node.props?.max === 'number' ? node.props.max : 100;
-        const step = typeof node.props?.step === 'number' ? node.props.step : 1;
+        const min = numberProp(node, 'min') ?? 0;
+        const max = numberProp(node, 'max') ?? 100;
+        const step = numberProp(node, 'step') ?? 1;
         const numVal = value === undefined || value === null || value === '' ? min : Number(value);
         return (
           <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
@@ -1465,9 +1407,7 @@ function SchemaNodeView(props: NodeViewProps) {
                   {node.required && <span aria-hidden="true"> *</span>}
                 </label>
               )}
-              <span className="fg-ta-badge" data-color="primary">
-                {numVal}
-              </span>
+              <Badge>{numVal}</Badge>
             </div>
             <input
               id={node.id}
@@ -1479,7 +1419,7 @@ function SchemaNodeView(props: NodeViewProps) {
               disabled={node.disabled}
               value={numVal}
               onChange={(e) => emitChange(path, Number(e.target.value))}
-              onBlur={() => onBlur?.(path, node)}
+              onBlur={handleBlur}
               style={{ width: '100%' }}
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', opacity: 0.7 }}>
@@ -1487,7 +1427,7 @@ function SchemaNodeView(props: NodeViewProps) {
               {Boolean(node.props?.pips) && <span>{Math.round((min + max) / 2)}</span>}
               <span>{max}</span>
             </div>
-            {renderFooter()}
+            <FieldFooter node={node} errors={errors[path]} />
           </div>
         );
       }
@@ -1495,33 +1435,29 @@ function SchemaNodeView(props: NodeViewProps) {
       if (node.kind === 'color_picker') {
         const strVal = String(value ?? '');
         const safeHex = /^#[0-9a-fA-F]{6}$/.test(strVal) ? strVal : '#f59e0b';
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              <input
-                type="color"
-                aria-label={`${node.label ?? path} swatch`}
-                disabled={node.disabled}
-                value={safeHex}
-                onChange={(e) => emitChange(path, e.target.value)}
-                className="fg-color-input"
-              />
-              <input
-                id={node.id}
-                name={path}
-                type="text"
-                className="fg-fo-input"
-                disabled={node.disabled}
-                readOnly={readOnly}
-                placeholder={node.placeholder ?? '#000000'}
-                value={strVal}
-                onChange={(e) => emitChange(path, e.target.value)}
-                onBlur={() => onBlur?.(path, node)}
-              />
-            </div>
-            {renderFooter()}
-          </div>
+        return renderField(
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+            <input
+              type="color"
+              aria-label={`${node.label ?? path} swatch`}
+              disabled={node.disabled}
+              value={safeHex}
+              onChange={(e) => emitChange(path, e.target.value)}
+              className="fg-color-input"
+            />
+            <input
+              id={node.id}
+              name={path}
+              type="text"
+              className="fg-fo-input"
+              disabled={node.disabled}
+              readOnly={readOnly}
+              placeholder={node.placeholder ?? '#000000'}
+              value={strVal}
+              onChange={(e) => emitChange(path, e.target.value)}
+              onBlur={handleBlur}
+            />
+          </div>,
         );
       }
 
@@ -1530,15 +1466,14 @@ function SchemaNodeView(props: NodeViewProps) {
         node.kind === 'datetime_picker' ||
         node.kind === 'time_picker'
       ) {
-        const minDate = typeof node.props?.min_date === 'string' ? node.props.min_date : undefined;
-        const maxDate = typeof node.props?.max_date === 'string' ? node.props.max_date : undefined;
-        const timezone = typeof node.props?.timezone === 'string' ? node.props.timezone : undefined;
+        const minDate = stringProp(node, 'min_date');
+        const maxDate = stringProp(node, 'max_date');
+        const timezone = stringProp(node, 'timezone');
         const seconds = Boolean(node.props?.seconds);
         const strVal = String(value ?? '');
 
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
+        return renderField(
+          <>
             {node.kind === 'time_picker' ? (
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                 <input
@@ -1555,7 +1490,7 @@ function SchemaNodeView(props: NodeViewProps) {
                   aria-describedby={node.a11y?.described_by}
                   value={strVal}
                   onChange={(e) => emitChange(path, e.target.value)}
-                  onBlur={() => onBlur?.(path, node)}
+                  onBlur={handleBlur}
                 />
                 {strVal && !node.disabled && !readOnly && (
                   <button
@@ -1575,85 +1510,67 @@ function SchemaNodeView(props: NodeViewProps) {
                 value={strVal}
                 readOnly={readOnly}
                 onChange={(next) => emitChange(path, next)}
-                onBlur={() => onBlur?.(path, node)}
+                onBlur={handleBlur}
               />
             )}
             {timezone && (
               <small style={{ opacity: 0.7, fontSize: '0.75rem' }}>Timezone: {timezone}</small>
             )}
-            {renderFooter()}
-          </div>
+          </>,
         );
       }
 
       if (node.kind === 'table_select' || node.kind === 'modal_table_select') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <TableSelectField
-              node={node}
-              path={path}
-              value={value}
-              options={options}
-              modal={node.kind === 'modal_table_select'}
-              onChange={(next) => emitChange(path, next)}
-              onBlur={() => onBlur?.(path, node)}
-              onSearchOptions={onSearchOptions}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <TableSelectField
+            node={node}
+            path={path}
+            value={value}
+            options={options}
+            modal={node.kind === 'modal_table_select'}
+            onChange={(next) => emitChange(path, next)}
+            onBlur={handleBlur}
+            onSearchOptions={onSearchOptions}
+          />,
         );
       }
 
       if (node.kind === 'custom_field') {
-        const compLabel =
-          typeof node.props?.component === 'string'
-            ? node.props.component
-            : typeof node.props?.view === 'string'
-              ? node.props.view
-              : 'custom_field';
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <input
-              id={node.id}
-              name={path}
-              type="text"
-              className="fg-fo-input"
-              disabled={node.disabled}
-              readOnly={readOnly}
-              placeholder={node.placeholder ?? `Custom field (${compLabel})`}
-              aria-describedby={node.a11y?.described_by}
-              value={typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '')}
-              onChange={(e) => emitChange(path, e.target.value)}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        const compLabel = stringProp(node, 'component') ?? stringProp(node, 'view') ?? 'custom_field';
+        return renderField(
+          <input
+            id={node.id}
+            name={path}
+            type="text"
+            className="fg-fo-input"
+            disabled={node.disabled}
+            readOnly={readOnly}
+            placeholder={node.placeholder ?? `Custom field (${compLabel})`}
+            aria-describedby={node.a11y?.described_by}
+            value={typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '')}
+            onChange={(e) => emitChange(path, e.target.value)}
+            onBlur={handleBlur}
+          />,
         );
       }
 
       if (node.kind === 'select') {
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-              {renderInlineActions(prefixActions, path, onTriggerAction)}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <RichSelectField
-                  node={node}
-                  path={path}
-                  value={value}
-                  options={options}
-                  onChange={(next) => emitChange(path, next)}
-                  onBlur={() => onBlur?.(path, node)}
-                  onSearchOptions={onSearchOptions}
-                />
-              </div>
-              {renderInlineActions(suffixActions, path, onTriggerAction)}
+        return renderField(
+          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+            {renderInlineActions(prefixActions, path, onTriggerAction)}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <RichSelectField
+                node={node}
+                path={path}
+                value={value}
+                options={options}
+                onChange={(next) => emitChange(path, next)}
+                onBlur={handleBlur}
+                onSearchOptions={onSearchOptions}
+              />
             </div>
-            {renderFooter()}
-          </div>
+            {renderInlineActions(suffixActions, path, onTriggerAction)}
+          </div>,
         );
       }
 
@@ -1661,35 +1578,31 @@ function SchemaNodeView(props: NodeViewProps) {
 
       if (node.kind === 'textarea') {
         const autosize = Boolean(node.props?.autosize);
-        return (
-          <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-            <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-            <textarea
-              {...extraAttr.attrs}
-              id={node.id}
-              name={path}
-              className={extraAttr.className ? `fg-fo-input ${extraAttr.className}` : 'fg-fo-input'}
-              rows={Number(node.props?.rows ?? 4)}
-              disabled={node.disabled}
-              readOnly={readOnly}
-              required={node.required}
-              minLength={typeof node.props?.min_length === 'number' ? node.props.min_length : undefined}
-              maxLength={typeof node.props?.max_length === 'number' ? node.props.max_length : undefined}
-              placeholder={node.placeholder}
-              aria-describedby={node.a11y?.described_by}
-              style={autosize ? { resize: 'none', overflow: 'hidden' } : undefined}
-              value={String(value ?? '')}
-              onChange={(e) => {
-                if (autosize) {
-                  e.currentTarget.style.height = 'auto';
-                  e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
-                }
-                emitChange(path, e.target.value);
-              }}
-              onBlur={() => onBlur?.(path, node)}
-            />
-            {renderFooter()}
-          </div>
+        return renderField(
+          <textarea
+            {...extraAttr.attrs}
+            id={node.id}
+            name={path}
+            className={extraAttr.className ? `fg-fo-input ${extraAttr.className}` : 'fg-fo-input'}
+            rows={Number(node.props?.rows ?? 4)}
+            disabled={node.disabled}
+            readOnly={readOnly}
+            required={node.required}
+            minLength={numberProp(node, 'min_length')}
+            maxLength={numberProp(node, 'max_length')}
+            placeholder={node.placeholder}
+            aria-describedby={node.a11y?.described_by}
+            style={autosize ? { resize: 'none', overflow: 'hidden' } : undefined}
+            value={String(value ?? '')}
+            onChange={(e) => {
+              if (autosize) {
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+              }
+              emitChange(path, e.target.value);
+            }}
+            onBlur={handleBlur}
+          />,
         );
       }
 
@@ -1698,18 +1611,15 @@ function SchemaNodeView(props: NodeViewProps) {
       const isPassword = inputType === 'password';
       const isRevealable = isPassword && Boolean(node.props?.revealable);
       const effectiveType = isRevealable && revealPassword ? 'text' : inputType;
-      const mask = typeof node.props?.mask === 'string' ? node.props.mask : undefined;
-      const moneyDecimals =
-        typeof node.props?.money_decimals === 'number' ? node.props.money_decimals : 2;
+      const mask = stringProp(node, 'mask');
+      const moneyDecimals = numberProp(node, 'money_decimals') ?? 2;
       const datalist = (node.props?.datalist as string[] | undefined) ?? [];
       const datalistId = datalist.length > 0 ? `${node.id}_datalist` : undefined;
       const hasAffix = Boolean(prefixText || prefixIcon || suffixText || suffixIcon || isRevealable);
       const baseInputClass = hasAffix ? 'fg-input-bare' : 'fg-fo-input';
 
-      return (
-        <div className="fg-fo-field" data-kind={node.kind} style={wrapStyle}>
-          <FieldHeader node={node} path={path} onTriggerAction={onTriggerAction} />
-
+      return renderField(
+        <>
           <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
             {renderInlineActions(prefixActions, path, onTriggerAction)}
 
@@ -1733,19 +1643,13 @@ function SchemaNodeView(props: NodeViewProps) {
                 required={node.required}
                 autoFocus={Boolean(node.props?.auto_focus)}
                 autoComplete={
-                  typeof node.props?.autocomplete === 'string'
-                    ? node.props.autocomplete
-                    : (extraAttr.attrs.autoComplete as string | undefined)
+                  stringProp(node, 'autocomplete') ?? (extraAttr.attrs.autoComplete as string | undefined)
                 }
-                min={typeof node.props?.min === 'number' ? node.props.min : undefined}
-                max={typeof node.props?.max === 'number' ? node.props.max : undefined}
-                step={typeof node.props?.step === 'number' ? node.props.step : undefined}
-                minLength={
-                  typeof node.props?.min_length === 'number' ? node.props.min_length : undefined
-                }
-                maxLength={
-                  typeof node.props?.max_length === 'number' ? node.props.max_length : undefined
-                }
+                min={numberProp(node, 'min')}
+                max={numberProp(node, 'max')}
+                step={numberProp(node, 'step')}
+                minLength={numberProp(node, 'min_length')}
+                maxLength={numberProp(node, 'max_length')}
                 placeholder={node.placeholder}
                 aria-describedby={node.a11y?.described_by}
                 value={String(value ?? '')}
@@ -1755,7 +1659,7 @@ function SchemaNodeView(props: NodeViewProps) {
                     : e.target.value;
                   emitChange(path, nextVal);
                 }}
-                onBlur={() => onBlur?.(path, node)}
+                onBlur={handleBlur}
               />
 
               {isRevealable && (
@@ -1790,9 +1694,7 @@ function SchemaNodeView(props: NodeViewProps) {
               ))}
             </datalist>
           )}
-
-          {renderFooter()}
-        </div>
+        </>,
       );
     }
   }
@@ -1802,29 +1704,184 @@ function SchemaNodeView(props: NodeViewProps) {
 // Repeater & Builder Containers
 // -----------------------------------------------------------------------------
 
-function makeItemKey(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  return `item_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+/**
+ * Creates a repeater item key. The server and this renderer order items by key, so a new
+ * key must sort after lastKey. Time-based UUIDs (version 7) do, except when lastKey has
+ * another format or comes from the same millisecond.
+ */
+export function makeItemKey(lastKey = ''): string {
+  const random = Array.from({ length: 19 }, () => Math.floor(Math.random() * 16).toString(16));
+  const hex = `${Date.now().toString(16).padStart(12, '0')}7${random.join('')}`;
+  const variant = '89ab'[Math.floor(Math.random() * 4)];
+  const key = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  return key > lastKey ? key : `${lastKey}_${hex.slice(-8)}`;
 }
 
-function prefixTemplateNode(node: SchemaNode, prefix: string, key: string): SchemaNode {
-  const path = node.path ? `${prefix}.${key}.${node.path}` : undefined;
+interface CollectionItem {
+  /** Key in the form state. It sets the position of the item. */
+  key: string;
+  /** Stays with the item when the item moves to another key. */
+  id: string;
+  value: unknown;
+}
+
+/** Shared state operations for the Repeater and Builder fields. */
+function useItemCollection({ node, state, onChange }: NodeViewProps) {
+  const path = node.path ?? '';
+  const raw = getStatePath(state, path);
+  const values: Record<string, unknown> =
+    raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const [idByKey, setIdByKey] = useState<Record<string, string>>({});
+  const [collapsedById, setCollapsedById] = useState<Record<string, boolean>>({});
+
+  const items: CollectionItem[] = Object.keys(values)
+    .sort()
+    .map((key) => ({ key, id: idByKey[key] ?? key, value: values[key] ?? {} }));
+  const minItems = numberProp(node, 'min_items') ?? 0;
+  const maxItems = numberProp(node, 'max_items') ?? 0;
+  const canAdd = !node.disabled && (maxItems <= 0 || items.length < maxItems);
+  const canRemove = !node.disabled && items.length > minItems;
+  const isCollapsed = (id: string) => collapsedById[id] ?? Boolean(node.props?.collapsed);
+
+  const emit = (next: Record<string, unknown>) =>
+    onChange?.(path, next, setStatePath(state, path, next), node);
+
+  const add = (value: unknown) => {
+    if (canAdd) emit({ ...values, [makeItemKey(items.at(-1)?.key)]: value });
+  };
+
   return {
-    ...node,
-    id: `${node.id}_${key}`,
     path,
-    children: node.children?.map((child) => prefixTemplateNode(child, prefix, key)),
+    items,
+    canAdd,
+    canRemove,
+    isCollapsed,
+    toggleCollapsed: (id: string) =>
+      setCollapsedById((prev) => ({ ...prev, [id]: !isCollapsed(id) })),
+    add,
+    clone: (item: CollectionItem) => add(structuredClone(item.value)),
+    remove: (item: CollectionItem) => {
+      if (!canRemove) return;
+      const next = { ...values };
+      delete next[item.key];
+      emit(next);
+    },
+    move: (index: number, direction: -1 | 1) => {
+      const from = items[index];
+      const to = items[index + direction];
+      if (!from || !to) return;
+      setIdByKey((prev) => ({ ...prev, [from.key]: to.id, [to.key]: from.id }));
+      emit({ ...values, [from.key]: to.value, [to.key]: from.value });
+    },
   };
 }
 
-function prefixNodeWithBase(node: SchemaNode, basePath: string, key: string): SchemaNode {
-  const path = node.path ? `${basePath}.${node.path}` : undefined;
+type ItemCollection = ReturnType<typeof useItemCollection>;
+
+function ItemControls({
+  collection,
+  item,
+  index,
+  noun,
+  disabled = false,
+  reorderable,
+  cloneable,
+  deleteLabel,
+  iconOnly = false,
+}: {
+  collection: ItemCollection;
+  item: CollectionItem;
+  index: number;
+  noun: 'item' | 'block';
+  disabled?: boolean;
+  reorderable: boolean;
+  cloneable: boolean;
+  deleteLabel: string;
+  iconOnly?: boolean;
+}) {
+  return (
+    <div style={{ display: 'inline-flex', gap: '0.3rem' }}>
+      {reorderable && (
+        <>
+          <button
+            type="button"
+            className="fg-ac-btn fg-btn-xs"
+            aria-label={`Move ${noun} up`}
+            disabled={disabled || index === 0}
+            onClick={() => collection.move(index, -1)}
+          >
+            <FilagoIcon name="heroicon-o-chevron-up" size={13} />
+          </button>
+          <button
+            type="button"
+            className="fg-ac-btn fg-btn-xs"
+            aria-label={`Move ${noun} down`}
+            disabled={disabled || index === collection.items.length - 1}
+            onClick={() => collection.move(index, 1)}
+          >
+            <FilagoIcon name="heroicon-o-chevron-down" size={13} />
+          </button>
+        </>
+      )}
+      {cloneable && (
+        <button
+          type="button"
+          className="fg-ac-btn fg-btn-xs"
+          aria-label={`Clone ${noun}`}
+          disabled={!collection.canAdd}
+          onClick={() => collection.clone(item)}
+        >
+          <FilagoIcon name="heroicon-o-document-duplicate" size={13} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="fg-ac-btn fg-btn-xs"
+        data-color="danger"
+        aria-label={noun === 'block' ? 'Remove block' : deleteLabel}
+        disabled={!collection.canRemove}
+        onClick={() => collection.remove(item)}
+      >
+        {iconOnly ? <FilagoIcon name="heroicon-o-trash" size={13} /> : deleteLabel}
+      </button>
+    </div>
+  );
+}
+
+function ItemCollapseToggle({
+  collapsed,
+  noun,
+  onToggle,
+}: {
+  collapsed: boolean;
+  noun: 'item' | 'block';
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="fg-ac-btn fg-icon-btn fg-btn-xs"
+      aria-expanded={!collapsed}
+      aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${noun}`}
+      onClick={onToggle}
+    >
+      <FilagoIcon
+        name={collapsed ? 'heroicon-o-chevron-right' : 'heroicon-o-chevron-down'}
+        size={14}
+      />
+    </button>
+  );
+}
+
+/** Rebases an item template below basePath, for example "items.<key>". */
+function prefixTemplateNode(node: SchemaNode, basePath: string, key: string): SchemaNode {
   return {
     ...node,
     id: `${node.id}_${key}`,
-    path,
-    children: node.children?.map((child) => prefixNodeWithBase(child, basePath, key)),
+    path: node.path ? `${basePath}.${node.path}` : undefined,
+    children: node.children?.map((child) => prefixTemplateNode(child, basePath, key)),
   };
 }
 
@@ -1841,96 +1898,21 @@ function prefixFormChild(node: SchemaNode, prefix: string): SchemaNode {
   };
 }
 
-function clonePlainObject(val: unknown): unknown {
-  if (val === null || typeof val !== 'object') return val;
-  if (Array.isArray(val)) return val.map(clonePlainObject);
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    out[k] = clonePlainObject(v);
-  }
-  return out;
-}
-
 function RepeaterField(props: NodeViewProps) {
-  const { node, state, errors, onChange } = props;
-  const path = node.path ?? '';
-  const rawItems = getStatePath(state, path);
-  const items: Record<string, unknown> =
-    rawItems !== null && typeof rawItems === 'object' && !Array.isArray(rawItems)
-      ? (rawItems as Record<string, unknown>)
-      : {};
+  const { node, errors, ...shared } = props;
+  const childShared = { ...shared, errors, parentColumns: undefined, defaultFullSpan: undefined };
+  const collection = useItemCollection(props);
+  const { path, items } = collection;
   const template = (node.props?.template as SchemaNode[] | undefined) ?? [];
   const wrappers = (node.children ?? []).filter((child) => child.kind === 'repeater_item');
-  const keys = Object.keys(items);
 
   const collapsible = Boolean(node.props?.collapsible || node.collapsible);
-  const defaultCollapsed = Boolean(node.props?.collapsed);
   const cloneable = Boolean(node.props?.cloneable);
   const reorderable = node.props?.reorderable !== false;
   const tableMode = Boolean(node.props?.table_mode);
-  const gridColumns = typeof node.props?.grid_columns === 'number' ? node.props.grid_columns : 1;
-  const minItems = typeof node.props?.min_items === 'number' ? node.props.min_items : 0;
-  const maxItems = typeof node.props?.max_items === 'number' ? node.props.max_items : 0;
-  const addLabel =
-    typeof node.props?.add_action_label === 'string' ? node.props.add_action_label : 'Add item';
-  const deleteLabel =
-    typeof node.props?.delete_action_label === 'string'
-      ? node.props.delete_action_label
-      : 'Remove';
-
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
-  const isItemCollapsed = (key: string) =>
-    collapsedMap[key] !== undefined ? collapsedMap[key] : defaultCollapsed;
-
-  const emit = (nextItems: Record<string, unknown>) => {
-    const nextState = setStatePath(state, path, nextItems);
-    onChange?.(path, nextItems, nextState, node);
-  };
-
-  const canAdd = !node.disabled && (maxItems <= 0 || keys.length < maxItems);
-  const canRemove = !node.disabled && keys.length > minItems;
-
-  const addItem = () => {
-    if (!canAdd) return;
-    emit({ ...items, [makeItemKey()]: {} });
-  };
-
-  const cloneItem = (key: string) => {
-    if (!canAdd) return;
-    emit({ ...items, [makeItemKey()]: clonePlainObject(items[key] ?? {}) });
-  };
-
-  const removeItem = (key: string) => {
-    if (!canRemove) return;
-    const next = { ...items };
-    delete next[key];
-    emit(next);
-  };
-
-  const moveItem = (key: string, direction: -1 | 1) => {
-    const index = keys.indexOf(key);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= keys.length) return;
-    const nextKeys = [...keys];
-    nextKeys[index] = keys[target];
-    nextKeys[target] = key;
-    const next: Record<string, unknown> = {};
-    for (const k of nextKeys) next[k] = items[k] ?? {};
-    emit(next);
-  };
-
-  const childShared = {
-    state,
-    errors,
-    onChange: props.onChange,
-    onBlur: props.onBlur,
-    onTriggerAction: props.onTriggerAction,
-    onUpload: props.onUpload,
-    onSearchOptions: props.onSearchOptions,
-    onValidateWizardStep: props.onValidateWizardStep,
-    onDeleteUpload: props.onDeleteUpload,
-    uploadPreviewBaseUrl: props.uploadPreviewBaseUrl,
-  };
+  const gridColumns = numberProp(node, 'grid_columns') ?? 1;
+  const addLabel = stringProp(node, 'add_action_label') ?? 'Add item';
+  const deleteLabel = stringProp(node, 'delete_action_label') ?? 'Remove';
 
   return (
     <div className="fg-fo-field" data-kind="repeater" data-table-mode={String(tableMode)}>
@@ -1948,20 +1930,21 @@ function RepeaterField(props: NodeViewProps) {
               </tr>
             </thead>
             <tbody>
-              {keys.length === 0 ? (
+              {items.length === 0 ? (
                 <tr>
                   <td colSpan={template.length + 1} style={{ textAlign: 'center', opacity: 0.7 }}>
                     No items yet.
                   </td>
                 </tr>
               ) : (
-                keys.map((key, idx) => {
+                items.map((item, idx) => {
+                  const { key, id } = item;
                   const wrapper = wrappers.find((child) => child.props?.item_key === key);
                   const rowChildren =
                     wrapper?.children ??
-                    template.map((child) => prefixTemplateNode(child, path, key));
+                    template.map((child) => prefixTemplateNode(child, `${path}.${key}`, key));
                   return (
-                    <tr key={key}>
+                    <tr key={id}>
                       {rowChildren.map((child) => (
                         <td key={child.id}>
                           <SchemaNodeView
@@ -1971,26 +1954,17 @@ function RepeaterField(props: NodeViewProps) {
                         </td>
                       ))}
                       <td style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: '0.25rem' }}>
-                          {reorderable && (
-                            <>
-                              <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move item up" disabled={node.disabled || idx === 0} onClick={() => moveItem(key, -1)}>
-                                <FilagoIcon name="heroicon-o-chevron-up" size={13} />
-                              </button>
-                              <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Move item down" disabled={node.disabled || idx === keys.length - 1} onClick={() => moveItem(key, 1)}>
-                                <FilagoIcon name="heroicon-o-chevron-down" size={13} />
-                              </button>
-                            </>
-                          )}
-                          {cloneable && (
-                            <button type="button" className="fg-ac-btn fg-btn-xs" aria-label="Clone item" disabled={!canAdd} onClick={() => cloneItem(key)}>
-                              <FilagoIcon name="heroicon-o-document-duplicate" size={13} />
-                            </button>
-                          )}
-                          <button type="button" className="fg-ac-btn fg-btn-xs" data-color="danger" aria-label={deleteLabel} disabled={!canRemove} onClick={() => removeItem(key)}>
-                            <FilagoIcon name="heroicon-o-trash" size={13} />
-                          </button>
-                        </div>
+                        <ItemControls
+                          collection={collection}
+                          item={item}
+                          index={idx}
+                          noun="item"
+                          disabled={node.disabled}
+                          reorderable={reorderable}
+                          cloneable={cloneable}
+                          deleteLabel={deleteLabel}
+                          iconOnly
+                        />
                       </td>
                     </tr>
                   );
@@ -2002,93 +1976,48 @@ function RepeaterField(props: NodeViewProps) {
       ) : (
         <div
           style={{
-            display: 'grid',
-            gridTemplateColumns: `repeat(${Math.max(1, gridColumns)}, minmax(0, 1fr))`,
+            ...columnGrid(gridColumns),
             gap: '0.75rem',
           }}
         >
-          {keys.map((key, idx) => {
+          {items.map((item, idx) => {
+            const { key, id } = item;
             const wrapper = wrappers.find((child) => child.props?.item_key === key);
             const children =
-              wrapper?.children ?? template.map((child) => prefixTemplateNode(child, path, key));
+              wrapper?.children ?? template.map((child) => prefixTemplateNode(child, `${path}.${key}`, key));
             const itemLabel =
               (typeof wrapper?.props?.item_label === 'string' && wrapper.props.item_label) ||
               wrapper?.label ||
               `Item #${idx + 1}`;
-            const itemCollapsed = collapsible && isItemCollapsed(key);
+            const itemCollapsed = collapsible && collection.isCollapsed(id);
             return (
-              <div key={key} className="fg-fo-section fg-repeater-item">
+              <div key={id} className="fg-fo-section fg-repeater-item">
                 <div className="fg-repeater-item-header">
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
                     {collapsible && (
-                      <button
-                        type="button"
-                        className="fg-ac-btn fg-icon-btn fg-btn-xs"
-                        aria-expanded={!itemCollapsed}
-                        aria-label={itemCollapsed ? 'Expand item' : 'Collapse item'}
-                        onClick={() =>
-                          setCollapsedMap((prev) => ({ ...prev, [key]: !itemCollapsed }))
-                        }
-                      >
-                        <FilagoIcon
-                          name={itemCollapsed ? 'heroicon-o-chevron-right' : 'heroicon-o-chevron-down'}
-                          size={14}
-                        />
-                      </button>
+                      <ItemCollapseToggle
+                        collapsed={itemCollapsed}
+                        noun="item"
+                        onToggle={() => collection.toggleCollapsed(id)}
+                      />
                     )}
                     <strong style={{ fontSize: '0.875rem' }}>{itemLabel}</strong>
                   </div>
-                  <div style={{ display: 'inline-flex', gap: '0.3rem' }}>
-                    {reorderable && (
-                      <>
-                        <button
-                          type="button"
-                          className="fg-ac-btn fg-btn-xs"
-                          aria-label="Move item up"
-                          disabled={node.disabled || idx === 0}
-                          onClick={() => moveItem(key, -1)}
-                        >
-                          <FilagoIcon name="heroicon-o-chevron-up" size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="fg-ac-btn fg-btn-xs"
-                          aria-label="Move item down"
-                          disabled={node.disabled || idx === keys.length - 1}
-                          onClick={() => moveItem(key, 1)}
-                        >
-                          <FilagoIcon name="heroicon-o-chevron-down" size={13} />
-                        </button>
-                      </>
-                    )}
-                    {cloneable && (
-                      <button
-                        type="button"
-                        className="fg-ac-btn fg-btn-xs"
-                        aria-label="Clone item"
-                        disabled={!canAdd}
-                        onClick={() => cloneItem(key)}
-                      >
-                        <FilagoIcon name="heroicon-o-document-duplicate" size={13} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="fg-ac-btn fg-btn-xs"
-                      data-color="danger"
-                      aria-label={deleteLabel}
-                      disabled={!canRemove}
-                      onClick={() => removeItem(key)}
-                    >
-                      {deleteLabel}
-                    </button>
-                  </div>
+                  <ItemControls
+                    collection={collection}
+                    item={item}
+                    index={idx}
+                    noun="item"
+                    disabled={node.disabled}
+                    reorderable={reorderable}
+                    cloneable={cloneable}
+                    deleteLabel={deleteLabel}
+                  />
                 </div>
                 {!itemCollapsed && (
                   <div
                     style={{
-                      display: 'grid',
-                      gridTemplateColumns: `repeat(${resolveResponsiveCount(node.columns, 1)}, minmax(0, 1fr))`,
+                      ...columnGrid(resolveResponsiveCount(node.columns, 1)),
                       gap: '0.85rem',
                     }}
                   >
@@ -2111,24 +2040,15 @@ function RepeaterField(props: NodeViewProps) {
       <button
         type="button"
         className="fg-ac-btn"
-        disabled={!canAdd}
-        onClick={addItem}
+        disabled={!collection.canAdd}
+        onClick={() => collection.add({})}
         style={{ alignSelf: 'flex-start' }}
       >
         <FilagoIcon name="heroicon-o-plus" size={15} />
         <span>{addLabel}</span>
       </button>
 
-      {node.helper_text && (
-        <small id={`${node.id}_hint`} style={{ opacity: 0.75, fontSize: '0.75rem' }}>
-          {node.helper_text}
-        </small>
-      )}
-      {(errors[path] ?? []).map((err, i) => (
-        <span key={i} className="fg-fo-error" role="alert">
-          {err}
-        </span>
-      ))}
+      <FieldFooter node={node} errors={errors[path]} />
     </div>
   );
 }
@@ -2140,13 +2060,10 @@ interface BuilderBlockMeta {
 }
 
 function BuilderFieldView(props: NodeViewProps) {
-  const { node, state, errors, onChange } = props;
-  const path = node.path ?? '';
-  const rawItems = getStatePath(state, path);
-  const items: Record<string, unknown> =
-    rawItems !== null && typeof rawItems === 'object' && !Array.isArray(rawItems)
-      ? (rawItems as Record<string, unknown>)
-      : {};
+  const { node, errors, ...shared } = props;
+  const childShared = { ...shared, errors, parentColumns: undefined, defaultFullSpan: undefined };
+  const collection = useItemCollection(props);
+  const { path, items } = collection;
 
   const blocks = (node.props?.blocks as BuilderBlockMeta[] | undefined) ?? [];
   const blockTemplates =
@@ -2154,78 +2071,20 @@ function BuilderFieldView(props: NodeViewProps) {
   const wrappers = (node.children ?? []).filter(
     (c) => c.kind === 'builder_item' || c.kind === 'repeater_item',
   );
-  const keys = Object.keys(items);
 
   const collapsible = node.props?.collapsible !== false;
-  const defaultCollapsed = Boolean(node.props?.collapsed);
   const cloneable = node.props?.cloneable !== false;
   const reorderable = node.props?.reorderable !== false;
-  const minItems = typeof node.props?.min_items === 'number' ? node.props.min_items : 0;
-  const maxItems = typeof node.props?.max_items === 'number' ? node.props.max_items : 0;
-  const addLabel =
-    typeof node.props?.add_action_label === 'string' ? node.props.add_action_label : 'Add block';
+  const addLabel = stringProp(node, 'add_action_label') ?? 'Add block';
 
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
   useOutsideClick(pickerRef, () => setPickerOpen(false), pickerOpen);
 
-  const isItemCollapsed = (key: string) =>
-    collapsedMap[key] !== undefined ? collapsedMap[key] : defaultCollapsed;
-
-  const emit = (nextItems: Record<string, unknown>) => {
-    const nextState = setStatePath(state, path, nextItems);
-    onChange?.(path, nextItems, nextState, node);
-  };
-
-  const canAdd = !node.disabled && (maxItems <= 0 || keys.length < maxItems);
-  const canRemove = !node.disabled && keys.length > minItems;
-
-  const addBlock = (blockType: string) => {
-    if (!canAdd) return;
-    emit({
-      ...items,
-      [makeItemKey()]: { type: blockType, data: {} },
-    });
+  const addBlock = (type: string) => {
+    collection.add({ type, data: {} });
     setPickerOpen(false);
-  };
-
-  const cloneBlock = (key: string) => {
-    if (!canAdd) return;
-    emit({ ...items, [makeItemKey()]: clonePlainObject(items[key] ?? {}) });
-  };
-
-  const removeBlock = (key: string) => {
-    if (!canRemove) return;
-    const next = { ...items };
-    delete next[key];
-    emit(next);
-  };
-
-  const moveBlock = (key: string, direction: -1 | 1) => {
-    const index = keys.indexOf(key);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= keys.length) return;
-    const nextKeys = [...keys];
-    nextKeys[index] = keys[target];
-    nextKeys[target] = key;
-    const next: Record<string, unknown> = {};
-    for (const k of nextKeys) next[k] = items[k] ?? {};
-    emit(next);
-  };
-
-  const childShared = {
-    state,
-    errors,
-    onChange: props.onChange,
-    onBlur: props.onBlur,
-    onTriggerAction: props.onTriggerAction,
-    onUpload: props.onUpload,
-    onSearchOptions: props.onSearchOptions,
-    onValidateWizardStep: props.onValidateWizardStep,
-    onDeleteUpload: props.onDeleteUpload,
-    uploadPreviewBaseUrl: props.uploadPreviewBaseUrl,
   };
 
   return (
@@ -2233,11 +2092,9 @@ function BuilderFieldView(props: NodeViewProps) {
       <FieldHeader node={node} path={path} onTriggerAction={props.onTriggerAction} />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-        {keys.map((key, idx) => {
-          const itemObj =
-            items[key] && typeof items[key] === 'object'
-              ? (items[key] as Record<string, unknown>)
-              : {};
+        {items.map((item, idx) => {
+          const { key, id } = item;
+          const itemObj = item.value as Record<string, unknown>;
           const wrapper = wrappers.find((w) => w.props?.item_key === key);
           const blockType =
             typeof itemObj.type === 'string'
@@ -2253,93 +2110,49 @@ function BuilderFieldView(props: NodeViewProps) {
             !Array.isArray(itemObj.data);
           const basePath = hasDataBag ? `${path}.${key}.data` : `${path}.${key}`;
           const tpl = blockType ? blockTemplates[blockType] ?? [] : [];
+          // After a move, the wrapper of this key can still describe the other block.
+          const isStaleWrapper =
+            wrapper?.props?.block_type !== undefined && wrapper.props.block_type !== blockType;
           const children =
-            wrapper?.children ??
-            tpl.map((child) => prefixNodeWithBase(child, basePath, key));
+            (isStaleWrapper ? undefined : wrapper?.children) ??
+            tpl.map((child) => prefixTemplateNode(child, basePath, key));
           const blockLabel =
-            (typeof wrapper?.props?.item_label === 'string' && wrapper.props.item_label) ||
-            wrapper?.label ||
+            (!isStaleWrapper && wrapper && stringProp(wrapper, 'item_label')) ||
+            (!isStaleWrapper && wrapper?.label) ||
             meta?.label ||
             blockType ||
             `Block #${idx + 1}`;
           const blockIcon =
-            (typeof wrapper?.props?.block_icon === 'string' && wrapper.props.block_icon) ||
-            meta?.icon;
-          const itemCollapsed = collapsible && isItemCollapsed(key);
+            (!isStaleWrapper && wrapper && stringProp(wrapper, 'block_icon')) || meta?.icon;
+          const itemCollapsed = collapsible && collection.isCollapsed(id);
 
           return (
-            <div key={key} className="fg-fo-section fg-repeater-item" data-block-type={blockType}>
+            <div key={id} className="fg-fo-section fg-repeater-item" data-block-type={blockType}>
               <div className="fg-repeater-item-header">
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
                   {collapsible && (
-                    <button
-                      type="button"
-                      className="fg-ac-btn fg-icon-btn fg-btn-xs"
-                      aria-expanded={!itemCollapsed}
-                      aria-label={itemCollapsed ? 'Expand block' : 'Collapse block'}
-                      onClick={() =>
-                        setCollapsedMap((prev) => ({ ...prev, [key]: !itemCollapsed }))
-                      }
-                    >
-                      <FilagoIcon
-                        name={itemCollapsed ? 'heroicon-o-chevron-right' : 'heroicon-o-chevron-down'}
-                        size={14}
-                      />
-                    </button>
+                    <ItemCollapseToggle
+                      collapsed={itemCollapsed}
+                      noun="block"
+                      onToggle={() => collection.toggleCollapsed(id)}
+                    />
                   )}
                   {blockIcon && <FilagoIcon name={blockIcon} size={16} />}
                   <strong style={{ fontSize: '0.875rem' }}>{blockLabel}</strong>
                   {blockType && (
-                    <span className="fg-ta-badge" data-color="gray">
-                      {blockType}
-                    </span>
+                    <Badge color="gray">{blockType}</Badge>
                   )}
                 </div>
-                <div style={{ display: 'inline-flex', gap: '0.3rem' }}>
-                  {reorderable && (
-                    <>
-                      <button
-                        type="button"
-                        className="fg-ac-btn fg-btn-xs"
-                        aria-label="Move block up"
-                        disabled={node.disabled || idx === 0}
-                        onClick={() => moveBlock(key, -1)}
-                      >
-                        <FilagoIcon name="heroicon-o-chevron-up" size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="fg-ac-btn fg-btn-xs"
-                        aria-label="Move block down"
-                        disabled={node.disabled || idx === keys.length - 1}
-                        onClick={() => moveBlock(key, 1)}
-                      >
-                        <FilagoIcon name="heroicon-o-chevron-down" size={13} />
-                      </button>
-                    </>
-                  )}
-                  {cloneable && (
-                    <button
-                      type="button"
-                      className="fg-ac-btn fg-btn-xs"
-                      aria-label="Clone block"
-                      disabled={!canAdd}
-                      onClick={() => cloneBlock(key)}
-                    >
-                      <FilagoIcon name="heroicon-o-document-duplicate" size={13} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="fg-ac-btn fg-btn-xs"
-                    data-color="danger"
-                    aria-label="Remove block"
-                    disabled={!canRemove}
-                    onClick={() => removeBlock(key)}
-                  >
-                    Remove
-                  </button>
-                </div>
+                <ItemControls
+                  collection={collection}
+                  item={item}
+                  index={idx}
+                  noun="block"
+                  disabled={node.disabled}
+                  reorderable={reorderable}
+                  cloneable={cloneable}
+                  deleteLabel="Remove"
+                />
               </div>
 
               {!itemCollapsed && (
@@ -2368,7 +2181,7 @@ function BuilderFieldView(props: NodeViewProps) {
         <button
           type="button"
           className="fg-ac-btn"
-          disabled={!canAdd}
+          disabled={!collection.canAdd}
           aria-expanded={pickerOpen}
           onClick={() => {
             if (blocks.length === 1) {
@@ -2400,16 +2213,7 @@ function BuilderFieldView(props: NodeViewProps) {
         )}
       </div>
 
-      {node.helper_text && (
-        <small id={`${node.id}_hint`} style={{ opacity: 0.75, fontSize: '0.75rem' }}>
-          {node.helper_text}
-        </small>
-      )}
-      {(errors[path] ?? []).map((err, i) => (
-        <span key={i} className="fg-fo-error" role="alert">
-          {err}
-        </span>
-      ))}
+      <FieldFooter node={node} errors={errors[path]} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { SelectOption } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
 
@@ -293,6 +293,41 @@ function QueryBuilderGroupEditor({
   );
 }
 
+function parseList(text: string): string[] {
+  return text
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/** Edits a list as comma-separated text. It keeps the text as typed, so that a comma stays. */
+function ListValueInput({
+  values,
+  disabled,
+  onChange,
+}: {
+  values: string[];
+  disabled: boolean;
+  onChange: (next: string[]) => void;
+}) {
+  const [text, setText] = useState(values.join(', '));
+  const shown = parseList(text).join() === values.join() ? text : values.join(', ');
+  return (
+    <input
+      type="text"
+      className="fg-fo-input"
+      aria-label="Comma-separated values"
+      placeholder="val1, val2"
+      disabled={disabled}
+      value={shown}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parseList(e.target.value));
+      }}
+    />
+  );
+}
+
 interface RuleRowProps {
   ruleNode: QueryBuilderRuleNode;
   rules: QueryBuilderRuleConfig[];
@@ -315,6 +350,9 @@ function QueryBuilderRuleRow({
   const kind = ruleConfig?.kind ?? 'text';
   const isValueless = VALUELESS_OPERATORS.has(activeOp);
 
+  const setValue = (value: unknown) => onChange({ ...ruleNode, operator: activeOp, value });
+  const parseInput = (raw: string) => (kind === 'number' && raw !== '' ? Number(raw) : raw);
+
   const renderValueEditor = () => {
     if (isValueless) {
       return null;
@@ -334,11 +372,7 @@ function QueryBuilderRuleRow({
             placeholder="From"
             disabled={disabled}
             value={String(low)}
-            onChange={(e) => {
-              const raw = e.target.value;
-              const parsed = kind === 'number' && raw !== '' ? Number(raw) : raw;
-              onChange({ ...ruleNode, operator: activeOp, value: [parsed, high] });
-            }}
+            onChange={(e) => setValue([parseInput(e.target.value), high])}
           />
           <span style={{ fontSize: '0.75rem', opacity: 0.7 }}>and</span>
           <input
@@ -348,11 +382,7 @@ function QueryBuilderRuleRow({
             placeholder="To"
             disabled={disabled}
             value={String(high)}
-            onChange={(e) => {
-              const raw = e.target.value;
-              const parsed = kind === 'number' && raw !== '' ? Number(raw) : raw;
-              onChange({ ...ruleNode, operator: activeOp, value: [low, parsed] });
-            }}
+            onChange={(e) => setValue([low, parseInput(e.target.value)])}
           />
         </div>
       );
@@ -362,10 +392,7 @@ function QueryBuilderRuleRow({
       const selected = Array.isArray(ruleNode.value)
         ? ruleNode.value.map(String)
         : ruleNode.value
-          ? String(ruleNode.value)
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
+          ? parseList(String(ruleNode.value))
           : [];
       if (ruleConfig?.options && ruleConfig.options.length > 0) {
         return (
@@ -379,10 +406,11 @@ function QueryBuilderRuleRow({
                     disabled={disabled || opt.disabled}
                     checked={isChecked}
                     onChange={(e) => {
-                      const next = e.target.checked
-                        ? [...selected, opt.value]
-                        : selected.filter((v) => v !== opt.value);
-                      onChange({ ...ruleNode, operator: activeOp, value: next });
+                      setValue(
+                        e.target.checked
+                          ? [...selected, opt.value]
+                          : selected.filter((v) => v !== opt.value),
+                      );
                     }}
                   />
                   <span>{opt.label}</span>
@@ -393,24 +421,7 @@ function QueryBuilderRuleRow({
         );
       }
       return (
-        <input
-          type="text"
-          className="fg-fo-input"
-          aria-label="Comma-separated values"
-          placeholder="val1, val2"
-          disabled={disabled}
-          value={selected.join(', ')}
-          onChange={(e) =>
-            onChange({
-              ...ruleNode,
-              operator: activeOp,
-              value: e.target.value
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean),
-            })
-          }
-        />
+        <ListValueInput values={selected} disabled={disabled} onChange={setValue} />
       );
     }
 
@@ -421,7 +432,7 @@ function QueryBuilderRuleRow({
           aria-label="Rule value"
           disabled={disabled}
           value={String(ruleNode.value ?? '')}
-          onChange={(e) => onChange({ ...ruleNode, operator: activeOp, value: e.target.value })}
+          onChange={(e) => setValue(e.target.value)}
         >
           <option value="">Select…</option>
           {ruleConfig.options.map((opt) => (
@@ -444,9 +455,7 @@ function QueryBuilderRuleRow({
           aria-label="Boolean value"
           disabled={disabled}
           value={boolStr}
-          onChange={(e) =>
-            onChange({ ...ruleNode, operator: activeOp, value: e.target.value === 'true' })
-          }
+          onChange={(e) => setValue(e.target.value === 'true')}
         >
           <option value="true">True</option>
           <option value="false">False</option>
@@ -462,7 +471,7 @@ function QueryBuilderRuleRow({
           aria-label="Date value"
           disabled={disabled}
           value={String(ruleNode.value ?? '')}
-          onChange={(e) => onChange({ ...ruleNode, operator: activeOp, value: e.target.value })}
+          onChange={(e) => setValue(e.target.value)}
         />
       );
     }
@@ -476,14 +485,7 @@ function QueryBuilderRuleRow({
           placeholder="0"
           disabled={disabled}
           value={ruleNode.value === undefined || ruleNode.value === null ? '' : String(ruleNode.value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            onChange({
-              ...ruleNode,
-              operator: activeOp,
-              value: raw === '' ? '' : Number(raw),
-            });
-          }}
+          onChange={(e) => setValue(parseInput(e.target.value))}
         />
       );
     }
@@ -496,7 +498,7 @@ function QueryBuilderRuleRow({
         placeholder="Value…"
         disabled={disabled}
         value={String(ruleNode.value ?? '')}
-        onChange={(e) => onChange({ ...ruleNode, operator: activeOp, value: e.target.value })}
+        onChange={(e) => setValue(e.target.value)}
       />
     );
   };

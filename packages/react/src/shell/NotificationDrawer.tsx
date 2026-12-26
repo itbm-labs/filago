@@ -1,7 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import type { Notification } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
-import { useFocusTrap } from '../utils/a11y.js';
+import { Badge, notificationIcon } from '../components/primitives.js';
+import { NotificationActions } from './NotificationActions.js';
+import { useEscapeKey, useFocusTrap } from '../utils/a11y.js';
 import { semanticColorText, translateUI } from '../utils/helpers.js';
 
 export interface NotificationDrawerProps {
@@ -12,19 +14,6 @@ export interface NotificationDrawerProps {
   onMarkRead?: (id: string) => void;
   onMarkAllRead?: () => void;
   onNavigate?: (url: string) => void;
-}
-
-function defaultNotificationIcon(status: Notification['status']): string {
-  switch (status) {
-    case 'success':
-      return 'heroicon-o-check-circle';
-    case 'warning':
-      return 'heroicon-o-exclamation-triangle';
-    case 'danger':
-      return 'heroicon-o-x-circle';
-    default:
-      return 'heroicon-o-information-circle';
-  }
 }
 
 export function NotificationDrawer({
@@ -39,18 +28,7 @@ export function NotificationDrawer({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(drawerRef, open);
 
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -76,9 +54,7 @@ export function NotificationDrawer({
               {translateUI(translations, 'notifications', 'Notifications')}
             </h2>
             {unreadCount > 0 && (
-              <span className="fg-ta-badge" data-color="primary">
-                {unreadCount}
-              </span>
+              <Badge>{unreadCount}</Badge>
             )}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -126,7 +102,7 @@ export function NotificationDrawer({
                         marginTop: '0.1rem',
                       }}
                     >
-                      <FilagoIcon name={n.icon || defaultNotificationIcon(n.status)} size={18} />
+                      <FilagoIcon name={notificationIcon(n)} size={18} />
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
@@ -158,23 +134,11 @@ export function NotificationDrawer({
                       )}
                       {n.actions && n.actions.length > 0 && (
                         <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
-                          {n.actions.map((act) => (
-                            <a
-                              key={act.name}
-                              href={act.url ?? '#'}
-                              className="fg-ac-btn fg-btn-xs"
-                              data-color={act.color}
-                              onClick={(e) => {
-                                if (act.url && onNavigate && !/^https?:\/\//i.test(act.url)) {
-                                  e.preventDefault();
-                                  onNavigate(act.url);
-                                }
-                                if (act.close) onClose();
-                              }}
-                            >
-                              {act.label}
-                            </a>
-                          ))}
+                          <NotificationActions
+                            actions={n.actions}
+                            onNavigate={onNavigate}
+                            onClose={onClose}
+                          />
                         </div>
                       )}
                     </div>

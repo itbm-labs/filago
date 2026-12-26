@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   SchemaEvaluatorClient,
   applyNodePatches,
@@ -12,8 +12,11 @@ import {
 } from '@filago/core';
 import { SchemaRenderer, type SchemaRendererProps } from '../schema/SchemaRenderer.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { ActionContent } from '../components/ActionButton.js';
 import { semanticColorText, translateUI } from '../utils/helpers.js';
 import { useFocusTrap } from '../utils/a11y.js';
+import { useLatest } from '../utils/hooks.js';
+import { useActionKeyBindings, type KeyBindingAction } from '../utils/keyBindings.js';
 
 export interface ModalLayerClientPatch {
   state?: Record<string, unknown>;
@@ -23,9 +26,21 @@ export interface ModalLayerClientPatch {
   revision?: number;
 }
 
-export interface KeyBindingAction {
-  action: ActionDescriptor;
-  onTrigger: () => void;
+/** Changes that the stack keeps itself when the host does not pass onLayerPatch. */
+interface LocalLayerPatch {
+  state?: Record<string, unknown>;
+  nodes?: SchemaNode[];
+  errors?: Record<string, string[]>;
+}
+
+/** Drops the entries of layers that are no longer open. */
+function keepOpenLayers<T>(
+  record: Record<string, T>,
+  layers: readonly ActiveModalLayer[],
+): Record<string, T> {
+  const open = new Set(layers.map((layer) => layer.actionToken));
+  const entries = Object.entries(record).filter(([token]) => open.has(token));
+  return entries.length === Object.keys(record).length ? record : Object.fromEntries(entries);
 }
 
 export interface ActionModalStackProps {
@@ -46,71 +61,6 @@ export interface ActionModalStackProps {
   submitting?: boolean;
   actionsForKeyBindings?: KeyBindingAction[];
   translations?: Record<string, string>;
-}
-
-/**
- * Matches a browser KeyboardEvent against a Filament-style key binding string
- * such as "mod+s", "ctrl+enter", "shift+n", or "alt+d".
- */
-export function matchesKeyBinding(event: KeyboardEvent, binding: string): boolean {
-  const parts = binding
-    .toLowerCase()
-    .split('+')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return false;
-
-  let needCtrl = false;
-  let needMeta = false;
-  let needMod = false;
-  let needShift = false;
-  let needAlt = false;
-  let key = '';
-
-  for (const part of parts) {
-    if (part === 'ctrl' || part === 'control') needCtrl = true;
-    else if (part === 'meta' || part === 'cmd' || part === 'command') needMeta = true;
-    else if (part === 'mod') needMod = true;
-    else if (part === 'shift') needShift = true;
-    else if (part === 'alt' || part === 'option') needAlt = true;
-    else key = part;
-  }
-
-  if (!key) return false;
-  const pressed = event.key.toLowerCase();
-  const keyMatch =
-    pressed === key ||
-    (key === 'esc' && pressed === 'escape') ||
-    (key === 'space' && pressed === ' ');
-  if (!keyMatch) return false;
-
-  if (needMod && !(event.metaKey || event.ctrlKey)) return false;
-  if (!needMod && needCtrl !== event.ctrlKey) return false;
-  if (!needMod && needMeta !== event.metaKey) return false;
-  if (needShift !== event.shiftKey) return false;
-  if (needAlt !== event.altKey) return false;
-  return true;
-}
-
-/**
- * Binds ActionDescriptor.key_bindings globally in the browser (SSR-safe).
- */
-export function useActionKeyBindings(bindings?: KeyBindingAction[], enabled = true): void {
-  useEffect(() => {
-    if (!enabled || !bindings || bindings.length === 0 || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      for (const entry of bindings) {
-        if (entry.action.disabled || !entry.action.key_bindings?.length) continue;
-        if (entry.action.key_bindings.some((kb) => matchesKeyBinding(e, kb))) {
-          e.preventDefault();
-          entry.onTrigger();
-          return;
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bindings, enabled]);
 }
 
 /**
@@ -137,66 +87,49 @@ export function ActionModalStack({
   translations,
 }: ActionModalStackProps) {
   const [internalSubmitting, setInternalSubmitting] = useState(false);
-  const [localPatches, setLocalPatches] = useState<
-    Record<
-      number,
-      {
-        state?: Record<string, unknown>;
-        nodes?: SchemaNode[];
-        errors?: Record<string, string[]>;
-        announcements?: string[];
-      }
-    >
-  >({});
-
-  const prevStatesRef = useRef<Record<number, Record<string, unknown>>>({});
+  // Everything below is keyed by action token, because a layer index can be reused by
+  // another modal while an evaluation is still in flight.
+  const [localPatches, setLocalPatches] = useState<Record<string, LocalLayerPatch>>({});
+  const [announcements, setAnnouncements] = useState<Record<string, string[]>>({});
   const evaluatorsRef = useRef<Map<string, SchemaEvaluatorClient>>(new Map());
+  const layersRef = useLatest(layers);
   const topDialogRef = useRef<HTMLDivElement>(null);
   const isBusy = submitting || internalSubmitting;
   const topLayer = layers.length > 0 ? layers[layers.length - 1] : undefined;
 
-  useFocusTrap(topDialogRef, layers.length > 0);
+  useFocusTrap(topDialogRef, layers.length > 0, topLayer?.actionToken);
 
-  // Clean up local patches when stack shrinks
+  // Create an evaluator for each new layer, while its state is still the one that the
+  // server evaluated. Drop the data and cancel the evaluations of closed layers.
   useEffect(() => {
-    setLocalPatches((prev) => {
-      const next: typeof prev = {};
-      for (const [k, v] of Object.entries(prev)) {
-        const idx = Number(k);
-        if (idx < layers.length) next[idx] = v;
-      }
-      return next;
-    });
-  }, [layers.length]);
+    const evaluators = evaluatorsRef.current;
+    for (const { actionToken, schema } of layers) {
+      if (!evaluateUrl || !schema?.context_token || evaluators.has(actionToken)) continue;
+      evaluators.set(
+        actionToken,
+        new SchemaEvaluatorClient(
+          { evaluateUrl, optionsUrl, validateStepUrl, headers, initialState: schema.state },
+          schema.revision ?? 1,
+        ),
+      );
+    }
+    for (const [token, client] of evaluators) {
+      if (layers.some((layer) => layer.actionToken === token)) continue;
+      client.cancel();
+      evaluators.delete(token);
+    }
+    setLocalPatches((prev) => keepOpenLayers(prev, layers));
+    setAnnouncements((prev) => keepOpenLayers(prev, layers));
+  }, [layers, evaluateUrl, optionsUrl, validateStepUrl, headers]);
 
   // Cancel any in-flight modal evaluations on unmount
   useEffect(() => {
+    const evaluators = evaluatorsRef.current;
     return () => {
-      for (const client of evaluatorsRef.current.values()) {
-        client.cancel();
-      }
-      evaluatorsRef.current.clear();
+      for (const client of evaluators.values()) client.cancel();
+      evaluators.clear();
     };
   }, []);
-
-  const getEvaluator = (layer: ActiveModalLayer, idx: number): SchemaEvaluatorClient | null => {
-    if (!evaluateUrl || !layer.schema?.context_token) return null;
-    const key = `${idx}:${layer.actionToken}:${evaluateUrl}`;
-    let client = evaluatorsRef.current.get(key);
-    if (!client) {
-      client = new SchemaEvaluatorClient(
-        {
-          evaluateUrl,
-          optionsUrl,
-          validateStepUrl,
-          headers,
-        },
-        layer.schema.revision ?? 1,
-      );
-      evaluatorsRef.current.set(key, client);
-    }
-    return client;
-  };
 
   // Escape closes top modal unless busy, already handled by nested widget, or close_by_escape === false
   useEffect(() => {
@@ -212,27 +145,20 @@ export function ActionModalStack({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [layers.length, isBusy, topLayer, onCloseTop]);
 
-  // Key bindings for top modal extra footer actions
-  const topModalBindings = useMemo<KeyBindingAction[]>(() => {
-    const topIdx = layers.length - 1;
-    const top = layers[topIdx];
-    const list: KeyBindingAction[] = [];
-    if (top?.modal.extra_footer_actions) {
-      for (const act of top.modal.extra_footer_actions) {
-        if (act.key_bindings?.length) {
-          list.push({
-            action: act,
-            onTrigger: () => {
-              if (onExtraFooterAction) onExtraFooterAction(act, topIdx);
-              else if (act.opens_modal) onPushAction?.({ action: act.name, record_key: top.frame.record_key });
-            },
-          });
-        }
-      }
+  const triggerExtraFooterAction = (action: ActionDescriptor, layerIndex: number) => {
+    if (onExtraFooterAction) {
+      onExtraFooterAction(action, layerIndex);
+    } else if (action.opens_modal) {
+      onPushAction?.({ action: action.name, record_key: layers[layerIndex].frame.record_key });
     }
-    return list;
-  }, [layers, onExtraFooterAction, onPushAction]);
+  };
 
+  const topModalBindings: KeyBindingAction[] = (topLayer?.modal.extra_footer_actions ?? []).map(
+    (action) => ({
+      action,
+      onTrigger: () => triggerExtraFooterAction(action, layers.length - 1),
+    }),
+  );
   useActionKeyBindings(topModalBindings, layers.length > 0);
   useActionKeyBindings(actionsForKeyBindings, layers.length === 0);
 
@@ -240,60 +166,53 @@ export function ActionModalStack({
 
   const evaluateModalLive = (
     layer: ActiveModalLayer,
-    idx: number,
     path: string,
     node: SchemaNode,
-    prevState: Record<string, unknown>,
-    nextState: Record<string, unknown>,
+    state: Record<string, unknown>,
   ) => {
-    if (!node.live || !layer.schema?.context_token) return;
-    const client = getEvaluator(layer, idx);
-    if (!client) return;
+    const client = evaluatorsRef.current.get(layer.actionToken);
+    if (!node.live || !client || !layer.schema) return;
     const event = node.live.mode === 'blur' ? 'blur' : 'change';
+    const token = layer.actionToken;
     void client
       .evaluate({
         contextToken: layer.schema.context_token,
         triggerPath: path,
         triggerEvent: event,
         dirtyPaths: [path],
-        prevState,
-        state: nextState,
+        state,
         debounceMs: event === 'blur' ? 0 : (node.live.debounce_ms ?? 0),
       })
       .then((resp) => {
-        if (!resp) return;
+        const idx = layersRef.current.findIndex((item) => item.actionToken === token);
+        if (!resp || idx < 0) return;
+        const current = layersRef.current[idx];
+        if (resp.a11y_announcements) {
+          const next = resp.a11y_announcements;
+          setAnnouncements((prev) => ({ ...prev, [token]: next }));
+        }
         if (onLayerPatch) {
           onLayerPatch(idx, {
             state_patch: resp.state_patch,
             node_patches: resp.node_patches,
-            errors: resp.errors ? { ...layer.errors, ...resp.errors } : undefined,
+            errors: resp.errors ? { ...current.errors, ...resp.errors } : undefined,
             revision: resp.revision,
           });
-        } else {
-          setLocalPatches((prev) => {
-            const curr = prev[idx] ?? {};
-            const baseState = curr.state ?? nextState;
-            const baseNodes = curr.nodes ?? layer.schema?.nodes ?? [];
-            const patchedState = resp.state_patch
-              ? applyStatePatch(baseState, resp.state_patch)
-              : baseState;
-            const patchedNodes = resp.node_patches
-              ? applyNodePatches(baseNodes, resp.node_patches)
-              : baseNodes;
-            if (resp.state_patch) {
-              onLayerStateChange?.(idx, patchedState);
-            }
-            return {
-              ...prev,
-              [idx]: {
-                state: patchedState,
-                nodes: patchedNodes,
-                errors: resp.errors ? { ...(curr.errors ?? layer.errors), ...resp.errors } : curr.errors,
-                announcements: resp.a11y_announcements ?? curr.announcements,
-              },
-            };
-          });
+          return;
         }
+        setLocalPatches((prev) => {
+          const local = prev[token] ?? {};
+          return {
+            ...prev,
+            [token]: {
+              state: applyStatePatch(local.state ?? state, resp.state_patch),
+              nodes: applyNodePatches(local.nodes ?? current.schema?.nodes ?? [], resp.node_patches),
+              errors: resp.errors
+                ? { ...(local.errors ?? current.errors), ...resp.errors }
+                : local.errors,
+            },
+          };
+        });
       })
       .catch(() => {
         // Keep current modal state on transient network failure
@@ -304,7 +223,7 @@ export function ActionModalStack({
     <>
       {layers.map((layer, idx) => {
         const isTop = idx === layers.length - 1;
-        const local = localPatches[idx];
+        const local = localPatches[layer.actionToken];
         const effectiveState = local?.state ?? layer.schema?.state ?? {};
         const effectiveNodes = local?.nodes ?? layer.schema?.nodes ?? [];
         const effectiveErrors = local?.errors ?? layer.errors;
@@ -314,7 +233,7 @@ export function ActionModalStack({
           fieldPath: string,
           search: string,
         ): Promise<SelectOption[]> => {
-          const client = getEvaluator(layer, idx);
+          const client = evaluatorsRef.current.get(layer.actionToken);
           if (!client || !layer.schema?.context_token) return [];
           return client.searchOptions(layer.schema.context_token, fieldPath, search);
         };
@@ -324,20 +243,19 @@ export function ActionModalStack({
           stepIndex: number,
           st: Record<string, unknown>,
         ) => {
-          const client = getEvaluator(layer, idx);
+          const client = evaluatorsRef.current.get(layer.actionToken);
           if (!client || !layer.schema?.context_token) return { valid: true };
-          const res = await client.validateWizardStep({
+          return client.validateWizardStep({
             contextToken: layer.schema.context_token,
             wizardId,
             stepIndex,
             state: st,
           });
-          return { valid: res.valid, errors: res.errors };
         };
 
         return (
           <div
-            key={`${layer.operation}-${idx}`}
+            key={layer.actionToken || idx}
             className="fg-ac-modal-backdrop"
             data-slide-over={String(modal.slide_over)}
             style={{ zIndex: 50 + idx }}
@@ -407,27 +325,24 @@ export function ActionModalStack({
                       nodes={effectiveNodes}
                       state={effectiveState}
                       errors={effectiveErrors}
-                      announcements={local?.announcements}
+                      announcements={announcements[layer.actionToken]}
                       onChange={(path, _val, nextState, node) => {
-                        const prev = prevStatesRef.current[idx] ?? effectiveState;
-                        prevStatesRef.current[idx] = nextState;
                         if (onLayerPatch) {
                           onLayerPatch(idx, { state: nextState });
                         } else {
-                          setLocalPatches((p) => ({
-                            ...p,
-                            [idx]: { ...(p[idx] ?? {}), state: nextState },
+                          setLocalPatches((prev) => ({
+                            ...prev,
+                            [layer.actionToken]: { ...prev[layer.actionToken], state: nextState },
                           }));
                         }
                         onLayerStateChange?.(idx, nextState);
                         if (node.live?.mode !== 'blur') {
-                          evaluateModalLive(layer, idx, path, node, prev, nextState);
+                          evaluateModalLive(layer, path, node, nextState);
                         }
                       }}
                       onBlur={(path, node) => {
                         if (node.live?.mode === 'blur') {
-                          const curr = prevStatesRef.current[idx] ?? effectiveState;
-                          evaluateModalLive(layer, idx, path, node, effectiveState, curr);
+                          evaluateModalLive(layer, path, node, effectiveState);
                         }
                       }}
                       onTriggerAction={onPushAction}
@@ -451,8 +366,7 @@ export function ActionModalStack({
                             className="fg-ac-btn"
                             data-color={act.color}
                           >
-                            {act.icon && <FilagoIcon name={act.icon} size={15} />}
-                            <span>{act.label}</span>
+                            <ActionContent action={act} />
                           </a>
                         ) : (
                           <button
@@ -461,18 +375,9 @@ export function ActionModalStack({
                             className="fg-ac-btn"
                             data-color={act.color}
                             disabled={act.disabled || isBusy}
-                            onClick={() => {
-                              if (onExtraFooterAction) onExtraFooterAction(act, idx);
-                              else if (act.opens_modal) {
-                                onPushAction?.({
-                                  action: act.name,
-                                  record_key: layer.frame.record_key,
-                                });
-                              }
-                            }}
+                            onClick={() => triggerExtraFooterAction(act, idx)}
                           >
-                            {act.icon && <FilagoIcon name={act.icon} size={15} />}
-                            <span>{act.label}</span>
+                            <ActionContent action={act} />
                           </button>
                         ),
                       )}

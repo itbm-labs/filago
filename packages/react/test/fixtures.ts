@@ -1,4 +1,4 @@
-import { WIRE_VERSION, type SharedProps, type TablePayload } from '../src/index.js';
+import { WIRE_VERSION, type SchemaNode, type SharedProps, type TablePayload } from '../src/index.js';
 
 /** Minimal shared Inertia props for page-level DOM tests. */
 export function sharedProps(overrides: Partial<SharedProps> = {}): SharedProps {
@@ -46,4 +46,9 @@ export function ordersTable(overrides: Partial<TablePayload> = {}): TablePayload
     pagination: { mode: 'offset', page: 1, per_page: 25, total: 1 },
     ...overrides,
   } as TablePayload;
+}
+
+/** A schema node with the required wire fields. */
+export function schemaNode(overrides: Partial<SchemaNode> & Pick<SchemaNode, 'id' | 'kind'>): SchemaNode {
+  return { visible: true, disabled: false, required: false, dehydrated: true, ...overrides } as SchemaNode;
 }

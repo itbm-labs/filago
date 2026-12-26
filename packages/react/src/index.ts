@@ -3,6 +3,7 @@ export * from './registry.js';
 export * from './components/Icon.js';
 export * from './utils/helpers.js';
 export * from './utils/a11y.js';
+export * from './utils/keyBindings.js';
 export * from './utils/sanitize.js';
 export * from './shell/PanelLayout.js';
 export * from './shell/GlobalSearch.js';

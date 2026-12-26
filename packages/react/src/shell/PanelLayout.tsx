@@ -2,6 +2,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   createFilagoEndpoints,
   csrfHeaders,
+  formatHttpError,
+  safeParseJson,
+  sendJson,
   subscribeFilagoReverb,
   type NavGroup,
   type NavItem,
@@ -12,14 +15,17 @@ import {
 } from '@filago/core';
 import { RenderHookSlot, useFilagoRouter } from '../registry.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { Badge, isPlainLeftClick, notificationIcon } from '../components/primitives.js';
 import { useDetailsOutsideClose } from '../utils/a11y.js';
+import { usePolling } from '../utils/hooks.js';
+import { matchesKeyBinding } from '../utils/keyBindings.js';
 import {
   buildThemeVariables,
-  parsePollIntervalMs,
   semanticColorText,
   translateUI,
 } from '../utils/helpers.js';
 import { GlobalSearch } from './GlobalSearch.js';
+import { NotificationActions } from './NotificationActions.js';
 import { NotificationDrawer } from './NotificationDrawer.js';
 
 interface UnsavedChangesContextValue {
@@ -71,49 +77,26 @@ function resolveMaxContentWidth(raw?: string): string | undefined {
   return MAX_CONTENT_WIDTH_MAP[trimmed.toLowerCase()] ?? trimmed;
 }
 
-function matchesSearchKeyBinding(e: KeyboardEvent, binding: string): boolean {
-  const parts = binding
-    .toLowerCase()
-    .split('+')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return false;
-  const key = parts[parts.length - 1];
-  const mods = new Set(parts.slice(0, -1));
-  const needsMod = mods.has('mod') || mods.has('command') || mods.has('cmd');
-  const needsCtrl = mods.has('ctrl') || mods.has('control');
-  const needsMeta = mods.has('meta');
-  const needsAlt = mods.has('alt') || mods.has('option');
-  const needsShift = mods.has('shift');
-
-  if (needsMod && !(e.metaKey || e.ctrlKey)) return false;
-  if (needsCtrl && !e.ctrlKey) return false;
-  if (needsMeta && !e.metaKey) return false;
-  if (needsAlt !== e.altKey) return false;
-  if (needsShift !== e.shiftKey) return false;
-  if (!needsMod && !needsCtrl && !needsMeta && (e.metaKey || e.ctrlKey)) return false;
-
-  // Avoid stealing bare-key shortcuts like "/" when typing in an input
-  if (!needsMod && !needsCtrl && !needsMeta && !needsAlt) {
-    const target = e.target as HTMLElement | null;
-    if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return false;
-    if (target?.isContentEditable) return false;
-  }
-
-  return e.key.toLowerCase() === key;
+/** Keeps the first notification for each id. */
+function uniqueNotifications(notifications: Notification[]): Notification[] {
+  const seen = new Set<string>();
+  return notifications.filter((item) => {
+    if (!item || seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
-function toastDefaultIcon(status: Notification['status']): string {
-  switch (status) {
-    case 'success':
-      return 'heroicon-o-check-circle';
-    case 'warning':
-      return 'heroicon-o-exclamation-triangle';
-    case 'danger':
-      return 'heroicon-o-x-circle';
-    default:
-      return 'heroicon-o-information-circle';
+/** Adds the built-in menu items that have a URL and are not in the configured menu. */
+function withDefaultItems(
+  configured: UserMenuItem[] | undefined,
+  defaults: Array<Omit<UserMenuItem, 'url'> & { url?: string }>,
+): UserMenuItem[] {
+  const items = [...(configured ?? [])];
+  for (const { url, ...item } of defaults) {
+    if (url && !items.some((existing) => existing.url === url)) items.push({ ...item, url });
   }
+  return items;
 }
 
 function buildInitialGroupState(navigation: NavGroup[]): Record<string, boolean> {
@@ -150,9 +133,9 @@ export function PanelLayout({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loadedNotifications, setLoadedNotifications] = useState<Notification[]>([]);
   const [dbLoaded, setDbLoaded] = useState(false);
-  const [reverbNotifications, setReverbNotifications] = useState<Notification[]>([]);
+  // Notifications that arrive or are created while the page is open
+  const [liveNotifications, setLiveNotifications] = useState<Notification[]>([]);
   const [locallyReadIds, setLocallyReadIds] = useState<string[]>([]);
-  const [allMarkedRead, setAllMarkedRead] = useState(false);
   const [dismissedToasts, setDismissedToasts] = useState<string[]>([]);
   const [theme, setTheme] = useState<'light' | 'dark'>(
     filago.panel.dark_mode === 'dark' ? 'dark' : 'light',
@@ -293,104 +276,57 @@ export function PanelLayout({
     return () => ctrl.abort();
   }, [drawerOpen, fetchDbNotifications]);
 
-  // Refresh on mount when database_notifications is enabled, and poll on notifications_poll_interval
+  // Refresh on mount when database_notifications is enabled
   useEffect(() => {
-    const shouldLoadOnMount = Boolean(filago.panel.database_notifications);
-    const pollMs = parsePollIntervalMs(filago.panel.notifications_poll_interval);
-    if (!shouldLoadOnMount && !pollMs) return;
-
+    if (!filago.panel.database_notifications) return;
     const ctrl = new AbortController();
-    if (shouldLoadOnMount) {
-      void fetchDbNotifications(ctrl.signal);
-    }
-    const timer = pollMs
-      ? setInterval(() => {
-          void fetchDbNotifications();
-        }, pollMs)
-      : null;
+    void fetchDbNotifications(ctrl.signal);
+    return () => ctrl.abort();
+  }, [filago.panel.database_notifications, fetchDbNotifications]);
 
-    return () => {
-      ctrl.abort();
-      if (timer) clearInterval(timer);
-    };
-  }, [
-    filago.panel.database_notifications,
-    filago.panel.notifications_poll_interval,
-    fetchDbNotifications,
-  ]);
+  usePolling(filago.panel.notifications_poll_interval, () => void fetchDbNotifications());
 
-  const markRead = async (id: string) => {
-    const now = new Date().toISOString();
-    setLocallyReadIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setLoadedNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read_at: n.read_at ?? now } : n)),
-    );
-    setReverbNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read_at: n.read_at ?? now } : n)),
-    );
+  const markNotificationsRead = async (ids: string[], payload: { id?: string }) => {
+    setLocallyReadIds((prev) => Array.from(new Set([...prev, ...ids])));
     try {
-      await fetch(endpoints.notificationsRead, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          ...csrfHeaders(),
-        },
-        body: JSON.stringify({ id }),
+      await sendJson(globalThis.fetch, endpoints.notificationsRead, 'POST', payload, {
+        headers: csrfHeaders(),
       });
     } catch {
       // Best-effort
     }
   };
 
-  const markAllRead = async () => {
-    const now = new Date().toISOString();
-    setAllMarkedRead(true);
-    setLoadedNotifications((prev) => prev.map((n) => ({ ...n, read_at: n.read_at ?? now })));
-    setReverbNotifications((prev) => prev.map((n) => ({ ...n, read_at: n.read_at ?? now })));
-    try {
-      await fetch(endpoints.notificationsRead, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          ...csrfHeaders(),
-        },
-        body: JSON.stringify({}),
-      });
-    } catch {
-      // Best-effort
-    }
+  const markAllRead = () => {
+    // From here, the unread count comes from the list and not from the page props.
+    setDbLoaded(true);
+    void markNotificationsRead(
+      allNotifications.map((n) => n.id),
+      {},
+    );
   };
 
   // Subscribe to Reverb panel & user channels
+  const { user_channel, panel_channel } = filago.panel.reverb;
   useEffect(() => {
     const echo = (globalThis as { Echo?: unknown }).Echo;
     if (!echo) return;
     return subscribeFilagoReverb(
       echo as Parameters<typeof subscribeFilagoReverb>[0],
-      filago.panel.reverb,
+      { user_channel, panel_channel },
       {
         onResourceChanged: (evt) => {
-          router.reload({
-            only:
-              evt.reload_targets && evt.reload_targets.length > 0
-                ? evt.reload_targets
-                : undefined,
-          });
+          router.reload({ only: evt.reload_targets?.length ? evt.reload_targets : undefined });
         },
         onNotificationReceived: (evt) => {
-          setAllMarkedRead(false);
-          setReverbNotifications((prev) => [
+          setLiveNotifications((prev) => [
             evt.notification,
             ...prev.filter((n) => n.id !== evt.notification.id),
           ]);
         },
       },
     );
-  }, [filago.panel.reverb, router]);
+  }, [user_channel, panel_channel, router]);
 
   // Global search keyboard shortcut(s) — defaults to Cmd/Ctrl + K or honors panel.global_search_key_bindings
   const searchKeyBindings = useMemo(() => {
@@ -402,7 +338,7 @@ export function PanelLayout({
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!filago.panel.global_search_url && !onSearch) return;
-      if (searchKeyBindings.some((b) => matchesSearchKeyBinding(e, b))) {
+      if (searchKeyBindings.some((b) => matchesKeyBinding(e, b))) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
       }
@@ -442,9 +378,7 @@ export function PanelLayout({
     url: string,
     isExternal?: boolean,
   ) => {
-    if (isExternal || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-      return;
-    }
+    if (isExternal || !isPlainLeftClick(e)) return;
     e.preventDefault();
     visitUrl(url);
   };
@@ -456,70 +390,54 @@ export function PanelLayout({
   };
 
   const runPostMenuItem = async (item: UserMenuItem) => {
-    const res = await fetch(item.url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', ...csrfHeaders() },
-    });
-    if (res.redirected && res.url) {
-      visitUrl(res.url);
-      return;
-    }
     try {
-      const data = (await res.json()) as { redirect_url?: string };
-      if (data.redirect_url) {
-        visitUrl(data.redirect_url);
-        return;
-      }
-    } catch {
-      // Non-JSON response
+      const res = await fetch(item.url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', ...csrfHeaders() },
+      });
+      const body = await safeParseJson<{ redirect_url: string }>(res);
+      if (res.redirected && res.url) visitUrl(res.url);
+      else if (!res.ok) throw new Error(formatHttpError(`${item.label} failed`, body, res.status));
+      else if (body.redirect_url) visitUrl(body.redirect_url);
+      else router.reload();
+    } catch (err) {
+      const failure: Notification = {
+        id: `fg_menu_error_${Date.now()}`,
+        status: 'danger',
+        title: (err as Error).message,
+      };
+      setLiveNotifications((prev) => [failure, ...prev]);
     }
-    router.reload();
   };
 
-  // Deduplicated notifications list
-  const allNotifications = useMemo(() => {
-    const seen = new Set<string>();
-    const combined: Notification[] = [];
-    const readSet = new Set(locallyReadIds);
-    const sources = [
-      ...reverbNotifications,
-      ...(filago.flash_notifications ?? []),
-      ...notifications,
-      ...loadedNotifications,
-    ];
-    for (const item of sources) {
-      if (!item || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const isRead = allMarkedRead || Boolean(item.read_at) || readSet.has(item.id);
-      combined.push(isRead && !item.read_at ? { ...item, read_at: 'read' } : item);
-    }
-    return combined;
-  }, [
-    reverbNotifications,
-    filago.flash_notifications,
-    notifications,
-    loadedNotifications,
-    locallyReadIds,
-    allMarkedRead,
-  ]);
+  const toastSources = useMemo(
+    () =>
+      uniqueNotifications([
+        ...liveNotifications,
+        ...(filago.flash_notifications ?? []),
+        ...notifications,
+      ]),
+    [liveNotifications, filago.flash_notifications, notifications],
+  );
 
-  // Active toast queue (flash + notifications prop + Reverb)
-  const activeToasts = useMemo(() => {
-    const dismissed = new Set(dismissedToasts);
-    const seen = new Set<string>();
-    const list: Notification[] = [];
-    for (const item of [
-      ...reverbNotifications,
-      ...(filago.flash_notifications ?? []),
-      ...notifications,
-    ]) {
-      if (!item || seen.has(item.id) || dismissed.has(item.id)) continue;
-      seen.add(item.id);
-      list.push(item);
-    }
-    return list;
-  }, [reverbNotifications, filago.flash_notifications, notifications, dismissedToasts]);
+  const allNotifications = useMemo(
+    () =>
+      uniqueNotifications([...toastSources, ...loadedNotifications]).map((item) =>
+        !item.read_at && locallyReadIds.includes(item.id) ? { ...item, read_at: 'read' } : item,
+      ),
+    [toastSources, loadedNotifications, locallyReadIds],
+  );
+
+  // Active toast queue (flash + notifications prop + live)
+  const activeToasts = useMemo(
+    () => toastSources.filter((item) => !dismissedToasts.includes(item.id)),
+    [toastSources, dismissedToasts],
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setDismissedToasts((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }, []);
 
   // Schedule auto-dismiss once per toast ID so new toasts never reset existing timers
   useEffect(() => {
@@ -535,11 +453,11 @@ export function PanelLayout({
       const ms = toast.duration_ms && toast.duration_ms > 0 ? toast.duration_ms : 5000;
       const timer = setTimeout(() => {
         toastTimersRef.current.delete(toast.id);
-        setDismissedToasts((prev) => (prev.includes(toast.id) ? prev : [...prev, toast.id]));
+        dismissToast(toast.id);
       }, ms);
       toastTimersRef.current.set(toast.id, timer);
     }
-  }, [activeToasts]);
+  }, [activeToasts, dismissToast]);
 
   // Clean up all pending toast timers on unmount
   useEffect(() => {
@@ -552,83 +470,59 @@ export function PanelLayout({
 
   // Unread count for bell badge
   const unreadCount = useMemo(() => {
-    if (allMarkedRead) return 0;
-    if (dbLoaded || typeof filago.panel.unread_notifications_count !== 'number') {
+    const serverCount = filago.panel.unread_notifications_count;
+    if (dbLoaded || typeof serverCount !== 'number') {
       return allNotifications.filter((n) => !n.read_at).length;
     }
-    const readSet = new Set(locallyReadIds);
-    const base = Math.max(0, filago.panel.unread_notifications_count - readSet.size);
-    const extraReverb = reverbNotifications.filter(
-      (n) => !n.read_at && !readSet.has(n.id),
+    const liveIds = liveNotifications.map((n) => n.id);
+    const readOnServer = locallyReadIds.filter((id) => !liveIds.includes(id)).length;
+    const unreadLive = liveNotifications.filter(
+      (n) => !n.read_at && !locallyReadIds.includes(n.id),
     ).length;
-    return base + extraReverb;
+    return Math.max(0, serverCount - readOnServer) + unreadLive;
   }, [
-    allMarkedRead,
     dbLoaded,
     filago.panel.unread_notifications_count,
     allNotifications,
     locallyReadIds,
-    reverbNotifications,
+    liveNotifications,
   ]);
 
-  // Effective user menu items (auto-surfacing auth.profile_url and auth.logout_url)
-  const effectiveUserMenu = useMemo(() => {
-    const items: UserMenuItem[] = [...(filago.user_menu ?? [])];
-    const hasUrl = (url: string) => items.some((it) => it.url === url);
-    if (filago.auth.profile_url && !hasUrl(filago.auth.profile_url)) {
-      items.push({
-        label: translateUI(translations, 'profile', 'Profile'),
-        url: filago.auth.profile_url,
-        icon: 'heroicon-o-user',
-        method: 'get',
-      });
-    }
-    if (filago.auth.logout_url && !hasUrl(filago.auth.logout_url)) {
-      items.push({
-        label: translateUI(translations, 'sign_out', 'Sign out'),
-        url: filago.auth.logout_url,
-        icon: 'heroicon-o-arrow-right-on-rectangle',
-        color: 'danger',
-        method: 'post',
-      });
-    }
-    return items;
-  }, [filago.user_menu, filago.auth.profile_url, filago.auth.logout_url, translations]);
+  const effectiveUserMenu = withDefaultItems(filago.user_menu, [
+    {
+      label: translateUI(translations, 'profile', 'Profile'),
+      url: filago.auth.profile_url,
+      icon: 'heroicon-o-user',
+      method: 'get',
+    },
+    {
+      label: translateUI(translations, 'sign_out', 'Sign out'),
+      url: filago.auth.logout_url,
+      icon: 'heroicon-o-arrow-right-on-rectangle',
+      color: 'danger',
+      method: 'post',
+    },
+  ]);
 
-  // Effective tenant menu items
-  const effectiveTenantMenu = useMemo(() => {
-    const items: UserMenuItem[] = [...(filago.auth.tenant_menu ?? [])];
-    const hasUrl = (url: string) => items.some((it) => it.url === url);
-    if (filago.auth.tenant_profile_url && !hasUrl(filago.auth.tenant_profile_url)) {
-      items.push({
-        label: 'Workspace settings',
-        url: filago.auth.tenant_profile_url,
-        icon: 'heroicon-o-cog-6-tooth',
-        method: 'get',
-      });
-    }
-    if (filago.auth.tenant_billing_url && !hasUrl(filago.auth.tenant_billing_url)) {
-      items.push({
-        label: 'Billing',
-        url: filago.auth.tenant_billing_url,
-        icon: 'heroicon-o-credit-card',
-        method: 'get',
-      });
-    }
-    if (filago.auth.tenant_registration_url && !hasUrl(filago.auth.tenant_registration_url)) {
-      items.push({
-        label: 'Register workspace',
-        url: filago.auth.tenant_registration_url,
-        icon: 'heroicon-o-plus',
-        method: 'get',
-      });
-    }
-    return items;
-  }, [
-    filago.auth.tenant_menu,
-    filago.auth.tenant_profile_url,
-    filago.auth.tenant_billing_url,
-    filago.auth.tenant_registration_url,
+  const effectiveTenantMenu = withDefaultItems(filago.auth.tenant_menu, [
+    {
+      label: 'Workspace settings',
+      url: filago.auth.tenant_profile_url,
+      icon: 'heroicon-o-cog-6-tooth',
+      method: 'get',
+    },
+    {
+      label: 'Billing',
+      url: filago.auth.tenant_billing_url,
+      icon: 'heroicon-o-credit-card',
+      method: 'get',
+    },
+    {
+      label: 'Register workspace',
+      url: filago.auth.tenant_registration_url,
+      icon: 'heroicon-o-plus',
+      method: 'get',
+    },
   ]);
 
   const showNavigation = filago.panel.layout.navigation !== false;
@@ -638,7 +532,70 @@ export function PanelLayout({
     theme === 'dark' && filago.panel.dark_mode_brand_logo
       ? filago.panel.dark_mode_brand_logo
       : filago.panel.brand_logo;
-  const brandLogoHeight = filago.panel.brand_logo_height || '1.75rem';
+
+  const renderBrand = (defaultLogoHeight: string) => (
+    <a
+      href={filago.panel.path}
+      className="fg-brand-link"
+      onClick={(e) => handleAnchorClick(e, filago.panel.path)}
+      onMouseEnter={() => handlePrefetch(filago.panel.path)}
+    >
+      {effectiveBrandLogo ? (
+        <img
+          src={effectiveBrandLogo}
+          alt={filago.panel.brand_name}
+          style={{ height: filago.panel.brand_logo_height || defaultLogoHeight }}
+        />
+      ) : (
+        <span>{filago.panel.brand_name}</span>
+      )}
+    </a>
+  );
+
+  const renderMenuItems = (
+    items: UserMenuItem[],
+    menuRef: React.RefObject<HTMLDetailsElement | null>,
+  ) => {
+    const closeMenu = () => {
+      if (menuRef.current) menuRef.current.open = false;
+    };
+    return items.map((item) => {
+      const content = (
+        <>
+          {item.icon && <FilagoIcon name={item.icon} size={15} />}
+          <span>{item.label}</span>
+        </>
+      );
+      return item.method === 'post' ? (
+        <button
+          key={`${item.label}-${item.url}`}
+          type="button"
+          className="fg-dropdown-item"
+          data-color={item.color}
+          onClick={() => {
+            closeMenu();
+            void runPostMenuItem(item);
+          }}
+        >
+          {content}
+        </button>
+      ) : (
+        <a
+          key={`${item.label}-${item.url}`}
+          href={item.url}
+          className="fg-dropdown-item"
+          data-color={item.color}
+          onClick={(e) => {
+            closeMenu();
+            handleAnchorClick(e, item.url);
+          }}
+          onMouseEnter={() => handlePrefetch(item.url)}
+        >
+          {content}
+        </a>
+      );
+    });
+  };
 
   const renderNavLink = (item: NavItem, compact = false) => {
     const isExternal = Boolean(item.external || item.open_in_new_tab);
@@ -662,9 +619,7 @@ export function PanelLayout({
           )}
         </span>
         {!compact && item.badge && (
-          <span className="fg-ta-badge" data-color={item.badge.color ?? 'primary'}>
-            {item.badge.label}
-          </span>
+          <Badge color={item.badge.color}>{item.badge.label}</Badge>
         )}
       </a>
     );
@@ -730,38 +685,7 @@ export function PanelLayout({
 
           {effectiveTenantMenu.length > 0 && (
             <div className="fg-dropdown-group fg-dropdown-divider">
-              {effectiveTenantMenu.map((item) =>
-                item.method === 'post' ? (
-                  <button
-                    key={`${item.label}-${item.url}`}
-                    type="button"
-                    className="fg-dropdown-item"
-                    data-color={item.color}
-                    onClick={() => {
-                      if (tenantMenuRef.current) tenantMenuRef.current.open = false;
-                      void runPostMenuItem(item);
-                    }}
-                  >
-                    {item.icon && <FilagoIcon name={item.icon} size={15} />}
-                    <span>{item.label}</span>
-                  </button>
-                ) : (
-                  <a
-                    key={`${item.label}-${item.url}`}
-                    href={item.url}
-                    className="fg-dropdown-item"
-                    data-color={item.color}
-                    onClick={(e) => {
-                      if (tenantMenuRef.current) tenantMenuRef.current.open = false;
-                      handleAnchorClick(e, item.url);
-                    }}
-                    onMouseEnter={() => handlePrefetch(item.url)}
-                  >
-                    {item.icon && <FilagoIcon name={item.icon} size={15} />}
-                    <span>{item.label}</span>
-                  </a>
-                ),
-              )}
+              {renderMenuItems(effectiveTenantMenu, tenantMenuRef)}
             </div>
           )}
         </div>
@@ -815,22 +739,7 @@ export function PanelLayout({
             aria-label="Panel navigation"
           >
             <div className="fg-sidebar-header">
-              <a
-                href={filago.panel.path}
-                className="fg-brand-link"
-                onClick={(e) => handleAnchorClick(e, filago.panel.path)}
-                onMouseEnter={() => handlePrefetch(filago.panel.path)}
-              >
-                {effectiveBrandLogo ? (
-                  <img
-                    src={effectiveBrandLogo}
-                    alt={filago.panel.brand_name}
-                    style={{ height: brandLogoHeight }}
-                  />
-                ) : (
-                  <span>{filago.panel.brand_name}</span>
-                )}
-              </a>
+              {renderBrand('1.75rem')}
               {filago.panel.layout.sidebar_collapsible && (
                 <button
                   type="button"
@@ -933,21 +842,7 @@ export function PanelLayout({
                 />
                 {showNavigation && filago.panel.layout.top_navigation && (
                   <>
-                    <a
-                      href={filago.panel.path}
-                      className="fg-brand-link"
-                      onClick={(e) => handleAnchorClick(e, filago.panel.path)}
-                    >
-                      {effectiveBrandLogo ? (
-                        <img
-                          src={effectiveBrandLogo}
-                          alt={filago.panel.brand_name}
-                          style={{ height: filago.panel.brand_logo_height || '1.5rem' }}
-                        />
-                      ) : (
-                        <strong>{filago.panel.brand_name}</strong>
-                      )}
-                    </a>
+                    {renderBrand('1.5rem')}
                     {renderTenantSwitcher()}
                     <nav aria-label="Panel navigation" className="fg-topnav-links">
                       {safeNavigation.flatMap((group) =>
@@ -1019,9 +914,7 @@ export function PanelLayout({
                 >
                   <FilagoIcon name="heroicon-o-bell" size={18} />
                   {unreadCount > 0 && (
-                    <span className="fg-ta-badge" data-color="primary">
-                      {unreadCount}
-                    </span>
+                    <Badge>{unreadCount}</Badge>
                   )}
                 </button>
                 <RenderHookSlot
@@ -1047,38 +940,7 @@ export function PanelLayout({
                     </summary>
                     {effectiveUserMenu.length > 0 && (
                       <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
-                        {effectiveUserMenu.map((item) =>
-                          item.method === 'post' ? (
-                            <button
-                              key={`${item.label}-${item.url}`}
-                              type="button"
-                              className="fg-dropdown-item"
-                              data-color={item.color}
-                              onClick={() => {
-                                if (userMenuRef.current) userMenuRef.current.open = false;
-                                void runPostMenuItem(item);
-                              }}
-                            >
-                              {item.icon && <FilagoIcon name={item.icon} size={15} />}
-                              <span>{item.label}</span>
-                            </button>
-                          ) : (
-                            <a
-                              key={`${item.label}-${item.url}`}
-                              href={item.url}
-                              className="fg-dropdown-item"
-                              data-color={item.color}
-                              onClick={(e) => {
-                                if (userMenuRef.current) userMenuRef.current.open = false;
-                                handleAnchorClick(e, item.url);
-                              }}
-                              onMouseEnter={() => handlePrefetch(item.url)}
-                            >
-                              {item.icon && <FilagoIcon name={item.icon} size={15} />}
-                              <span>{item.label}</span>
-                            </a>
-                          ),
-                        )}
+                        {renderMenuItems(effectiveUserMenu, userMenuRef)}
                       </div>
                     )}
                   </details>
@@ -1162,8 +1024,8 @@ export function PanelLayout({
           notifications={allNotifications}
           translations={translations}
           onClose={() => setDrawerOpen(false)}
-          onMarkRead={(id) => void markRead(id)}
-          onMarkAllRead={() => void markAllRead()}
+          onMarkRead={(id) => void markNotificationsRead([id], { id })}
+          onMarkAllRead={markAllRead}
           onNavigate={visitUrl}
         />
 
@@ -1184,34 +1046,18 @@ export function PanelLayout({
                     marginTop: '0.1rem',
                   }}
                 >
-                  <FilagoIcon name={toast.icon || toastDefaultIcon(toast.status)} size={18} />
+                  <FilagoIcon name={notificationIcon(toast)} size={18} />
                 </span>
                 <div className="fg-toast-body">
                   <div className="fg-toast-title">{toast.title}</div>
                   {toast.body && <p className="fg-toast-copy">{toast.body}</p>}
                   {toast.actions && toast.actions.length > 0 && (
                     <div className="fg-toast-actions">
-                      {toast.actions.map((act) => (
-                        <a
-                          key={act.name}
-                          href={act.url ?? '#'}
-                          className="fg-ac-btn fg-btn-xs"
-                          data-color={act.color}
-                          onClick={(e) => {
-                            if (act.url && !/^https?:\/\//i.test(act.url)) {
-                              e.preventDefault();
-                              visitUrl(act.url);
-                            }
-                            if (act.close) {
-                              setDismissedToasts((prev) =>
-                                prev.includes(toast.id) ? prev : [...prev, toast.id],
-                              );
-                            }
-                          }}
-                        >
-                          {act.label}
-                        </a>
-                      ))}
+                      <NotificationActions
+                        actions={toast.actions}
+                        onNavigate={visitUrl}
+                        onClose={() => dismissToast(toast.id)}
+                      />
                     </div>
                   )}
                 </div>
@@ -1219,11 +1065,7 @@ export function PanelLayout({
                   type="button"
                   className="fg-ac-btn fg-icon-btn fg-btn-xs"
                   aria-label="Dismiss notification"
-                  onClick={() =>
-                    setDismissedToasts((prev) =>
-                      prev.includes(toast.id) ? prev : [...prev, toast.id],
-                    )
-                  }
+                  onClick={() => dismissToast(toast.id)}
                 >
                   <FilagoIcon name="heroicon-o-x-mark" size={14} />
                 </button>
