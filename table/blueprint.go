@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -185,10 +186,7 @@ func (bp *Blueprint) NormalizePerPage(n int) int {
 		if n <= 0 {
 			return 25
 		}
-		if n > 500 {
-			return 500
-		}
-		return n
+		return min(n, 500)
 	}
 	if n <= 0 {
 		if bp.perPage > 0 {
@@ -196,19 +194,14 @@ func (bp *Blueprint) NormalizePerPage(n int) int {
 		}
 		return 25
 	}
-	max := bp.perPage
+	limit := bp.perPage
 	for _, opt := range bp.perPageOptions {
-		if opt > max {
-			max = opt
-		}
+		limit = max(limit, opt)
 	}
-	if max <= 0 || max > 500 {
-		max = 500
+	if limit <= 0 {
+		limit = 500
 	}
-	if n > max {
-		return max
-	}
-	return n
+	return min(n, limit, 500)
 }
 
 // AggregateRequests collects all column summary aggregate requests defined on this table.
@@ -311,13 +304,22 @@ func (b *Builder[T]) BulkActions(actions ...wire.ActionDescriptor) *Builder[T] {
 	return b
 }
 
+// typedRecord returns record as a T when it is a T or a non-nil *T.
+func typedRecord[T any](record any) (T, bool) {
+	if typed, ok := record.(T); ok {
+		return typed, true
+	}
+	if ptr, ok := record.(*T); ok && ptr != nil {
+		return *ptr, true
+	}
+	var zero T
+	return zero, false
+}
+
 func (b *Builder[T]) RowActions(fn func(ctx context.Context, record T, key string) []wire.ActionDescriptor) *Builder[T] {
 	b.bp.rowActions = func(ctx context.Context, record any, key string) []wire.ActionDescriptor {
-		if typed, ok := record.(T); ok {
+		if typed, ok := typedRecord[T](record); ok {
 			return fn(ctx, typed, key)
-		}
-		if ptr, ok := record.(*T); ok && ptr != nil {
-			return fn(ctx, *ptr, key)
 		}
 		return nil
 	}
@@ -357,11 +359,8 @@ func (b *Builder[T]) RecordURL(fn func(ctx context.Context, record T, key string
 		return b
 	}
 	b.bp.recordURL = func(ctx context.Context, record any, key string) string {
-		if typed, ok := record.(T); ok {
+		if typed, ok := typedRecord[T](record); ok {
 			return fn(ctx, typed, key)
-		}
-		if ptr, ok := record.(*T); ok && ptr != nil {
-			return fn(ctx, *ptr, key)
 		}
 		return ""
 	}
@@ -375,11 +374,8 @@ func (b *Builder[T]) RecordClasses(fn func(record T) string) *Builder[T] {
 		return b
 	}
 	b.bp.recordClasses = func(_ context.Context, record any, _ string) string {
-		if typed, ok := record.(T); ok {
+		if typed, ok := typedRecord[T](record); ok {
 			return fn(typed)
-		}
-		if ptr, ok := record.(*T); ok && ptr != nil {
-			return fn(*ptr)
 		}
 		return ""
 	}
@@ -400,51 +396,31 @@ func (b *Builder[T]) Poll(interval string) *Builder[T] {
 
 // Striped toggles alternating zebra row striping.
 func (b *Builder[T]) Striped(v ...bool) *Builder[T] {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	b.bp.striped = val
+	b.bp.striped = optional.Bool(v)
 	return b
 }
 
 // DeferFilters defers filter submission until the user explicitly clicks Apply.
 func (b *Builder[T]) DeferFilters(v ...bool) *Builder[T] {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	b.bp.deferFilters = val
+	b.bp.deferFilters = optional.Bool(v)
 	return b
 }
 
 // SelectAllAcrossPages enables selecting all matching records across every page for bulk actions.
 func (b *Builder[T]) SelectAllAcrossPages(v ...bool) *Builder[T] {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	b.bp.selectAllAcrossPages = val
+	b.bp.selectAllAcrossPages = optional.Bool(v)
 	return b
 }
 
 // DeselectAfterBulk clears row selection checkboxes after a bulk action completes.
 func (b *Builder[T]) DeselectAfterBulk(v ...bool) *Builder[T] {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	b.bp.deselectAfterBulk = val
+	b.bp.deselectAfterBulk = optional.Bool(v)
 	return b
 }
 
 // ReorderableColumns allows users to reorder visible table columns in the column manager UI.
 func (b *Builder[T]) ReorderableColumns(v ...bool) *Builder[T] {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	b.bp.reorderableColumns = val
+	b.bp.reorderableColumns = optional.Bool(v)
 	return b
 }
 
@@ -482,20 +458,12 @@ func (b *Builder[T]) PaginationMode(mode string) *Builder[T] {
 }
 
 func (b *Builder[T]) PersistSession(enabled ...bool) *Builder[T] {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	b.bp.persistSession = v
+	b.bp.persistSession = optional.Bool(enabled)
 	return b
 }
 
 func (b *Builder[T]) DeferLoading(enabled ...bool) *Builder[T] {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	b.bp.deferLoading = v
+	b.bp.deferLoading = optional.Bool(enabled)
 	return b
 }
 
@@ -594,9 +562,6 @@ func (bp *Blueprint) BuildQuerySpec(params RequestParams) (data.QuerySpec, *wire
 		WithCounts:     withCounts,
 		WithAggregates: withAggregates,
 	}
-	if spec.PerPage <= 0 {
-		spec.PerPage = bp.perPage
-	}
 	if spec.Page <= 0 {
 		spec.Page = 1
 	}
@@ -647,7 +612,7 @@ func (bp *Blueprint) BuildQuerySpec(params RequestParams) (data.QuerySpec, *wire
 			}
 			continue
 		}
-		clauses, inds := f.compileAll(rawVal, bp)
+		clauses, inds := f.compileAll(rawVal)
 		if len(clauses) > 0 {
 			spec.Filters = append(spec.Filters, clauses...)
 			activeFilters[f.key] = rawVal
