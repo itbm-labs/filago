@@ -2,9 +2,9 @@ package schema
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
+	"github.com/itbm-labs/filago/internal/message"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -46,11 +46,7 @@ func (ec *EvalContext) T(key, fallback string, params map[string]any) string {
 			return translated
 		}
 	}
-	out := fallback
-	for k, v := range params {
-		out = strings.ReplaceAll(out, ":"+k, fmt.Sprint(v))
-	}
-	return out
+	return message.Format(fallback, params)
 }
 
 // NewEvalContext initializes a per-request EvalContext with non-nil maps.
@@ -64,6 +60,26 @@ func NewEvalContext(ctx context.Context) *EvalContext {
 		Dirty:     make(map[string]struct{}),
 		Mutations: make(map[string]any),
 	}
+}
+
+// itemContext returns a child EvalContext for one repeater, builder, or infolist item
+// held in the container at containerPath.
+func (ec *EvalContext) itemContext(state map[string]any, containerPath string) *EvalContext {
+	child := NewEvalContext(ec.Ctx)
+	child.Operation = ec.Operation
+	child.PanelID = ec.PanelID
+	child.TenantID = ec.TenantID
+	child.UserID = ec.UserID
+	child.RecordKey = ec.RecordKey
+	child.Locale = ec.Locale
+	child.Record = ec.Record
+	child.UploadStager = ec.UploadStager
+	child.Translate = ec.Translate
+	child.LoadRelationshipOptions = ec.LoadRelationshipOptions
+	child.Parent = ec
+	child.itemContainerPath = containerPath
+	child.State = state
+	return child
 }
 
 func (ec *EvalContext) resolveRelative(path string) (*EvalContext, string, bool) {

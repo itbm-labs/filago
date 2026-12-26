@@ -3,15 +3,16 @@ package table
 import (
 	"context"
 	"fmt"
-	"math"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
 	"go.laravel.com/storage"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/naming"
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -68,21 +69,10 @@ func newColumn(kind, key string) *Column {
 	return &Column{
 		key:        key,
 		kind:       kind,
-		label:      humanizeKey(key),
+		label:      naming.HumanizePath(key),
 		toggleable: true,
 		props:      make(map[string]any),
 	}
-}
-
-func humanizeKey(key string) string {
-	parts := strings.Split(key, ".")
-	words := strings.Split(parts[len(parts)-1], "_")
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 func (c *Column) Key() string            { return c.key }
@@ -196,9 +186,6 @@ func (c *Column) Money(symbol string, divideBy float64) *Column {
 		divideBy = 100
 	}
 	c.formatFn = func(_ any, val any) string {
-		if val == nil {
-			return ""
-		}
 		return formatMoney(symbol, val, divideBy)
 	}
 	return c
@@ -209,19 +196,14 @@ func (c *Column) DateTime(layout string) *Column {
 		layout = "02 Jan 2006 15:04"
 	}
 	c.formatFn = func(_ any, val any) string {
-		switch t := val.(type) {
-		case time.Time:
-			if t.IsZero() {
-				return ""
-			}
+		if t, ok := convert.Time(val); ok {
 			return t.Format(layout)
-		case *time.Time:
-			if t == nil || t.IsZero() {
-				return ""
-			}
-			return t.Format(layout)
+		}
+		switch val.(type) {
+		case time.Time, *time.Time:
+			return ""
 		default:
-			return fmt.Sprint(val)
+			return convert.Display(val)
 		}
 	}
 	return c
@@ -294,7 +276,7 @@ func (c *Column) Words(n int) *Column {
 func (c *Column) Since() *Column {
 	c.props["since"] = true
 	c.formatFn = func(_ any, val any) string {
-		t, ok := parseCellTime(val)
+		t, ok := convert.Time(val)
 		if !ok {
 			if isEmptyCellValue(val) {
 				return ""
@@ -331,7 +313,10 @@ func (c *Column) Numeric(decimals int) *Column {
 		if isEmptyCellValue(val) {
 			return ""
 		}
-		return formatNumeric(val, decimals)
+		if n, ok := convert.Float(val); ok {
+			return convert.FormatNumber(n, decimals)
+		}
+		return convert.Display(val)
 	}
 	return c
 }
@@ -373,10 +358,7 @@ func (c *Column) Suffix(s string) *Column {
 }
 
 func (c *Column) OpenURLInNewTab(v ...bool) *Column {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
+	val := optional.Bool(v)
 	c.openURLInNewTab = val
 	if val {
 		c.props["open_in_new_tab"] = true
@@ -458,20 +440,12 @@ func (c *Column) Disk(d string) *Column {
 // --- Layout Column Modifiers ---
 
 func (c *Column) Collapsible(v ...bool) *Column {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	c.props["collapsible"] = val
+	c.props["collapsible"] = optional.Bool(v)
 	return c
 }
 
 func (c *Column) Collapsed(v ...bool) *Column {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	c.props["collapsed"] = val
+	c.props["collapsed"] = optional.Bool(v)
 	return c
 }
 
@@ -486,11 +460,7 @@ func (c *Column) Space(n int) *Column {
 }
 
 func (c *Column) Grow(v ...bool) *Column {
-	val := true
-	if len(v) > 0 {
-		val = v[0]
-	}
-	c.props["grow"] = val
+	c.props["grow"] = optional.Bool(v)
 	return c
 }
 
@@ -865,32 +835,6 @@ func extractCellList(val any, sep string) ([]string, bool) {
 	return nil, false
 }
 
-func parseCellTime(val any) (time.Time, bool) {
-	switch t := val.(type) {
-	case time.Time:
-		if t.IsZero() {
-			return time.Time{}, false
-		}
-		return t, true
-	case *time.Time:
-		if t == nil || t.IsZero() {
-			return time.Time{}, false
-		}
-		return *t, true
-	case string:
-		s := strings.TrimSpace(t)
-		if s == "" {
-			return time.Time{}, false
-		}
-		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
-			if parsed, err := time.Parse(layout, s); err == nil {
-				return parsed, true
-			}
-		}
-	}
-	return time.Time{}, false
-}
-
 func formatSince(t time.Time, now time.Time) string {
 	diff := now.Sub(t)
 	future := false
@@ -928,55 +872,6 @@ func formatSince(t time.Time, now time.Time) string {
 		return "in " + label
 	}
 	return label + " ago"
-}
-
-func formatNumeric(val any, decimals int) string {
-	var f float64
-	switch n := val.(type) {
-	case float64:
-		f = n
-	case float32:
-		f = float64(n)
-	case int:
-		f = float64(n)
-	case int8:
-		f = float64(n)
-	case int16:
-		f = float64(n)
-	case int32:
-		f = float64(n)
-	case int64:
-		f = float64(n)
-	case uint:
-		f = float64(n)
-	case uint8:
-		f = float64(n)
-	case uint16:
-		f = float64(n)
-	case uint32:
-		f = float64(n)
-	case uint64:
-		f = float64(n)
-	default:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(val)), 64)
-		if err != nil {
-			return fmt.Sprint(val)
-		}
-		f = parsed
-	}
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return fmt.Sprint(val)
-	}
-	neg := f < 0
-	if neg {
-		f = -f
-	}
-	raw := fmt.Sprintf("%.*f", decimals, f)
-	formatted := formatCommas(raw)
-	if neg && strings.Trim(raw, "0.") != "" {
-		return "-" + formatted
-	}
-	return formatted
 }
 
 // --- Display Column Constructors ---

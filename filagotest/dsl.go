@@ -3,9 +3,11 @@ package filagotest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,95 +75,49 @@ func (h *Harness) visitResourceWithQuery(slug string, q url.Values) *webtest.Res
 // CallAction mounts and submits a header Action on a Resource's Index page in one call.
 func (h *Harness) CallAction(slug, actionName string, formData map[string]any) *webtest.Response {
 	h.t.Helper()
-	idx := h.VisitResource(slug)
-	if idx.Status != http.StatusOK {
-		return idx
-	}
-	tok := TableToken(h.t, idx)
-	stack := []wire.MountFrame{{Action: actionName}}
-	mounted := h.MountAction(wire.ActionMountRequest{
-		ContextToken: tok,
-		MountStack:   stack,
-	})
-	if mounted.Status != http.StatusOK {
-		return mounted
-	}
-	mResp := mounted.JSON[wire.ActionMountResponse]()
-	state := mergeStateMaps(mountedInitialState(mResp), formData)
-	return h.SubmitAction(wire.ActionSubmitRequest{
-		ActionToken: mResp.ActionToken,
-		MountStack:  stack,
-		State:       state,
-	})
+	return h.callAction(slug, wire.MountFrame{Action: actionName}, nil, formData)
 }
 
 // CallTableAction mounts and submits a row Action on a Resource's Index table in one call.
 func (h *Harness) CallTableAction(slug, actionName, recordKey string, formData map[string]any) *webtest.Response {
 	h.t.Helper()
-	idx := h.VisitResource(slug)
-	if idx.Status != http.StatusOK {
-		return idx
-	}
-	tok := TableToken(h.t, idx)
-	stack := []wire.MountFrame{{Action: actionName, RecordKey: recordKey}}
-	mounted := h.MountAction(wire.ActionMountRequest{
-		ContextToken: tok,
-		MountStack:   stack,
-	})
-	if mounted.Status != http.StatusOK {
-		return mounted
-	}
-	mResp := mounted.JSON[wire.ActionMountResponse]()
-	state := mergeStateMaps(mountedInitialState(mResp), formData)
-	return h.SubmitAction(wire.ActionSubmitRequest{
-		ActionToken: mResp.ActionToken,
-		MountStack:  stack,
-		State:       state,
-	})
+	return h.callAction(slug, wire.MountFrame{Action: actionName, RecordKey: recordKey}, nil, formData)
 }
 
 // CallBulkAction mounts and submits a bulk Action targeting keys on a Resource's Index table.
 func (h *Harness) CallBulkAction(slug, actionName string, keys []string, formData map[string]any) *webtest.Response {
 	h.t.Helper()
-	idx := h.VisitResource(slug)
-	if idx.Status != http.StatusOK {
-		return idx
+	return h.callAction(slug, wire.MountFrame{Action: actionName}, keys, formData)
+}
+
+// callAction visits the Index page for its table token, then mounts and submits frame.
+// It returns the first response that is not 200 OK.
+func (h *Harness) callAction(slug string, frame wire.MountFrame, bulkKeys []string, formData map[string]any) *webtest.Response {
+	h.t.Helper()
+	index := h.VisitResource(slug)
+	if index.Status != http.StatusOK {
+		return index
 	}
-	tok := TableToken(h.t, idx)
-	stack := []wire.MountFrame{{Action: actionName}}
+	stack := []wire.MountFrame{frame}
 	mounted := h.MountAction(wire.ActionMountRequest{
-		ContextToken: tok,
+		ContextToken: TableToken(h.t, index),
 		MountStack:   stack,
 	})
 	if mounted.Status != http.StatusOK {
 		return mounted
 	}
-	mResp := mounted.JSON[wire.ActionMountResponse]()
-	state := mergeStateMaps(mountedInitialState(mResp), formData)
+	resp := mounted.JSON[wire.ActionMountResponse]()
+	state := make(map[string]any)
+	if resp.Schema != nil {
+		maps.Copy(state, resp.Schema.State)
+	}
+	maps.Copy(state, formData)
 	return h.SubmitAction(wire.ActionSubmitRequest{
-		ActionToken:    mResp.ActionToken,
+		ActionToken:    resp.ActionToken,
 		MountStack:     stack,
 		State:          state,
-		BulkRecordKeys: keys,
+		BulkRecordKeys: bulkKeys,
 	})
-}
-
-func mountedInitialState(m wire.ActionMountResponse) map[string]any {
-	if m.Schema != nil {
-		return m.Schema.State
-	}
-	return nil
-}
-
-func mergeStateMaps(base, override map[string]any) map[string]any {
-	out := make(map[string]any, len(base)+len(override))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range override {
-		out[k] = v
-	}
-	return out
 }
 
 // --- Filament-Style Form & Table Assertions ---
@@ -185,18 +141,11 @@ func AssertFormSet(t testing.TB, res *webtest.Response, expected map[string]any)
 // AssertFormHasErrors asserts that res is a 422 response containing validation errors for all paths.
 func AssertFormHasErrors(t testing.TB, res *webtest.Response, paths ...string) {
 	t.Helper()
-	if res.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("filagotest: expected 422 Unprocessable Entity, got %d (%s)", res.Status, res.Body)
-	}
-	body := res.JSON[map[string]any]()
-	errs, ok := body["errors"].(map[string]any)
-	if !ok {
-		t.Fatalf("filagotest: expected errors map in response: %s", res.Body)
-	}
 	for _, p := range paths {
-		if _, has := errs[p]; !has {
-			t.Fatalf("filagotest: expected validation error on %q, got %v", p, errs)
-		}
+		AssertValidationError(t, res, p)
+	}
+	if len(paths) == 0 && res.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("filagotest: expected 422 Unprocessable Entity, got %d (%s)", res.Status, res.Body)
 	}
 }
 
@@ -216,13 +165,10 @@ func AssertCanSeeTableRecords(t testing.TB, res *webtest.Response, keys ...strin
 	t.Helper()
 	res.AssertOK()
 	tbl := res.Prop[wire.TablePayload]("table")
-	present := make(map[string]struct{}, len(tbl.Rows))
-	for _, row := range tbl.Rows {
-		present[row.Key] = struct{}{}
-	}
+	visible := rowKeys(tbl.Rows)
 	for _, k := range keys {
-		if _, ok := present[k]; !ok {
-			t.Fatalf("filagotest: expected to see table record %q, visible keys=%v", k, rowKeys(tbl.Rows))
+		if !slices.Contains(visible, k) {
+			t.Fatalf("filagotest: expected to see table record %q, visible keys=%v", k, visible)
 		}
 	}
 }
@@ -232,13 +178,10 @@ func AssertCanNotSeeTableRecords(t testing.TB, res *webtest.Response, keys ...st
 	t.Helper()
 	res.AssertOK()
 	tbl := res.Prop[wire.TablePayload]("table")
-	present := make(map[string]struct{}, len(tbl.Rows))
-	for _, row := range tbl.Rows {
-		present[row.Key] = struct{}{}
-	}
+	visible := rowKeys(tbl.Rows)
 	for _, k := range keys {
-		if _, ok := present[k]; ok {
-			t.Fatalf("filagotest: expected NOT to see table record %q, visible keys=%v", k, rowKeys(tbl.Rows))
+		if slices.Contains(visible, k) {
+			t.Fatalf("filagotest: expected NOT to see table record %q, visible keys=%v", k, visible)
 		}
 	}
 }

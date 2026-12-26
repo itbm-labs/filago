@@ -15,4 +15,4 @@ This `docs/` directory ships directly inside the `github.com/itbm-labs/filago` G
 8. [Widgets, Dashboards & Notifications](widgets-notifications.md) — Concurrent Widgets (`StatsOverview`, `Chart`, `TableWidget`, `Custom`), `inertia.Defer` + `inertia.LiveOn`, Dashboard Filters & Actions, Flash/Database/Reverb Notifications, and migrations.
 9. [Multi-Tenancy, Clusters, Plugins & Frontend Extensibility](multi-tenancy-plugins.md) — `TenantProvider` (path-slug, subdomain, registration, profile, billing), Clusters, Plugins, Render Hooks, `createFilagoReactApp`, dynamic themes, RTL/i18n, and Standalone render helpers.
 10. [CLI Generators & Testing (`filagotest`)](cli-and-testing.md) — All `make:filago-*` commands, `filago:prune-tmp-uploads`, and writing race-tested `filagotest` suites (`WithSQLite`, auth, wizards, relations, uploads).
-11. [FilamentPHP v5.x Parity Matrix](parity-matrix.md) — Complete capability mapping between FilamentPHP v5.x and Filago.
+11. [FilamentPHP v5.x Parity Matrix](capabilities.md) — Complete capability mapping between FilamentPHP v5.x and Filago.

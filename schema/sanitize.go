@@ -3,6 +3,7 @@ package schema
 import (
 	"bytes"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -104,7 +105,7 @@ func SanitizeHTML(raw string) string {
 			buf.WriteByte('<')
 			buf.WriteString(tag)
 
-			hasRel := false
+			rel := ""
 			targetBlank := false
 			for hasAttr {
 				keyBytes, valBytes, more := z.TagAttr()
@@ -129,7 +130,8 @@ func SanitizeHTML(raw string) string {
 					}
 				}
 				if key == "rel" {
-					hasRel = true
+					rel = val
+					continue
 				}
 				buf.WriteByte(' ')
 				buf.WriteString(key)
@@ -137,8 +139,13 @@ func SanitizeHTML(raw string) string {
 				buf.WriteString(html.EscapeString(val))
 				buf.WriteByte('"')
 			}
-			if tag == "a" && targetBlank && !hasRel {
-				buf.WriteString(` rel="noopener noreferrer"`)
+			if tag == "a" && targetBlank {
+				rel = withRelTokens(rel, "noopener", "noreferrer")
+			}
+			if rel != "" {
+				buf.WriteString(` rel="`)
+				buf.WriteString(html.EscapeString(rel))
+				buf.WriteByte('"')
 			}
 
 			if tt == html.SelfClosingTagToken || tag == "br" || tag == "hr" || tag == "img" {
@@ -186,4 +193,15 @@ func isSafeURL(raw string) bool {
 	default:
 		return false
 	}
+}
+
+// withRelTokens adds each missing token to a space-separated rel attribute value.
+func withRelTokens(rel string, tokens ...string) string {
+	have := strings.Fields(rel)
+	for _, token := range tokens {
+		if !slices.ContainsFunc(have, func(h string) bool { return strings.EqualFold(h, token) }) {
+			have = append(have, token)
+		}
+	}
+	return strings.Join(have, " ")
 }

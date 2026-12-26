@@ -862,3 +862,44 @@ func TestColumnFormattersAndImageHelpers(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDateRangeFilterIncludesTheWholeLastDay(t *testing.T) {
+	type event struct {
+		ID string    `json:"id"`
+		At time.Time `json:"at"`
+	}
+	repo := data.NewMemoryRepository(data.MemoryConfig[event]{},
+		event{ID: "before", At: time.Date(2026, 2, 27, 23, 0, 0, 0, time.UTC)},
+		event{ID: "last-day", At: time.Date(2026, 2, 28, 18, 30, 0, 0, time.UTC)},
+		event{ID: "after", At: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
+	)
+	bp := table.NewBuilder[event]("events").
+		Columns(table.TextColumn("id")).
+		Filters(table.DateRangeFilter("at", "at")).
+		Build()
+	res, err := table.Execute(context.Background(), bp, repo, table.RequestParams{
+		Filters: map[string]any{"at": map[string]any{"from": "2026-02-28", "until": "2026-02-28"}},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0].Key != "last-day" {
+		t.Fatalf("expected only the record on the last day, got %+v", res.Rows)
+	}
+}
+
+func TestSummariesOfNoRowsAreEmpty(t *testing.T) {
+	repo := data.NewMemoryRepository(data.MemoryConfig[orderRecord]{})
+	bp := table.NewBuilder[orderRecord]("orders").
+		Columns(table.TextColumn("total_cents").Summarize(table.Average().Money("$", 100), table.Range())).
+		Build()
+	res, err := table.Execute(context.Background(), bp, repo, table.RequestParams{})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	for _, item := range res.Summaries["total_cents"] {
+		if strings.Contains(item.Formatted, "nil") {
+			t.Fatalf("summary exposes a nil value: %+v", item)
+		}
+	}
+}

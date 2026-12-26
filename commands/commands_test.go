@@ -73,3 +73,44 @@ func TestAllFilagoGeneratorsAndPruneCommand(t *testing.T) {
 	pruneRes.AssertSuccessful()
 	pruneRes.AssertErrorOutputContains("Pruned 1 abandoned temporary upload(s).")
 }
+
+func TestGeneratorsUseFlagsAndNames(t *testing.T) {
+	dir := t.TempDir()
+	client := laraveltest.New(t, laravel.Options{
+		Config:   laraveltest.Config(),
+		Commands: commands.All(nil),
+	})
+
+	cases := []struct {
+		line string
+		file string
+		want []string
+	}{
+		{"make:filago-resource Category", "category_resource.go", []string{`return "categories"`}},
+		{"make:filago-page BillingPlans", "billing_plans_page.go", []string{`"billing-plans", "Billing Plans"`}},
+		{
+			"make:filago-relation --parent=Order --child=LineItem OrderItems", "order_items_relation.go",
+			[]string{"NewOrderItemsRelationManager(repo data.Repository[LineItem]", "RelationManager[Order, LineItem]", `"Order Items"`},
+		},
+		{
+			"make:filago-relation --child=Tag OrderTags", "order_tags_relation.go",
+			[]string{"NewOrderTagsRelationManager[Parent any](repo data.Repository[Tag]"},
+		},
+		{`make:filago-user --name='Sam "Q" Lee' Owner`, "owner.go", []string{`"Sam \"Q\" Lee"`}},
+	}
+	for _, tc := range cases {
+		command, rest, _ := strings.Cut(tc.line, " ")
+		client.Command(command + " --dir=" + dir + " " + rest).AssertSuccessful()
+		content, err := os.ReadFile(filepath.Join(dir, tc.file))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.line, err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(string(content), want) {
+				t.Errorf("%s: expected %q in:\n%s", tc.line, want, content)
+			}
+		}
+	}
+
+	client.Command("make:filago-widget --dir=" + dir + " --type=chrat Revenue").AssertFailed()
+}

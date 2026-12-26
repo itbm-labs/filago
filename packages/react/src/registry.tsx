@@ -125,12 +125,11 @@ export function useFilagoRegistry(): FilagoAppRegistry {
 }
 
 /**
- * Returns the active SPA FilagoRouter configured on the registry (falling back
- * to `createDefaultRouter` when no Inertia v3 router was injected).
+ * Returns the active SPA FilagoRouter of the registry. createFilagoApp uses
+ * `createDefaultRouter` when no Inertia v3 router was injected.
  */
 export function useFilagoRouter(): FilagoRouter {
-  const registry = useFilagoRegistry();
-  return registry.router ?? createDefaultRouter();
+  return useFilagoRegistry().router;
 }
 
 /**

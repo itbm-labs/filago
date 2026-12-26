@@ -38,6 +38,10 @@ func TestTOTPRFC6238AndSkew(t *testing.T) {
 		t.Fatalf("unexpected provisioning URI: %s", uri)
 	}
 
+	if !strings.Contains(uri, "issuer=Acme%20Ops") {
+		t.Fatalf("expected spaces in the issuer to be percent-encoded: %s", uri)
+	}
+
 	now := time.Date(2026, 12, 4, 15, 0, 15, 0, time.UTC)
 	validCode, err := security.GenerateTOTP(secret, now, cfg)
 	if err != nil {

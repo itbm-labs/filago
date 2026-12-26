@@ -63,7 +63,7 @@ repo := laravelgo.New(laravelgo.Config[Order]{
     KeyOf:            func(o Order) string { return strconv.FormatInt(o.ID, 10) },
     TenantColumn:     "tenant_id",
     SoftDeleteColumn: "deleted_at",
-    AllowedColumns:   []string{"id", "number", "status", "total_cents"},
+    AllowedColumns:   map[string]struct{}{"id": {}, "number": {}, "status": {}, "total_cents": {}},
     SearchColumns:    []string{"number", "status"},
     TabScopes: map[string]func(*model.Builder[Order]) *model.Builder[Order]{
         "unpaid": func(q *model.Builder[Order]) *model.Builder[Order] { return q.WhereEq("status", "pending") },
@@ -120,4 +120,4 @@ relRepo := laravelgo.NewRelated[Order, LineItem](laravelgo.RelatedConfig[Order, 
 ## Frontend (`@filago/core` & `@filago/react`)
 
 - `@filago/core`: `createFilagoEndpoints`, `csrfHeaders`, `FilagoRouter`, `createDefaultRouter`, `SchemaEvaluatorClient`, `validateWizardStep`, `ActionStackClient` (`patchLayer`), `mutateTableCell`, `reorderTableRows`, `stageUpload`, `deleteStagedUpload`, `subscribeFilagoReverb`, `subscribeChannelEvents`, `safeParseJson`, `extractErrorMessage`, `formatHttpError`.
-- `@filago/react`: `createFilagoReactApp({ fields, entries, columns, widgets, pages, icons, hooks, router })`, `FilagoProvider`, `useFilagoRegistry`, `useFilagoRouter`, `useRegisterUnsavedChanges`, `FilagoIcon`, `RenderHookSlot`, `DateCalendarField`, `TableSelectField`, `QueryBuilderInput`, `buildThemeVariables`, `translateUI`, `useFocusTrap`, `useOutsideClick`, `useDetailsOutsideClose`, `sanitizeHtml`, `safeExtraAttributes`, stylesheets (`@filago/react/styles.css` & `@filago/react/theme.css`), plus all 8 built-in pages (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth`, `Filago/Profile`, `Filago/TenantForm`, `Filago/CustomPage`).
+- `@filago/react`: `createFilagoReactApp({ fields, entries, columns, widgets, pages, icons, hooks, router })`, `FilagoProvider`, `useFilagoRegistry`, `useFilagoRouter`, `useRegisterUnsavedChanges`, `FilagoIcon`, `RenderHookSlot`, `DateCalendarField`, `TableSelectField`, `QueryBuilderInput`, `buildThemeVariables`, `translateUI`, `useFocusTrap`, `useEscapeKey`, `useOutsideClick`, `useDetailsOutsideClose`, `sanitizeHtml`, `safeExtraAttributes`, stylesheets (`@filago/react/styles.css` & `@filago/react/theme.css`), plus all 8 built-in pages (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth`, `Filago/Profile`, `Filago/TenantForm`, `Filago/CustomPage`).

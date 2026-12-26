@@ -182,9 +182,8 @@ func (r *OrderResource) Table(b *table.Builder[Order]) *table.Blueprint {
 		Filters(
 			table.SelectFilter("status", schema.OptionsFromEnums(StatusPending, StatusPaid, StatusRefunded)...),
 		).
-		RowActions(func(_ context.Context, _ Order, key string) []wire.ActionDescriptor {
+		RowActions(func(_ context.Context, _ Order, _ string) []wire.ActionDescriptor {
 			return []wire.ActionDescriptor{
-				{Name: "view", Label: "View", URL: "/admin/orders/" + key, OpensModal: false},
 				{Name: "refund", Label: "Refund", Color: "danger", OpensModal: true},
 			}
 		}).

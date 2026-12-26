@@ -10,10 +10,18 @@ import type {
 } from '@filago/core';
 import { useFilagoRegistry, useFilagoRouter } from '../registry.js';
 import { FilagoIcon } from '../components/Icon.js';
-import { useDetailsOutsideClose, useFocusTrap, useOutsideClick } from '../utils/a11y.js';
+import { ActionButton } from '../components/ActionButton.js';
+import { Badge, CopyButton, SpaLink } from '../components/primitives.js';
 import {
-  copyTextToClipboard,
-  parsePollIntervalMs,
+  useDetailsOutsideClose,
+  useEscapeKey,
+  useFocusTrap,
+  useOutsideClick,
+} from '../utils/a11y.js';
+import { usePolling } from '../utils/hooks.js';
+import {
+  fontWeightValue,
+  moveItem,
   renderSafeMarkdown,
   resolveResponsiveCount,
   semanticColorText,
@@ -88,32 +96,6 @@ function collectToggleableColumns(cols: TableColumn[]): TableColumn[] {
   return out;
 }
 
-function CellCopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className="fg-ac-btn fg-icon-btn fg-btn-xs"
-      aria-label={copied ? 'Copied' : 'Copy value'}
-      title={copied ? 'Copied!' : 'Copy'}
-      onClick={(e) => {
-        e.stopPropagation();
-        void copyTextToClipboard(text).then((ok) => {
-          if (ok) {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1400);
-          }
-        });
-      }}
-    >
-      <FilagoIcon
-        name={copied ? 'heroicon-o-clipboard-document-check' : 'heroicon-o-clipboard'}
-        size={13}
-      />
-    </button>
-  );
-}
-
 function InlineTextCell({
   label,
   recordKey,
@@ -126,6 +108,7 @@ function InlineTextCell({
   onCommit: (next: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
+  const discardRef = useRef(false);
 
   // Sync controlled draft whenever authoritative cell value changes (including rollback!)
   useEffect(() => {
@@ -141,15 +124,17 @@ function InlineTextCell({
       onClick={(e) => e.stopPropagation()}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
-        if (draft !== value) onCommit(draft);
+        if (discardRef.current) setDraft(value);
+        else if (draft !== value) onCommit(draft);
+        discardRef.current = false;
       }}
       onKeyDown={(e) => {
+        // Blur commits the draft, unless Escape discards it.
         if (e.key === 'Enter') {
           e.preventDefault();
-          if (draft !== value) onCommit(draft);
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
-          setDraft(value);
+          discardRef.current = true;
           e.currentTarget.blur();
         }
       }}
@@ -157,7 +142,7 @@ function InlineTextCell({
   );
 }
 
-function ActionButtonOrGroup({
+function TableAction({
   action,
   recordKey,
   bulkKeys,
@@ -175,11 +160,6 @@ function ActionButtonOrGroup({
   onNavigate: (url: string) => void;
 }) {
   const trigger = (act: ActionDescriptor) => {
-    if (act.disabled) return;
-    if (act.url && !act.opens_modal) {
-      onNavigate(act.url);
-      return;
-    }
     onActionClick?.(
       act,
       { action: act.name, ...(recordKey ? { record_key: recordKey } : {}) },
@@ -188,147 +168,13 @@ function ActionButtonOrGroup({
     );
   };
 
-  const detailsRef = useRef<HTMLDetailsElement>(null);
-
-  useEffect(() => {
-    if (!action.group || action.group.length === 0) return;
-    const onDocClick = (e: MouseEvent) => {
-      const el = detailsRef.current;
-      if (el && el.open && !el.contains(e.target as Node)) {
-        el.open = false;
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      const el = detailsRef.current;
-      if (e.key === 'Escape' && el && el.open) {
-        el.open = false;
-      }
-    };
-    document.addEventListener('click', onDocClick);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('click', onDocClick);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [action.group]);
-
-  const closeMenu = () => {
-    if (detailsRef.current) detailsRef.current.open = false;
-  };
-
-  if (action.group && action.group.length > 0) {
-    return (
-      <details ref={detailsRef} className="fg-dropdown" onClick={(e) => e.stopPropagation()}>
-        <summary
-          className="fg-ac-btn fg-btn-xs"
-          data-color={action.color}
-          aria-label={action.a11y_label ?? action.label}
-        >
-          <FilagoIcon name={action.icon || 'heroicon-m-ellipsis-vertical'} size={15} />
-          {action.label && <span>{action.label}</span>}
-          {action.badge && (
-            <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
-              {action.badge}
-            </span>
-          )}
-        </summary>
-        <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
-          {action.group.map((sub) =>
-            sub.url && !sub.opens_modal && !sub.disabled ? (
-              <a
-                key={sub.name}
-                href={sub.url}
-                className="fg-dropdown-item"
-                data-color={sub.color}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  closeMenu();
-                  onNavigate(sub.url!);
-                }}
-              >
-                {sub.icon && <FilagoIcon name={sub.icon} size={15} />}
-                <span>{sub.label}</span>
-                {sub.badge && (
-                  <span className="fg-ta-badge" data-color={sub.badge_color ?? 'primary'}>
-                    {sub.badge}
-                  </span>
-                )}
-              </a>
-            ) : (
-              <button
-                key={sub.name}
-                type="button"
-                className="fg-dropdown-item"
-                data-color={sub.color}
-                disabled={sub.disabled}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenu();
-                  trigger(sub);
-                }}
-              >
-                {sub.icon && <FilagoIcon name={sub.icon} size={15} />}
-                <span>{sub.label}</span>
-                {sub.badge && (
-                  <span className="fg-ta-badge" data-color={sub.badge_color ?? 'primary'}>
-                    {sub.badge}
-                  </span>
-                )}
-              </button>
-            ),
-          )}
-        </div>
-      </details>
-    );
-  }
-
-  if (action.url && !action.opens_modal && !action.disabled) {
-    return (
-      <a
-        href={action.url}
-        className="fg-ac-btn"
-        data-color={action.color}
-        aria-label={action.a11y_label}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
-            e.preventDefault();
-            onNavigate(action.url!);
-          }
-        }}
-      >
-        {action.icon && <FilagoIcon name={action.icon} size={15} />}
-        <span>{bulkCountLabel ? `${action.label} (${bulkCountLabel})` : action.label}</span>
-        {action.badge && (
-          <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
-            {action.badge}
-          </span>
-        )}
-      </a>
-    );
-  }
-
   return (
-    <button
-      type="button"
-      className="fg-ac-btn"
-      data-color={action.color}
-      disabled={action.disabled}
-      aria-label={action.a11y_label}
-      onClick={(e) => {
-        e.stopPropagation();
-        trigger(action);
-      }}
-    >
-      {action.icon && <FilagoIcon name={action.icon} size={15} />}
-      <span>{bulkCountLabel ? `${action.label} (${bulkCountLabel})` : action.label}</span>
-      {action.badge && (
-        <span className="fg-ta-badge" data-color={action.badge_color ?? 'primary'}>
-          {action.badge}
-        </span>
-      )}
-    </button>
+    <ActionButton
+      action={action}
+      label={bulkCountLabel ? `${action.label} (${bulkCountLabel})` : undefined}
+      onTrigger={trigger}
+      onNavigate={onNavigate}
+    />
   );
 }
 
@@ -404,18 +250,7 @@ export function TableRenderer({
   );
   useFocusTrap(filterModalRef, filterOpen && filterLayout === 'modal');
 
-  useEffect(() => {
-    if (!filterOpen || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setFilterOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [filterOpen]);
+  useEscapeKey(filterOpen, () => setFilterOpen(false));
 
   useEffect(() => {
     setOrderedRows(table.rows ?? []);
@@ -447,15 +282,7 @@ export function TableRenderer({
     });
   }, [columnKeySig]);
 
-  // Table polling support
-  useEffect(() => {
-    const ms = parsePollIntervalMs(table.poll_interval);
-    if (!ms || !onPoll) return;
-    const timer = setInterval(() => {
-      onPoll();
-    }, ms);
-    return () => clearInterval(timer);
-  }, [table.poll_interval, onPoll]);
+  usePolling(table.poll_interval, onPoll);
 
   const navigateUrl = (url: string) => {
     if (onRowNavigate) onRowNavigate(url);
@@ -521,24 +348,15 @@ export function TableRenderer({
   };
 
   const moveRow = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    if (target < 0 || target >= orderedRows.length) return;
-    const next = [...orderedRows];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
-    commitReorder(next);
+    commitReorder(moveItem(orderedRows, index, index + direction));
   };
 
   const handleRowDrop = (targetKey: string) => {
-    if (!dragKey || dragKey === targetKey) return;
-    const fromIdx = orderedRows.findIndex((r) => r.key === dragKey);
-    const toIdx = orderedRows.findIndex((r) => r.key === targetKey);
+    const from = orderedRows.findIndex((r) => r.key === dragKey);
+    const to = orderedRows.findIndex((r) => r.key === targetKey);
     setDragKey(null);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const next = [...orderedRows];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    commitReorder(next);
+    if (from < 0 || to < 0 || from === to) return;
+    commitReorder(moveItem(orderedRows, from, to));
   };
 
   const handleColumnToggle = (colKey: string, checked: boolean) => {
@@ -552,13 +370,9 @@ export function TableRenderer({
   };
 
   const moveColumn = (colKey: string, direction: -1 | 1) => {
-    const current = orderedColumns.map((c) => c.key);
-    const idx = current.indexOf(colKey);
-    const target = idx + direction;
-    if (idx < 0 || target < 0 || target >= current.length) return;
-    const next = [...current];
-    const [moved] = next.splice(idx, 1);
-    next.splice(target, 0, moved);
+    const keys = orderedColumns.map((c) => c.key);
+    const index = keys.indexOf(colKey);
+    const next = moveItem(keys, index, index + direction);
     setColumnOrder(next);
     try {
       if (typeof window !== 'undefined') {
@@ -776,9 +590,7 @@ export function TableRenderer({
             />
           ))}
           {remaining > 0 && (
-            <span className="fg-ta-badge" data-color="gray">
-              +{remaining}
-            </span>
+            <Badge color="gray">+{remaining}</Badge>
           )}
         </div>
       );
@@ -791,7 +603,7 @@ export function TableRenderer({
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }} title={safeCell.tooltip}>
           <span className="fg-color-swatch" style={{ backgroundColor: hex || 'transparent' }} />
           <span>{hex || '—'}</span>
-          {col.copyable && hex && <CellCopyButton text={hex} />}
+          {col.copyable && hex && <CopyButton text={hex} label="Copy value" />}
         </span>
       );
     }
@@ -799,9 +611,7 @@ export function TableRenderer({
     // Text column (default)
     const text = safeCell.formatted ?? String(safeCell.value ?? '');
     const items = Array.isArray(safeCell.extra?.items) ? (safeCell.extra?.items as string[]) : null;
-    const weight = typeof col.props?.weight === 'string' ? col.props.weight : undefined;
-    const fontWeight =
-      weight === 'bold' ? 700 : weight === 'semibold' ? 600 : weight === 'medium' ? 500 : undefined;
+    const fontWeight = fontWeightValue(col.props?.weight);
 
     let main: React.ReactNode;
     if (items && items.length > 0 && col.props?.bulleted) {
@@ -831,10 +641,10 @@ export function TableRenderer({
       main = <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(text) }} />;
     } else if (safeCell.badge_color || col.props?.badge) {
       main = (
-        <span className="fg-ta-badge" data-color={safeCell.badge_color ?? 'gray'}>
+        <Badge color={safeCell.badge_color ?? 'gray'}>
           {safeCell.icon && <FilagoIcon name={safeCell.icon} size={13} />}
           <span>{text}</span>
-        </span>
+        </Badge>
       );
     } else {
       main = (
@@ -847,22 +657,14 @@ export function TableRenderer({
 
     if (safeCell.url) {
       const openNew = Boolean(safeCell.open_in_new_tab || col.props?.open_in_new_tab);
-      main = (
-        <a
-          href={safeCell.url}
-          className="fg-link"
-          target={openNew ? '_blank' : undefined}
-          rel={openNew ? 'noopener noreferrer' : undefined}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (!openNew && !e.metaKey && !e.ctrlKey && e.button === 0) {
-              e.preventDefault();
-              navigateUrl(safeCell.url!);
-            }
-          }}
-        >
+      main = openNew ? (
+        <a href={safeCell.url} className="fg-link" target="_blank" rel="noopener noreferrer">
           {main}
         </a>
+      ) : (
+        <SpaLink href={safeCell.url} className="fg-link" onVisit={navigateUrl}>
+          {main}
+        </SpaLink>
       );
     }
 
@@ -888,7 +690,7 @@ export function TableRenderer({
           }}
         >
           {main}
-          {col.copyable && text && <CellCopyButton text={text} />}
+          {col.copyable && text && <CopyButton text={text} label="Copy value" />}
         </div>
         {descBelow && <small className="fg-cell-desc">{descBelow}</small>}
       </div>
@@ -909,6 +711,19 @@ export function TableRenderer({
       );
     }
   };
+
+  /** Props that a table row and a card have in common. */
+  const rowProps = (row: TableRow) => ({
+    'data-clickable': String(Boolean(row.url || row.record_action)),
+    'data-trashed': row.trashed ? 'true' : undefined,
+    draggable: isReorderable,
+    onDragStart: () => setDragKey(row.key),
+    onDragOver: (e: React.DragEvent<HTMLElement>) => {
+      if (isReorderable) e.preventDefault();
+    },
+    onDrop: () => handleRowDrop(row.key),
+    onClick: (e: React.MouseEvent<HTMLElement>) => handleRowClick(row, e),
+  });
 
   const filterSchema = table.filters_schema;
   const hasFilters = Boolean(filterSchema && filterSchema.nodes.length > 0);
@@ -977,7 +792,7 @@ export function TableRenderer({
         {es?.actions && es.actions.length > 0 && (
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem', justifyContent: 'center', flexWrap: 'wrap' }}>
             {es.actions.map((act) => (
-              <ActionButtonOrGroup
+              <TableAction
                 key={act.name}
                 action={act}
                 onActionClick={onActionClick}
@@ -1010,9 +825,7 @@ export function TableRenderer({
               {tab.icon && <FilagoIcon name={tab.icon} size={15} />}
               <span>{tab.label}</span>
               {tab.badge && (
-                <span className="fg-ta-badge" data-color={tab.color ?? 'gray'}>
-                  {tab.badge}
-                </span>
+                <Badge color={tab.color ?? 'gray'}>{tab.badge}</Badge>
               )}
             </button>
           ))}
@@ -1031,9 +844,7 @@ export function TableRenderer({
             <FilagoIcon name="heroicon-o-funnel" size={16} />
             <span>Filters</span>
             {activeFilterCount > 0 && (
-              <span className="fg-ta-badge" data-color="primary">
-                {activeFilterCount}
-              </span>
+              <Badge>{activeFilterCount}</Badge>
             )}
           </summary>
           <div style={{ marginTop: '1rem' }}>{renderFiltersBody()}</div>
@@ -1083,7 +894,7 @@ export function TableRenderer({
 
             {(selectedKeys.length > 0 || selectAllAcross) &&
               table.bulk_actions?.map((act) => (
-                <ActionButtonOrGroup
+                <TableAction
                   key={act.name}
                   action={act}
                   bulkKeys={selectedKeys}
@@ -1108,9 +919,7 @@ export function TableRenderer({
                   <FilagoIcon name="heroicon-o-funnel" size={16} />
                   <span>{translateUI(translations, 'filters', 'Filters')}</span>
                   {activeFilterCount > 0 && (
-                    <span className="fg-ta-badge" data-color="primary">
-                      {activeFilterCount}
-                    </span>
+                    <Badge>{activeFilterCount}</Badge>
                   )}
                 </button>
                 {filterOpen && filterLayout === 'dropdown' && (
@@ -1180,7 +989,7 @@ export function TableRenderer({
             )}
 
             {table.header_actions?.map((act) => (
-              <ActionButtonOrGroup
+              <TableAction
                 key={act.name}
                 action={act}
                 onActionClick={onActionClick}
@@ -1264,15 +1073,7 @@ export function TableRenderer({
                       ? `fg-fo-section fg-ta-card-item ${row.classes}`
                       : 'fg-fo-section fg-ta-card-item'
                   }
-                  data-clickable={String(Boolean(row.url || row.record_action))}
-                  data-trashed={row.trashed ? 'true' : undefined}
-                  draggable={isReorderable}
-                  onDragStart={() => setDragKey(row.key)}
-                  onDragOver={(e) => {
-                    if (isReorderable) e.preventDefault();
-                  }}
-                  onDrop={() => handleRowDrop(row.key)}
-                  onClick={(e) => handleRowClick(row, e)}
+                  {...rowProps(row)}
                 >
                   <div className="fg-card-item-header">
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -1285,9 +1086,7 @@ export function TableRenderer({
                         />
                       )}
                       {row.trashed && (
-                        <span className="fg-ta-badge" data-color="danger">
-                          Trashed
-                        </span>
+                        <Badge color="danger">Trashed</Badge>
                       )}
                     </div>
                     {isReorderable && (
@@ -1316,7 +1115,7 @@ export function TableRenderer({
                   {row.actions && row.actions.length > 0 && (
                     <div className="fg-card-item-actions">
                       {row.actions.map((act) => (
-                        <ActionButtonOrGroup
+                        <TableAction
                           key={act.name}
                           action={act}
                           recordKey={row.key}
@@ -1467,15 +1266,7 @@ export function TableRenderer({
                           {!isGroupCollapsed && (
                             <tr
                               className={row.classes}
-                              data-clickable={String(Boolean(row.url || row.record_action))}
-                              data-trashed={row.trashed ? 'true' : undefined}
-                              draggable={isReorderable}
-                              onDragStart={() => setDragKey(row.key)}
-                              onDragOver={(e) => {
-                                if (isReorderable) e.preventDefault();
-                              }}
-                              onDrop={() => handleRowDrop(row.key)}
-                              onClick={(e) => handleRowClick(row, e)}
+                              {...rowProps(row)}
                             >
                               {isReorderable && (
                                 <td style={{ whiteSpace: 'nowrap', width: '2.75rem' }} onClick={(e) => e.stopPropagation()}>
@@ -1529,9 +1320,7 @@ export function TableRenderer({
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', justifyContent: col.align === 'end' ? 'flex-end' : col.align === 'center' ? 'center' : 'flex-start' }}>
                                     {renderCell(col, row)}
                                     {cIdx === 0 && row.trashed && (
-                                      <span className="fg-ta-badge" data-color="danger">
-                                        Trashed
-                                      </span>
+                                      <Badge color="danger">Trashed</Badge>
                                     )}
                                   </div>
                                 </td>
@@ -1539,7 +1328,7 @@ export function TableRenderer({
                               <td style={{ textAlign: 'end', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                                 <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
                                   {row.actions?.map((act) => (
-                                    <ActionButtonOrGroup
+                                    <TableAction
                                       key={act.name}
                                       action={act}
                                       recordKey={row.key}

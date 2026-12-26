@@ -15,6 +15,8 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+
+	"github.com/itbm-labs/filago/internal/convert"
 )
 
 // Rule validates a single field value and returns a human-readable error message
@@ -85,7 +87,7 @@ func Email() Rule {
 		}
 		s := strings.TrimSpace(fmt.Sprint(value))
 		addr, err := mail.ParseAddress(s)
-		if err != nil || addr.Address != s || !strings.Contains(s, "@") {
+		if err != nil || addr.Address != s {
 			return ec.T("validation.email", fmt.Sprintf("The %s field must be a valid email address.", label), map[string]any{"attribute": label})
 		}
 		return ""
@@ -129,7 +131,7 @@ func Numeric() Rule {
 		if isEmptyValue(value) {
 			return ""
 		}
-		if _, ok := asFloat(value); !ok {
+		if _, ok := convert.Float(value); !ok {
 			return ec.T("validation.numeric", fmt.Sprintf("The %s field must be a number.", label), map[string]any{"attribute": label})
 		}
 		return ""
@@ -142,7 +144,7 @@ func Min(minVal float64) Rule {
 		if isEmptyValue(value) {
 			return ""
 		}
-		n, ok := asFloat(value)
+		n, ok := convert.Float(value)
 		if !ok || n < minVal {
 			return ec.T("validation.min.numeric", fmt.Sprintf("The %s field must be at least %g.", label, minVal), map[string]any{"attribute": label, "min": minVal})
 		}
@@ -156,7 +158,7 @@ func Max(maxVal float64) Rule {
 		if isEmptyValue(value) {
 			return ""
 		}
-		n, ok := asFloat(value)
+		n, ok := convert.Float(value)
 		if !ok || n > maxVal {
 			return ec.T("validation.max.numeric", fmt.Sprintf("The %s field must not be greater than %g.", label, maxVal), map[string]any{"attribute": label, "max": maxVal})
 		}
@@ -170,7 +172,7 @@ func Between(min, max float64) Rule {
 		if isEmptyValue(value) {
 			return ""
 		}
-		n, ok := asFloat(value)
+		n, ok := convert.Float(value)
 		if !ok || n < min || n > max {
 			return ec.T("validation.between.numeric", fmt.Sprintf("The %s field must be between %g and %g.", label, min, max), map[string]any{"attribute": label, "min": min, "max": max})
 		}
@@ -526,7 +528,7 @@ func compareDateRule(target string, cmp func(val, ref time.Time) bool, desc stri
 		if isEmptyValue(value) {
 			return ""
 		}
-		valTime, ok := parseDateTime(value)
+		valTime, ok := convert.Time(value)
 		if !ok {
 			return ec.T("validation.date", fmt.Sprintf("The %s field must be a valid date.", label), map[string]any{"attribute": label})
 		}
@@ -607,15 +609,14 @@ func Unique(ignoreRecord bool, scopedToTenant bool, check UniqueCheckFunc) Rule 
 			return ""
 		}
 		tenantID := ""
-		if scopedToTenant && ec != nil {
+		if scopedToTenant {
 			tenantID = ec.TenantID
 		}
 		ignoreKey := ""
-		if ignoreRecord && ec != nil {
+		if ignoreRecord {
 			ignoreKey = ec.RecordKey
 		}
-		ctx := ec.Ctx
-		ok, err := check(ctx, tenantID, ignoreKey, value)
+		ok, err := check(ec.Ctx, tenantID, ignoreKey, value)
 		if err != nil {
 			return fmt.Sprintf("Unable to verify uniqueness for %s.", label)
 		}
@@ -633,7 +634,7 @@ func Exists(scopedToTenant bool, check ExistsCheckFunc) Rule {
 			return ""
 		}
 		tenantID := ""
-		if scopedToTenant && ec != nil {
+		if scopedToTenant {
 			tenantID = ec.TenantID
 		}
 		ok, err := check(ec.Ctx, tenantID, value)
@@ -669,50 +670,6 @@ func isEmptyValue(v any) bool {
 	return false
 }
 
-func asFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) {
-			return 0, false
-		}
-		return n, true
-	case float32:
-		f := float64(n)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, false
-		}
-		return f, true
-	case int:
-		return float64(n), true
-	case int8:
-		return float64(n), true
-	case int16:
-		return float64(n), true
-	case int32:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case uint:
-		return float64(n), true
-	case uint8:
-		return float64(n), true
-	case uint16:
-		return float64(n), true
-	case uint32:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, false
-		}
-		return f, true
-	default:
-		return 0, false
-	}
-}
-
 func isIntegerValue(v any) bool {
 	switch n := v.(type) {
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
@@ -740,8 +697,8 @@ func valuesEqual(a, b any) bool {
 	if reflect.DeepEqual(a, b) {
 		return true
 	}
-	if fa, okA := asFloat(a); okA {
-		if fb, okB := asFloat(b); okB {
+	if fa, okA := convert.Float(a); okA {
+		if fb, okB := convert.Float(b); okB {
 			return fa == fb
 		}
 	}
@@ -751,44 +708,6 @@ func valuesEqual(a, b any) bool {
 		return rva.String() == rvb.String()
 	}
 	return false
-}
-
-var dateTimeLayouts = []string{
-	time.RFC3339Nano,
-	time.RFC3339,
-	"2006-01-02T15:04:05",
-	"2006-01-02T15:04",
-	"2006-01-02 15:04:05",
-	"2006-01-02 15:04",
-	"2006-01-02",
-}
-
-func parseDateTime(v any) (time.Time, bool) {
-	switch t := v.(type) {
-	case time.Time:
-		if t.IsZero() {
-			return time.Time{}, false
-		}
-		return t, true
-	case *time.Time:
-		if t == nil || t.IsZero() {
-			return time.Time{}, false
-		}
-		return *t, true
-	case string:
-		s := strings.TrimSpace(t)
-		if s == "" {
-			return time.Time{}, false
-		}
-		for _, layout := range dateTimeLayouts {
-			if parsed, err := time.Parse(layout, s); err == nil {
-				return parsed, true
-			}
-		}
-		return time.Time{}, false
-	default:
-		return time.Time{}, false
-	}
 }
 
 func resolveTargetDateTime(ec *EvalContext, target string) (time.Time, bool) {
@@ -804,11 +723,11 @@ func resolveTargetDateTime(ec *EvalContext, target string) (time.Time, bool) {
 	case "yesterday":
 		return today.AddDate(0, 0, -1), true
 	}
-	if parsed, ok := parseDateTime(target); ok {
+	if parsed, ok := convert.Time(target); ok {
 		return parsed, true
 	}
 	if ec != nil {
-		return parseDateTime(ec.Get(target))
+		return convert.Time(ec.Get(target))
 	}
 	return time.Time{}, false
 }

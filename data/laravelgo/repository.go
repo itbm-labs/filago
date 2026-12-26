@@ -20,6 +20,7 @@ import (
 	"go.laravel.com/task"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/convert"
 )
 
 // ErrNotFound re-exports data.ErrNotFound for callers importing laravelgo directly.
@@ -93,12 +94,11 @@ func (r *Repository[T]) KeyOf(record T) string {
 // Find loads a single record scoped to tenantID (when configured) and excluding soft-deleted rows.
 func (r *Repository[T]) Find(ctx context.Context, key string, tenantID string) (T, error) {
 	var zero T
-	parsedKey, ok := parseModelKey(r.keyType, key)
+	q, ok := r.keyQuery(key, tenantID, "")
 	if !ok {
 		return zero, data.ErrNotFound
 	}
-	q := r.baseQuery(tenantID, "")
-	rec, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).First(ctx)
+	rec, err := q.First(ctx)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return zero, data.ErrNotFound
@@ -112,12 +112,11 @@ func (r *Repository[T]) Find(ctx context.Context, key string, tenantID string) (
 // soft-delete state, reporting whether the record is currently trashed.
 func (r *Repository[T]) FindTrashed(ctx context.Context, key string, tenantID string) (T, bool, error) {
 	var zero T
-	parsedKey, ok := parseModelKey(r.keyType, key)
+	q, ok := r.keyQuery(key, tenantID, "with")
 	if !ok {
 		return zero, false, data.ErrNotFound
 	}
-	q := r.baseQuery(tenantID, "with")
-	rec, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).First(ctx)
+	rec, err := q.First(ctx)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return zero, false, data.ErrNotFound
@@ -153,35 +152,54 @@ func (r *Repository[T]) Create(ctx context.Context, record *T) error {
 	return nil
 }
 
-// Update saves changes to an existing model record via model.Save.
+// Update saves changes to an existing model record via model.Save. When TenantColumn is
+// configured, the stored row must belong to the same tenant as record. If it does not,
+// Update returns data.ErrNotFound and changes nothing.
 func (r *Repository[T]) Update(ctx context.Context, record *T) error {
+	if err := r.verifyTenant(ctx, *record); err != nil {
+		return err
+	}
 	if err := model.Save(ctx, record); err != nil {
 		return fmt.Errorf("filago/data/laravelgo: update: %w", err)
 	}
 	return nil
 }
 
-// Delete soft-deletes (when SoftDeleteColumn is configured) or permanently deletes the record.
-func (r *Repository[T]) Delete(ctx context.Context, key string, tenantID string) error {
-	if r.cfg.SoftDeleteColumn != "" {
-		parsedKey, ok := parseModelKey(r.keyType, key)
-		if !ok {
-			return data.ErrNotFound
-		}
-		q := r.baseQuery(tenantID, "")
-		now := date.Now(ctx)
-		affected, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Update(ctx, db.Values{
-			r.cfg.SoftDeleteColumn: now,
-		})
-		if err != nil {
-			return fmt.Errorf("filago/data/laravelgo: soft delete %s: %w", key, err)
-		}
-		if affected == 0 {
-			return data.ErrNotFound
-		}
+func (r *Repository[T]) verifyTenant(ctx context.Context, record T) error {
+	if r.cfg.TenantColumn == "" {
 		return nil
 	}
-	return r.ForceDelete(ctx, key, tenantID)
+	tenant, ok := data.ReadPath(record, r.cfg.TenantColumn)
+	if !ok || tenant == nil || reflect.ValueOf(tenant).IsZero() {
+		// The caller works without a tenant, so there is no scope to check.
+		return nil
+	}
+	key := r.KeyOf(record)
+	parsedKey, ok := parseModelKey(r.keyType, key)
+	if !ok {
+		return data.ErrNotFound
+	}
+	owned, err := model.Query[T]().
+		WhereEq(r.cfg.KeyColumn, parsedKey).
+		WhereEq(r.cfg.TenantColumn, tenant).
+		Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("filago/data/laravelgo: verify tenant of %s: %w", key, err)
+	}
+	if !owned {
+		return data.ErrNotFound
+	}
+	return nil
+}
+
+// Delete soft-deletes (when SoftDeleteColumn is configured) or permanently deletes the record.
+func (r *Repository[T]) Delete(ctx context.Context, key string, tenantID string) error {
+	if r.cfg.SoftDeleteColumn == "" {
+		return r.ForceDelete(ctx, key, tenantID)
+	}
+	return r.writeKey("soft delete", key, tenantID, "", func(q *model.Builder[T]) (int64, error) {
+		return q.Update(ctx, db.Values{r.cfg.SoftDeleteColumn: date.Now(ctx)})
+	})
 }
 
 // Restore clears SoftDeleteColumn on a trashed record.
@@ -189,33 +207,31 @@ func (r *Repository[T]) Restore(ctx context.Context, key string, tenantID string
 	if r.cfg.SoftDeleteColumn == "" {
 		return nil
 	}
-	parsedKey, ok := parseModelKey(r.keyType, key)
-	if !ok {
-		return data.ErrNotFound
-	}
-	q := r.baseQuery(tenantID, "only")
-	affected, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Update(ctx, db.Values{
-		r.cfg.SoftDeleteColumn: nil,
+	return r.writeKey("restore", key, tenantID, "only", func(q *model.Builder[T]) (int64, error) {
+		return q.Update(ctx, db.Values{r.cfg.SoftDeleteColumn: nil})
 	})
-	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: restore %s: %w", key, err)
-	}
-	if affected == 0 {
-		return data.ErrNotFound
-	}
-	return nil
 }
 
 // ForceDelete permanently removes a record matching key and tenantID.
 func (r *Repository[T]) ForceDelete(ctx context.Context, key string, tenantID string) error {
-	parsedKey, ok := parseModelKey(r.keyType, key)
+	return r.writeKey("force delete", key, tenantID, "with", func(q *model.Builder[T]) (int64, error) {
+		return q.Delete(ctx)
+	})
+}
+
+// writeKey runs write against the single record that matches key and tenantID, and
+// returns data.ErrNotFound when no row changes.
+func (r *Repository[T]) writeKey(
+	verb, key, tenantID, trashed string,
+	write func(*model.Builder[T]) (int64, error),
+) error {
+	q, ok := r.keyQuery(key, tenantID, trashed)
 	if !ok {
 		return data.ErrNotFound
 	}
-	q := r.baseQuery(tenantID, "with")
-	affected, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Delete(ctx)
+	affected, err := write(q)
 	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: force delete %s: %w", key, err)
+		return fmt.Errorf("filago/data/laravelgo: %s %s: %w", verb, key, err)
 	}
 	if affected == 0 {
 		return data.ErrNotFound
@@ -230,19 +246,26 @@ func (r *Repository[T]) Reorder(ctx context.Context, column string, orderedKeys 
 	}
 	return db.Transaction(ctx, func(txCtx context.Context) error {
 		for idx, key := range orderedKeys {
-			parsedKey, ok := parseModelKey(r.keyType, key)
+			q, ok := r.keyQuery(key, tenantID, "")
 			if !ok {
 				continue
 			}
-			q := r.baseQuery(tenantID, "")
-			if _, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Update(txCtx, db.Values{
-				column: idx + 1,
-			}); err != nil {
+			if _, err := q.Update(txCtx, db.Values{column: idx + 1}); err != nil {
 				return fmt.Errorf("filago/data/laravelgo: reorder %s: %w", key, err)
 			}
 		}
 		return nil
 	})
+}
+
+// keyQuery returns baseQuery limited to key. The result is false when key cannot be a
+// value of the primary key type.
+func (r *Repository[T]) keyQuery(key, tenantID, trashed string) (*model.Builder[T], bool) {
+	parsedKey, ok := parseModelKey(r.keyType, key)
+	if !ok {
+		return nil, false
+	}
+	return r.baseQuery(tenantID, trashed).WhereEq(r.cfg.KeyColumn, parsedKey), true
 }
 
 func (r *Repository[T]) baseQuery(tenantID string, trashed string) *model.Builder[T] {
@@ -300,32 +323,19 @@ func executePaginate[T any](
 
 	queryForItems := applyRelationLoads(base, spec)
 
-	if len(spec.Sorts) > 0 {
-		for _, s := range spec.Sorts {
-			dir := db.Asc
-			if strings.EqualFold(s.Direction, "desc") {
-				dir = db.Desc
-			}
-			queryForItems = queryForItems.OrderByDirection(s.Column, dir)
+	for _, s := range spec.Sorts {
+		dir := db.Asc
+		if strings.EqualFold(s.Direction, "desc") {
+			dir = db.Desc
 		}
-		// Deterministic tie-breaker per Laravel Go pagination best practices.
-		queryForItems = queryForItems.OrderBy(keyColumn)
-	} else {
-		queryForItems = queryForItems.OrderBy(keyColumn)
+		queryForItems = queryForItems.OrderByDirection(s.Column, dir)
 	}
+	// Deterministic tie-breaker per Laravel Go pagination best practices.
+	queryForItems = queryForItems.OrderBy(keyColumn)
 
 	perPage := spec.PerPage
 	if perPage <= 0 {
 		perPage = 25
-	}
-	pageNum := spec.Page
-	if pageNum <= 0 {
-		pageNum = 1
-	}
-
-	pageSpec := pagination.Page{
-		Number: pageNum,
-		Size:   perPage,
 	}
 
 	if spec.Pagination == "cursor" || spec.Cursor != "" {
@@ -348,7 +358,10 @@ func executePaginate[T any](
 		if err != nil {
 			return data.PageResult[T]{}, err
 		}
-		total, _ := base.Count(ctx)
+		total, err := base.Count(ctx)
+		if err != nil {
+			return data.PageResult[T]{}, fmt.Errorf("filago/data/laravelgo: count: %w", err)
+		}
 		next := ""
 		if n := paginator.NextCursor(); !n.IsZero() {
 			next = n.String()
@@ -362,7 +375,10 @@ func executePaginate[T any](
 		}, nil
 	}
 
-	paginator, err := queryForItems.Paginate(ctx, pageSpec)
+	paginator, err := queryForItems.Paginate(ctx, pagination.Page{
+		Number: max(spec.Page, 1),
+		Size:   perPage,
+	})
 	if err != nil {
 		return data.PageResult[T]{}, fmt.Errorf("filago/data/laravelgo: paginate: %w", err)
 	}
@@ -436,11 +452,8 @@ func computeModelAggregates[T any](ctx context.Context, base *model.Builder[T], 
 		out[col][fn] = val
 	}
 
-	// Execute aggregates concurrently via go.laravel.com/task when outside a single-connection SQLite tx,
-	// or run safely through task.NewGroup (Go's sql.DB pool serializes on single-conn SQLite automatically).
 	g := task.NewGroup(ctx)
-	for _, agg := range aggregates {
-		a := agg
+	for _, a := range aggregates {
 		g.Go(func(tctx context.Context) error {
 			fn := strings.ToLower(a.Func)
 			switch fn {
@@ -520,9 +533,10 @@ func isSafeSQLIdentifier(col string) bool {
 	return true
 }
 
+// escapeLikeLiteral escapes LIKE wildcards with "!". A backslash is not portable as an
+// ESCAPE character, because MySQL also reads it as a string escape.
 func escapeLikeLiteral(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
 
 func applyLikeClause[T any](q *model.Builder[T], col, prefix, raw, suffix string, negate, useOr bool) *model.Builder[T] {
@@ -545,9 +559,9 @@ func applyLikeClause[T any](q *model.Builder[T], col, prefix, raw, suffix string
 		return q
 	}
 	pattern := prefix + escapeLikeLiteral(raw) + suffix
-	expr := "LOWER(" + col + ") LIKE LOWER(?) ESCAPE '\\'"
+	expr := "LOWER(" + col + ") LIKE LOWER(?) ESCAPE '!'"
 	if negate {
-		expr = "LOWER(" + col + ") NOT LIKE LOWER(?) ESCAPE '\\'"
+		expr = "LOWER(" + col + ") NOT LIKE LOWER(?) ESCAPE '!'"
 	}
 	if useOr {
 		return q.OrWhereRaw(expr, pattern)
@@ -772,29 +786,14 @@ func normalizeSliceArg(v any) any {
 }
 
 func normalizeDateValue(v any) any {
+	if t, ok := convert.Time(v); ok {
+		return t.Format(time.DateOnly)
+	}
 	switch val := v.(type) {
-	case time.Time:
-		return val.Format(time.DateOnly)
 	case *time.Time:
-		if val != nil {
-			return val.Format(time.DateOnly)
-		}
 		return nil
 	case string:
-		s := strings.TrimSpace(val)
-		for _, layout := range []string{
-			time.DateOnly,
-			time.RFC3339Nano,
-			time.RFC3339,
-			"2006-01-02 15:04:05",
-			"2006-01-02T15:04:05",
-			"2006-01-02T15:04",
-		} {
-			if parsed, err := time.Parse(layout, s); err == nil {
-				return parsed.Format(time.DateOnly)
-			}
-		}
-		return s
+		return strings.TrimSpace(val)
 	default:
 		return v
 	}
@@ -836,15 +835,12 @@ type relationTagInfo struct {
 	kind       string
 	related    reflect.Type
 	foreignKey string
-	localKey   string
 	morph      string
-	table      string
 }
 
 type compiledModelMeta struct {
-	relations     map[string]relationTagInfo
-	relationKinds map[string]string
-	aggregates    map[relationAggKey]struct{}
+	relations  map[string]relationTagInfo
+	aggregates map[relationAggKey]struct{}
 }
 
 func unwrapElementModelType(t reflect.Type) reflect.Type {
@@ -886,19 +882,8 @@ func defaultModelColumns(t reflect.Type) map[string]struct{} {
 }
 
 func hasDBColumn(t reflect.Type, col string) bool {
-	if col == "" {
-		return false
-	}
-	t = unwrapElementModelType(t)
-	if t == nil || t.Kind() != reflect.Struct {
-		return false
-	}
-	for _, f := range db.Fields(t) {
-		if f.Column == col {
-			return true
-		}
-	}
-	return false
+	_, ok := fieldTypeForDBColumn(t, col)
+	return ok
 }
 
 func fieldTypeForDBColumn(t reflect.Type, col string) (reflect.Type, bool) {
@@ -957,9 +942,8 @@ func parseModelKey(t reflect.Type, key string) (any, bool) {
 
 func compileModelMeta(t reflect.Type) compiledModelMeta {
 	meta := compiledModelMeta{
-		relations:     make(map[string]relationTagInfo),
-		relationKinds: make(map[string]string),
-		aggregates:    make(map[relationAggKey]struct{}),
+		relations:  make(map[string]relationTagInfo),
+		aggregates: make(map[relationAggKey]struct{}),
 	}
 	t = unwrapElementModelType(t)
 	if t == nil || t.Kind() != reflect.Struct {
@@ -1018,16 +1002,11 @@ func compileModelMeta(t reflect.Type) compiledModelMeta {
 			switch k {
 			case "foreign_key":
 				info.foreignKey = v
-			case "local_key":
-				info.localKey = v
 			case "name":
 				info.morph = v
-			case "table":
-				info.table = v
 			}
 		}
 		meta.relations[info.name] = info
-		meta.relationKinds[info.name] = info.kind
 	}
 
 	for _, p := range pending {

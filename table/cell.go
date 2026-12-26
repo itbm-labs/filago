@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/wire"
@@ -25,6 +26,17 @@ type CellMutationResult struct {
 	ErrBody  *wire.TableCellMutationError
 }
 
+func cellError(status int, message string, previous wire.CellValue) CellMutationResult {
+	return CellMutationResult{
+		Status: status,
+		ErrBody: &wire.TableCellMutationError{
+			WireVersion:  wire.Version,
+			Error:        message,
+			PreviousCell: previous,
+		},
+	}
+}
+
 // MutateCell handles PATCH /{panel}/_table/cell safely:
 // 1. Resolves the column from the immutable server AST (rejecting unknown/non-editable columns).
 // 2. Loads the target record scoped to tenantID.
@@ -40,95 +52,41 @@ func MutateCell[T any](
 ) CellMutationResult {
 	col, ok := bp.ColumnByKey(req.Column)
 	if !ok || !col.IsInlineEditable() {
-		return CellMutationResult{
-			Status: http.StatusForbidden,
-			ErrBody: &wire.TableCellMutationError{
-				WireVersion: wire.Version,
-				Error:       ErrColumnNotEditable.Error(),
-			},
-		}
+		return cellError(http.StatusForbidden, ErrColumnNotEditable.Error(), wire.CellValue{})
 	}
 
 	record, err := repo.Find(ctx, req.RecordKey, tenantID)
 	if err != nil {
-		return CellMutationResult{
-			Status: http.StatusNotFound,
-			ErrBody: &wire.TableCellMutationError{
-				WireVersion: wire.Version,
-				Error:       "Record not found.",
-			},
-		}
+		return cellError(http.StatusNotFound, "Record not found.", wire.CellValue{})
 	}
 
 	prevCell := col.evaluateCell(ctx, record)
 
 	if authorizeFn != nil && !authorizeFn(record) {
-		return CellMutationResult{
-			Status: http.StatusForbidden,
-			ErrBody: &wire.TableCellMutationError{
-				WireVersion:  wire.Version,
-				Error:        "You are not authorized to update this record.",
-				PreviousCell: prevCell,
-			},
-		}
+		return cellError(http.StatusForbidden, "You are not authorized to update this record.", prevCell)
 	}
 
 	// Enforce SelectColumn option allow-list when static options are configured.
 	if col.kind == "select_inline" && len(col.options) > 0 {
 		valStr := fmt.Sprint(req.Value)
-		validOpt := false
-		for _, o := range col.options {
-			if o.Value == valStr && !o.Disabled {
-				validOpt = true
-				break
-			}
-		}
-		if !validOpt {
-			return CellMutationResult{
-				Status: http.StatusUnprocessableEntity,
-				ErrBody: &wire.TableCellMutationError{
-					WireVersion:  wire.Version,
-					Error:        fmt.Sprintf("Invalid option %q for %s.", valStr, col.label),
-					PreviousCell: prevCell,
-				},
-			}
+		if !slices.ContainsFunc(col.options, func(o wire.SelectOption) bool { return o.Value == valStr && !o.Disabled }) {
+			return cellError(http.StatusUnprocessableEntity, fmt.Sprintf("Invalid option %q for %s.", valStr, col.label), prevCell)
 		}
 	}
 
 	if col.validateFn != nil {
 		if err := col.validateFn(record, req.Value); err != nil {
-			return CellMutationResult{
-				Status: http.StatusUnprocessableEntity,
-				ErrBody: &wire.TableCellMutationError{
-					WireVersion:  wire.Version,
-					Error:        err.Error(),
-					PreviousCell: prevCell,
-				},
-			}
+			return cellError(http.StatusUnprocessableEntity, err.Error(), prevCell)
 		}
 	}
 
 	if col.updateFn != nil {
 		if err := col.updateFn(&record, req.Value); err != nil {
-			return CellMutationResult{
-				Status: http.StatusUnprocessableEntity,
-				ErrBody: &wire.TableCellMutationError{
-					WireVersion:  wire.Version,
-					Error:        err.Error(),
-					PreviousCell: prevCell,
-				},
-			}
+			return cellError(http.StatusUnprocessableEntity, err.Error(), prevCell)
 		}
 	} else {
 		if err := data.WritePath(&record, col.key, req.Value); err != nil {
-			return CellMutationResult{
-				Status: http.StatusUnprocessableEntity,
-				ErrBody: &wire.TableCellMutationError{
-					WireVersion:  wire.Version,
-					Error:        err.Error(),
-					PreviousCell: prevCell,
-				},
-			}
+			return cellError(http.StatusUnprocessableEntity, err.Error(), prevCell)
 		}
 	}
 
@@ -137,14 +95,7 @@ func MutateCell[T any](
 	}
 
 	if err := repo.Update(ctx, &record); err != nil {
-		return CellMutationResult{
-			Status: http.StatusUnprocessableEntity,
-			ErrBody: &wire.TableCellMutationError{
-				WireVersion:  wire.Version,
-				Error:        err.Error(),
-				PreviousCell: prevCell,
-			},
-		}
+		return cellError(http.StatusUnprocessableEntity, err.Error(), prevCell)
 	}
 
 	return CellMutationResult{

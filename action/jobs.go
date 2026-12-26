@@ -1,6 +1,7 @@
 package action
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -60,18 +60,19 @@ type ExportRecord struct {
 	UpdatedAt      time.Time  `db:"updated_at" json:"updated_at"`
 }
 
-// hasDatabase reports whether ctx carries an initialized go.laravel.com/db connection
-// without panicking in memory-only tests.
-func hasDatabase(ctx context.Context) (ok bool) {
-	if ctx == nil {
-		return false
-	}
+// try returns fn(), or fallback when fn panics. The go.laravel.com lookups panic
+// outside a booted application, for example in memory-only tests.
+func try[T any](fallback T, fn func() T) (out T) {
 	defer func() {
 		if recover() != nil {
-			ok = false
+			out = fallback
 		}
 	}()
-	return db.From(ctx) != nil
+	return fn()
+}
+
+func hasDatabase(ctx context.Context) bool {
+	return ctx != nil && try(false, func() bool { return db.From(ctx) != nil })
 }
 
 func hasTransferTable(ctx context.Context, table string) bool {
@@ -82,40 +83,36 @@ func hasTransferTable(ctx context.Context, table string) bool {
 	return err == nil && exists
 }
 
-func hasQueue(ctx context.Context) (ok bool) {
-	if ctx == nil {
-		return false
-	}
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	return queue.From(ctx) != nil
+func hasQueue(ctx context.Context) bool {
+	return ctx != nil && try(false, func() bool { return queue.From(ctx) != nil })
 }
 
-func hasBroadcast(ctx context.Context) (ok bool) {
-	if ctx == nil {
-		return false
-	}
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	return broadcast.From(ctx) != nil
+func hasBroadcast(ctx context.Context) bool {
+	return ctx != nil && try(false, func() bool { return broadcast.From(ctx) != nil })
 }
 
-func nowTime(ctx context.Context) (t time.Time) {
+func nowTime(ctx context.Context) time.Time {
+	now := time.Now().UTC()
 	if ctx == nil {
-		return time.Now().UTC()
+		return now
 	}
-	defer func() {
-		if recover() != nil {
-			t = time.Now().UTC()
-		}
-	}()
-	return date.Now(ctx)
+	return try(now, func() time.Time { return date.Now(ctx) })
+}
+
+func timeOr(t, fallback time.Time) time.Time {
+	if t.IsZero() {
+		return fallback
+	}
+	return t
+}
+
+// completeEvent fills the event fields that a job handler left empty.
+func completeEvent(evt *wire.JobProgressEvent, jobID, kind, label string) {
+	evt.WireVersion = cmp.Or(evt.WireVersion, wire.Version)
+	evt.Event = cmp.Or(evt.Event, "filago.job.progress")
+	evt.JobID = cmp.Or(evt.JobID, jobID)
+	evt.Kind = cmp.Or(evt.Kind, kind)
+	evt.Label = cmp.Or(evt.Label, label)
 }
 
 func tryBroadcastProgress(ctx context.Context, channelName string, evt wire.JobProgressEvent) {
@@ -133,20 +130,10 @@ func CreateImportRecord(ctx context.Context, rec ImportRecord) error {
 		return nil
 	}
 	if rec.ID == "" {
-		rec.ID = "imp_" + uuid.NewString()[:8]
+		rec.ID = newTransferID("imp")
 	}
-	if rec.Status == "" {
-		rec.Status = "queued"
-	}
+	rec.Status = cmp.Or(rec.Status, "queued")
 	now := nowTime(ctx)
-	createdAt := rec.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = now
-	}
-	updatedAt := rec.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = now
-	}
 	return db.Table("filago_imports").Insert(ctx, db.Values{
 		"id":              rec.ID,
 		"user_id":         rec.UserID,
@@ -160,8 +147,8 @@ func CreateImportRecord(ctx context.Context, rec ImportRecord) error {
 		"successful_rows": rec.SuccessfulRows,
 		"failed_rows":     rec.FailedRows,
 		"completed_at":    rec.CompletedAt,
-		"created_at":      createdAt,
-		"updated_at":      updatedAt,
+		"created_at":      timeOr(rec.CreatedAt, now),
+		"updated_at":      timeOr(rec.UpdatedAt, now),
 	})
 }
 
@@ -183,7 +170,7 @@ func updateImportProgress(ctx context.Context, id string, evt wire.JobProgressEv
 		"failed_rows":     evt.FailedRows,
 		"updated_at":      now,
 	}
-	if evt.Status == "completed" || evt.Status == "failed" {
+	if isTerminalStatus(evt.Status) {
 		vals["completed_at"] = now
 	}
 	_, err := db.Table("filago_imports").WhereEq("id", id).Update(ctx, vals)
@@ -232,23 +219,11 @@ func CreateExportRecord(ctx context.Context, rec ExportRecord) error {
 		return nil
 	}
 	if rec.ID == "" {
-		rec.ID = "exp_" + uuid.NewString()[:8]
+		rec.ID = newTransferID("exp")
 	}
-	if rec.FileDisk == "" {
-		rec.FileDisk = "local"
-	}
-	if rec.Status == "" {
-		rec.Status = "queued"
-	}
+	rec.FileDisk = cmp.Or(rec.FileDisk, "local")
+	rec.Status = cmp.Or(rec.Status, "queued")
 	now := nowTime(ctx)
-	createdAt := rec.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = now
-	}
-	updatedAt := rec.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = now
-	}
 	return db.Table("filago_exports").Insert(ctx, db.Values{
 		"id":              rec.ID,
 		"user_id":         rec.UserID,
@@ -261,8 +236,8 @@ func CreateExportRecord(ctx context.Context, rec ExportRecord) error {
 		"processed_rows":  rec.ProcessedRows,
 		"successful_rows": rec.SuccessfulRows,
 		"completed_at":    rec.CompletedAt,
-		"created_at":      createdAt,
-		"updated_at":      updatedAt,
+		"created_at":      timeOr(rec.CreatedAt, now),
+		"updated_at":      timeOr(rec.UpdatedAt, now),
 	})
 }
 
@@ -286,7 +261,7 @@ func updateExportProgress(ctx context.Context, id string, evt wire.JobProgressEv
 	if fileName != "" {
 		vals["file_name"] = fileName
 	}
-	if evt.Status == "completed" || evt.Status == "failed" {
+	if isTerminalStatus(evt.Status) {
 		vals["completed_at"] = now
 	}
 	_, err := db.Table("filago_exports").WhereEq("id", id).Update(ctx, vals)
@@ -409,15 +384,10 @@ func (ExportJob) JobName() string { return "filago.export" }
 // Handle executes the registered ExportJobHandler, syncing DB progress and Reverb broadcasts.
 func (j ExportJob) Handle(ctx context.Context) error {
 	if j.ID == "" {
-		j.ID = "exp_" + uuid.NewString()[:8]
+		j.ID = newTransferID("exp")
 	}
-	if j.FileDisk == "" {
-		j.FileDisk = "local"
-	}
-	label := j.Label
-	if label == "" {
-		label = j.Exporter
-	}
+	j.FileDisk = cmp.Or(j.FileDisk, "local")
+	label := cmp.Or(j.Label, j.Exporter)
 
 	trackDB := hasTransferTable(ctx, "filago_exports")
 	ensureExportRow := func(status string) {
@@ -455,26 +425,11 @@ func (j ExportJob) Handle(ctx context.Context) error {
 
 	var reportedTerminal bool
 	reporter := func(rctx context.Context, evt wire.JobProgressEvent) {
-		if evt.WireVersion == "" {
-			evt.WireVersion = wire.Version
-		}
-		if evt.Event == "" {
-			evt.Event = "filago.job.progress"
-		}
-		if evt.JobID == "" {
-			evt.JobID = j.ID
-		}
-		if evt.Kind == "" {
-			evt.Kind = "export"
-		}
-		if evt.Label == "" {
-			evt.Label = label
-		}
+		completeEvent(&evt, j.ID, "export", label)
 		if evt.DownloadURL == nil && j.DownloadURL != "" && evt.Status == "completed" {
-			dl := j.DownloadURL
-			evt.DownloadURL = &dl
+			evt.DownloadURL = &j.DownloadURL
 		}
-		if evt.Status == "completed" || evt.Status == "failed" {
+		if isTerminalStatus(evt.Status) {
 			reportedTerminal = true
 		}
 		if trackDB {
@@ -484,21 +439,7 @@ func (j ExportJob) Handle(ctx context.Context) error {
 	}
 
 	evt, err := handler(ctx, j, reporter)
-	if evt.WireVersion == "" {
-		evt.WireVersion = wire.Version
-	}
-	if evt.Event == "" {
-		evt.Event = "filago.job.progress"
-	}
-	if evt.JobID == "" {
-		evt.JobID = j.ID
-	}
-	if evt.Kind == "" {
-		evt.Kind = "export"
-	}
-	if evt.Label == "" {
-		evt.Label = label
-	}
+	completeEvent(&evt, j.ID, "export", label)
 
 	if err != nil {
 		evt.Status = "failed"
@@ -518,8 +459,7 @@ func (j ExportJob) Handle(ctx context.Context) error {
 		evt.SuccessfulRows = evt.ProcessedRows
 	}
 	if evt.DownloadURL == nil && j.DownloadURL != "" {
-		dl := j.DownloadURL
-		evt.DownloadURL = &dl
+		evt.DownloadURL = &j.DownloadURL
 	}
 	if trackDB {
 		_ = updateExportProgress(ctx, j.ID, evt, j.FileName)
@@ -552,12 +492,9 @@ func (ImportJob) JobName() string { return "filago.import" }
 // Handle executes the registered ImportJobHandler, syncing DB progress and Reverb broadcasts.
 func (j ImportJob) Handle(ctx context.Context) error {
 	if j.ID == "" {
-		j.ID = "imp_" + uuid.NewString()[:8]
+		j.ID = newTransferID("imp")
 	}
-	label := j.Label
-	if label == "" {
-		label = j.Importer
-	}
+	label := cmp.Or(j.Label, j.Importer)
 
 	trackDB := hasTransferTable(ctx, "filago_imports")
 	ensureImportRow := func(status string) {
@@ -595,29 +532,12 @@ func (j ImportJob) Handle(ctx context.Context) error {
 
 	var reportedTerminal bool
 	reporter := func(rctx context.Context, evt wire.JobProgressEvent) {
-		if evt.WireVersion == "" {
-			evt.WireVersion = wire.Version
-		}
-		if evt.Event == "" {
-			evt.Event = "filago.job.progress"
-		}
-		if evt.JobID == "" {
-			evt.JobID = j.ID
-		}
-		if evt.Kind == "" {
-			evt.Kind = "import"
-		}
-		if evt.Label == "" {
-			evt.Label = label
-		}
+		completeEvent(&evt, j.ID, "import", label)
 		if evt.FailedRows > 0 && evt.FailedRowsURL == nil {
-			u := j.FailedRowsURL
-			if u == "" {
-				u = failedRowsURL(j.ID)
-			}
+			u := cmp.Or(j.FailedRowsURL, failedRowsURL(j.ID))
 			evt.FailedRowsURL = &u
 		}
-		if evt.Status == "completed" || evt.Status == "failed" {
+		if isTerminalStatus(evt.Status) {
 			reportedTerminal = true
 		}
 		if trackDB {
@@ -628,26 +548,9 @@ func (j ImportJob) Handle(ctx context.Context) error {
 
 	res, err := handler(ctx, j, reporter)
 	evt := res.Event
-	if evt.WireVersion == "" {
-		evt.WireVersion = wire.Version
-	}
-	if evt.Event == "" {
-		evt.Event = "filago.job.progress"
-	}
-	if evt.JobID == "" {
-		evt.JobID = j.ID
-	}
-	if evt.Kind == "" {
-		evt.Kind = "import"
-	}
-	if evt.Label == "" {
-		evt.Label = label
-	}
+	completeEvent(&evt, j.ID, "import", label)
 	if evt.FailedRows > 0 && evt.FailedRowsURL == nil {
-		u := j.FailedRowsURL
-		if u == "" {
-			u = failedRowsURL(j.ID)
-		}
+		u := cmp.Or(j.FailedRowsURL, failedRowsURL(j.ID))
 		evt.FailedRowsURL = &u
 	}
 
@@ -679,11 +582,9 @@ func (j ImportJob) Handle(ctx context.Context) error {
 // is active on ctx, falling back to inline execution otherwise.
 func DispatchExportJob(ctx context.Context, job ExportJob) (string, error) {
 	if job.ID == "" {
-		job.ID = "exp_" + uuid.NewString()[:8]
+		job.ID = newTransferID("exp")
 	}
-	if job.FileDisk == "" {
-		job.FileDisk = "local"
-	}
+	job.FileDisk = cmp.Or(job.FileDisk, "local")
 	if err := CreateExportRecord(ctx, ExportRecord{
 		ID:       job.ID,
 		UserID:   job.UserID,
@@ -696,16 +597,7 @@ func DispatchExportJob(ctx context.Context, job ExportJob) (string, error) {
 		return job.ID, fmt.Errorf("filago/action: create export record: %w", err)
 	}
 
-	if hasQueue(ctx) {
-		_, err := queue.Dispatch(ctx, job)
-		if err == nil {
-			return job.ID, nil
-		}
-		if !isUnregisteredQueueJobError(err) {
-			return job.ID, err
-		}
-	}
-	return job.ID, job.Handle(ctx)
+	return job.ID, dispatchOrRun(ctx, job)
 }
 
 // DispatchImportJob records a queued row in filago_imports (when DB is available) and
@@ -713,7 +605,7 @@ func DispatchExportJob(ctx context.Context, job ExportJob) (string, error) {
 // is active on ctx, falling back to inline execution otherwise.
 func DispatchImportJob(ctx context.Context, job ImportJob) (string, error) {
 	if job.ID == "" {
-		job.ID = "imp_" + uuid.NewString()[:8]
+		job.ID = newTransferID("imp")
 	}
 	if err := CreateImportRecord(ctx, ImportRecord{
 		ID:       job.ID,
@@ -727,16 +619,18 @@ func DispatchImportJob(ctx context.Context, job ImportJob) (string, error) {
 		return job.ID, fmt.Errorf("filago/action: create import record: %w", err)
 	}
 
+	return job.ID, dispatchOrRun(ctx, job)
+}
+
+// dispatchOrRun queues job, or runs it inline when ctx has no queue or the queue
+// does not know the job type.
+func dispatchOrRun[J interface{ Handle(context.Context) error }](ctx context.Context, job J) error {
 	if hasQueue(ctx) {
-		_, err := queue.Dispatch(ctx, job)
-		if err == nil {
-			return job.ID, nil
-		}
-		if !isUnregisteredQueueJobError(err) {
-			return job.ID, err
+		if _, err := queue.Dispatch(ctx, job); err == nil || !isUnregisteredQueueJobError(err) {
+			return err
 		}
 	}
-	return job.ID, job.Handle(ctx)
+	return job.Handle(ctx)
 }
 
 func isUnregisteredQueueJobError(err error) bool {

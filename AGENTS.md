@@ -6,7 +6,7 @@ This file instructs AI coding agents and human contributors working in the **Fil
 
 ## 1. Repository Layout
 
-- `contracts.go`, `panel.go`, `resource.go`, `page.go`, `router.go`, `package.go` — Root `filago` package (`Panel`, `Resource[T]`, `RelationManager`, `Cluster`, `Plugin`, `TenantProvider`, routes, Reverb channels, `laravel.Package`).
+- `contracts.go`, `panel.go`, `resource.go`, `page.go`, `router.go`, `response.go`, `evalcontext.go`, `auth.go`, `translator.go`, `package.go` — Root `filago` package (`Panel`, `Resource[T]`, `RelationManager`, `Cluster`, `Plugin`, `TenantProvider`, routes, Reverb channels, `laravel.Package`).
 - `wire/v1.go` — Canonical Wire Protocol `v1.0` Go JSON structs.
 - `security/` — HMAC-SHA256 `ContextSigner` and MFA (`TOTP`, email OTP, recovery codes).
 - `data/` & `data/laravelgo/` — `Repository[T]`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and `go.laravel.com/model` adapter.
@@ -15,6 +15,7 @@ This file instructs AI coding agents and human contributors working in the **Fil
 - `action/` — Unified `Action`, `ActionGroup`, lazy `/_action/mount` + `/_action/submit` stack, bulk chunking, and streaming CSV Import/Export.
 - `widget/` — Concurrent widgets (`StatsOverview`, `Chart`, `TableWidget`, `Custom`) via `go.laravel.com/task` and `inertia.Defer`.
 - `notify/` — Flash, Database (`filago_notifications`), Reverb notifications, and canonical DB migrations.
+- `internal/` — Small helpers that more than one package uses: `convert` (loose values to numbers, times, and display text), `message` (`:name` placeholders), `naming` (labels from identifiers), and `optional` (variadic flags).
 - `commands/` — Laravel Go CLI generators (`make:filago-*`) and `filago:prune-tmp-uploads`.
 - `filagotest/` — In-memory testing DSL built on `go.laravel.com/laraveltest`.
 - `packages/core/` — `@filago/core` TypeScript Wire `v1.0` types and sub-protocol clients.
@@ -71,11 +72,11 @@ Never guess `go.laravel.com` APIs from Laravel PHP or older Go frameworks.
 | :--- | :--- |
 | `wire/v1.go` or `packages/core/src/wire.ts` | Update **both** `wire/v1.go` and `packages/core/src/wire.ts` in lockstep, update [`docs/wire-protocol.md`](docs/wire-protocol.md), and update `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
 | `contracts.go`, `panel.go`, `router.go`, `package.go` | Update [`docs/getting-started.md`](docs/getting-started.md), [`docs/architecture.md`](docs/architecture.md), [`docs/multi-tenancy-plugins.md`](docs/multi-tenancy-plugins.md), and `README.md` (if public entry points changed). |
-| `resource.go`, `page.go` | Update [`docs/resources.md`](docs/resources.md), [`docs/parity-matrix.md`](docs/parity-matrix.md), and `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
-| `schema/` | Update [`docs/schemas.md`](docs/schemas.md) and [`docs/parity-matrix.md`](docs/parity-matrix.md). |
-| `table/` | Update [`docs/tables.md`](docs/tables.md) and [`docs/parity-matrix.md`](docs/parity-matrix.md). |
-| `action/` | Update [`docs/actions.md`](docs/actions.md) and [`docs/parity-matrix.md`](docs/parity-matrix.md). |
-| `widget/` or `notify/` | Update [`docs/widgets-notifications.md`](docs/widgets-notifications.md) and [`docs/parity-matrix.md`](docs/parity-matrix.md). |
+| `resource.go`, `page.go` | Update [`docs/resources.md`](docs/resources.md), [`docs/capabilities.md`](docs/capabilities.md), and `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
+| `schema/` | Update [`docs/schemas.md`](docs/schemas.md) and [`docs/capabilities.md`](docs/capabilities.md). |
+| `table/` | Update [`docs/tables.md`](docs/tables.md) and [`docs/capabilities.md`](docs/capabilities.md). |
+| `action/` | Update [`docs/actions.md`](docs/actions.md) and [`docs/capabilities.md`](docs/capabilities.md). |
+| `widget/` or `notify/` | Update [`docs/widgets-notifications.md`](docs/widgets-notifications.md) and [`docs/capabilities.md`](docs/capabilities.md). |
 | `data/` or `data/laravelgo/` | Update [`docs/architecture.md`](docs/architecture.md) and [`docs/resources.md`](docs/resources.md). |
 | `security/` | Update [`docs/architecture.md`](docs/architecture.md) and [`docs/wire-protocol.md`](docs/wire-protocol.md). |
 | `commands/` or `filagotest/` | Update [`docs/cli-and-testing.md`](docs/cli-and-testing.md), `README.md` (CLI list), and `.agents/skills/building-with-filago/SKILL.md`. |

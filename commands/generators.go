@@ -13,8 +13,10 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
+	"go.laravel.com/str"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/naming"
 )
 
 type generatorFlags struct {
@@ -35,11 +37,13 @@ type templateData struct {
 	Package    string
 	Module     string
 	TypeName   string
+	Title      string
 	Slug       string
 	FileBase   string
 	ModelName  string
 	ParentName string
 	ChildName  string
+	TypeParams string
 	Cluster    string
 }
 
@@ -78,11 +82,14 @@ func toPascal(name string) string {
 	parts := strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '-' || r == ' ' || r == '/' })
 	var b strings.Builder
 	for _, p := range parts {
-		if len(p) > 0 {
-			b.WriteString(strings.ToUpper(p[:1]) + p[1:])
-		}
+		b.WriteString(naming.UpperFirst(p))
 	}
 	return b.String()
+}
+
+// toTitle converts a PascalCase type name to a display title, for example "Order Items".
+func toTitle(pascal string) string {
+	return naming.Humanize(data.ToSnakeCase(pascal), "_")
 }
 
 func toSlug(name string) string {
@@ -108,6 +115,7 @@ func (cmd *MakePanelCommand) Run(_ context.Context, c *console.Console) error {
 	td := templateData{
 		Package:  cmd.pkg,
 		TypeName: toPascal(name),
+		Title:    toTitle(toPascal(name)),
 		Slug:     toSlug(name),
 		FileBase: data.ToSnakeCase(toPascal(name)),
 	}
@@ -125,7 +133,7 @@ import (
 func {{.TypeName}}() *filago.Panel {
 	return filago.NewPanel("{{.Slug}}").
 		SetPath("/{{.Slug}}").
-		BrandName("{{.TypeName}}").
+		BrandName("{{.Title}}").
 		Colors(wire.ColorPalette{
 			Primary: "amber",
 			Danger:  "rose",
@@ -171,7 +179,7 @@ func (cmd *MakeResourceCommand) Run(_ context.Context, c *console.Console) error
 		Module:    cmd.module,
 		TypeName:  name + "Resource",
 		ModelName: modelName,
-		Slug:      toSlug(name) + "s",
+		Slug:      str.Plural(toSlug(name)),
 		FileBase:  data.ToSnakeCase(name) + "_resource",
 		Cluster:   cmd.cluster,
 	}
@@ -248,6 +256,7 @@ func (cmd *MakePageCommand) Run(_ context.Context, c *console.Console) error {
 	td := templateData{
 		Package:  cmd.pkg,
 		TypeName: name + "Page",
+		Title:    toTitle(name),
 		Slug:     toSlug(name),
 		FileBase: data.ToSnakeCase(name) + "_page",
 		Cluster:  cmd.cluster,
@@ -266,7 +275,7 @@ import (
 
 // New{{.TypeName}} constructs the {{.Slug}} custom Filago Page.
 func New{{.TypeName}}() *filago.CustomPageBuilder {
-	return filago.NewPage("{{.Slug}}", "{{.TypeName}}").
+	return filago.NewPage("{{.Slug}}", "{{.Title}}").
 		{{if .Cluster}}ClusterSlug("{{.Cluster}}").{{end}}
 		Props(func(_ *web.Request) (inertia.Props, error) {
 			return inertia.Props{}, nil
@@ -299,15 +308,20 @@ func (cmd *MakeWidgetCommand) Run(_ context.Context, c *console.Console) error {
 	td := templateData{
 		Package:  cmd.pkg,
 		TypeName: name + "Widget",
+		Title:    toTitle(name),
 		Slug:     data.ToSnakeCase(name),
 		FileBase: data.ToSnakeCase(name) + "_widget",
 	}
-	tmpl := widgetTemplate
-	switch strings.ToLower(strings.TrimSpace(cmd.kind)) {
+	var tmpl string
+	switch kind := strings.ToLower(strings.TrimSpace(cmd.kind)); kind {
+	case "stats":
+		tmpl = widgetTemplate
 	case "chart":
 		tmpl = widgetChartTemplate
 	case "custom":
 		tmpl = widgetCustomTemplate
+	default:
+		return fmt.Errorf("unknown widget type %q (use stats, chart, or custom)", kind)
 	}
 	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, tmpl, td)
 }
@@ -342,7 +356,7 @@ import (
 
 // New{{.TypeName}} builds the {{.Slug}} chart widget.
 func New{{.TypeName}}() *widget.ChartWidget {
-	return widget.NewChart("{{.Slug}}", "{{.TypeName}}", func(_ context.Context, _ map[string]any) (wire.ChartPayload, error) {
+	return widget.NewChart("{{.Slug}}", "{{.Title}}", func(_ context.Context, _ map[string]any) (wire.ChartPayload, error) {
 		return wire.ChartPayload{
 			Type:   "bar",
 			Labels: []string{},
@@ -364,7 +378,7 @@ import (
 
 // New{{.TypeName}} builds the {{.Slug}} custom widget.
 func New{{.TypeName}}() *widget.CustomWidget {
-	return widget.NewCustom("{{.Slug}}", "{{.TypeName}}", func(_ context.Context, _ map[string]any) (any, error) {
+	return widget.NewCustom("{{.Slug}}", "{{.Title}}", func(_ context.Context, _ map[string]any) (any, error) {
 		return map[string]any{}, nil
 	})
 }
@@ -389,18 +403,30 @@ func (*MakeRelationCommand) Arguments() []laravel.Argument {
 }
 func (cmd *MakeRelationCommand) Flags(fs *flag.FlagSet) {
 	cmd.bind(fs, "relations", "relations")
-	fs.StringVar(&cmd.parent, "parent", "ParentRecord", "Parent Go struct type")
-	fs.StringVar(&cmd.child, "child", "ChildRecord", "Child Go struct type")
+	fs.StringVar(&cmd.parent, "parent", "", "Parent Go struct type (generated as a type parameter when omitted)")
+	fs.StringVar(&cmd.child, "child", "", "Child Go struct type (generated as a type parameter when omitted)")
 }
 func (cmd *MakeRelationCommand) Run(_ context.Context, c *console.Console) error {
 	name := toPascal(c.Args[0])
+	parent, child := cmd.parent, cmd.child
+	var typeParams []string
+	if parent == "" {
+		parent = "Parent"
+		typeParams = append(typeParams, parent)
+	}
+	if child == "" {
+		child = "Child"
+		typeParams = append(typeParams, child)
+	}
 	td := templateData{
 		Package:    cmd.pkg,
 		TypeName:   name + "RelationManager",
+		Title:      toTitle(name),
 		Slug:       data.ToSnakeCase(name),
 		FileBase:   data.ToSnakeCase(name) + "_relation",
-		ParentName: cmd.parent,
-		ChildName:  cmd.child,
+		ParentName: parent,
+		ChildName:  child,
+		TypeParams: strings.Join(typeParams, ", "),
 	}
 	return writeGeneratedFile(c, filepath.Join(cmd.dir, td.FileBase+".go"), cmd.force, relationTemplate, td)
 }
@@ -414,14 +440,14 @@ import (
 )
 
 // New{{.TypeName}} builds a RelationManager bound to a parent Resource.
-func New{{.TypeName}}[Parent, Child any](repo data.Repository[Child], foreignKey string) filago.RegisteredRelationManager {
-	return filago.BindRelationManager(filago.RelationManager[Parent, Child]{
+func New{{.TypeName}}{{if .TypeParams}}[{{.TypeParams}} any]{{end}}(repo data.Repository[{{.ChildName}}], foreignKey string) filago.RegisteredRelationManager {
+	return filago.BindRelationManager(filago.RelationManager[{{.ParentName}}, {{.ChildName}}]{
 		RelationKey: "{{.Slug}}",
-		Label:       "{{.TypeName}}",
+		Label:       "{{.Title}}",
 		Kind:        "has_many",
 		ForeignKey:  foreignKey,
 		Repo:        repo,
-		BuildTable: func(b *table.Builder[Child]) *table.Blueprint {
+		BuildTable: func(b *table.Builder[{{.ChildName}}]) *table.Blueprint {
 			return b.Columns(
 				table.TextColumn("id").Sortable(),
 			).Build()
@@ -449,6 +475,7 @@ func (cmd *MakeClusterCommand) Run(_ context.Context, c *console.Console) error 
 	td := templateData{
 		Package:  cmd.pkg,
 		TypeName: name + "Cluster",
+		Title:    toTitle(name),
 		Slug:     toSlug(name),
 		FileBase: data.ToSnakeCase(name) + "_cluster",
 	}
@@ -463,7 +490,7 @@ import "github.com/itbm-labs/filago"
 func {{.TypeName}}() filago.Cluster {
 	return filago.Cluster{
 		Slug:  "{{.Slug}}",
-		Title: "{{.TypeName}}",
+		Title: "{{.Title}}",
 		Icon:  "heroicon-o-squares-2x2",
 	}
 }
@@ -610,9 +637,8 @@ func (*{{.TypeName}}) Boot(_ *filago.Panel) error {
 
 type MakeUserCommand struct {
 	generatorFlags
-	email    string
-	name     string
-	password string
+	email string
+	name  string
 }
 
 func (*MakeUserCommand) Name() string { return "make:filago-user" }
@@ -690,8 +716,8 @@ func NewSeed{{.TypeName}}(rawPassword string) (*{{.TypeName}}, string, error) {
 	}
 	return &{{.TypeName}}{
 		ID:           "usr_admin",
-		Name:         "{{.ModelName}}",
-		Email:        "{{.Slug}}",
+		Name:         {{printf "%q" .ModelName}},
+		Email:        {{printf "%q" .Slug}},
 		PasswordHash: string(hash),
 	}, rawPassword, nil
 }

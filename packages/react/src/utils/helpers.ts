@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { ColorPalette, ResponsiveSpan } from '@filago/core';
+import { isSafeUrl } from './sanitize.js';
 
 interface TailwindScale {
   50: string;
@@ -293,6 +294,20 @@ function resolvePaletteScale(colorValue: string | undefined, fallback: string): 
   return TAILWIND_PALETTES[fallback] ?? TAILWIND_PALETTES.amber;
 }
 
+const ALL_SHADES = [50, 100, 200, 400, 500, 600, 700, 800, 900, 950] as const;
+const STATUS_SHADES = [50, 100, 500, 600, 700] as const;
+
+const THEME_COLORS: ReadonlyArray<
+  [name: keyof ColorPalette, fallback: string, shades: ReadonlyArray<keyof TailwindScale>]
+> = [
+  ['primary', 'amber', ALL_SHADES],
+  ['danger', 'rose', STATUS_SHADES],
+  ['success', 'emerald', STATUS_SHADES],
+  ['warning', 'amber', STATUS_SHADES],
+  ['info', 'sky', STATUS_SHADES],
+  ['gray', 'zinc', ALL_SHADES],
+];
+
 /**
  * Maps PanelConfig.colors (Tailwind v4 color names or raw CSS color strings)
  * onto inline CSS custom properties applied to `.fg-shell`.
@@ -301,58 +316,10 @@ export function buildThemeVariables(colors?: ColorPalette): React.CSSProperties 
   const vars: Record<string, string> = {};
   if (!colors) return vars as React.CSSProperties;
 
-  const primary = resolvePaletteScale(colors.primary, 'amber');
-  vars['--fg-primary-50'] = primary[50];
-  vars['--fg-primary-100'] = primary[100];
-  vars['--fg-primary-200'] = primary[200];
-  vars['--fg-primary-400'] = primary[400];
-  vars['--fg-primary-500'] = primary[500];
-  vars['--fg-primary-600'] = primary[600];
-  vars['--fg-primary-700'] = primary[700];
-  vars['--fg-primary-800'] = primary[800];
-  vars['--fg-primary-900'] = primary[900];
-  vars['--fg-primary-950'] = primary[950];
-
-  const danger = resolvePaletteScale(colors.danger, 'rose');
-  vars['--fg-danger-50'] = danger[50];
-  vars['--fg-danger-100'] = danger[100];
-  vars['--fg-danger-500'] = danger[500];
-  vars['--fg-danger-600'] = danger[600];
-  vars['--fg-danger-700'] = danger[700];
-
-  const success = resolvePaletteScale(colors.success, 'emerald');
-  vars['--fg-success-50'] = success[50];
-  vars['--fg-success-100'] = success[100];
-  vars['--fg-success-500'] = success[500];
-  vars['--fg-success-600'] = success[600];
-  vars['--fg-success-700'] = success[700];
-
-  const warning = resolvePaletteScale(colors.warning, 'amber');
-  vars['--fg-warning-50'] = warning[50];
-  vars['--fg-warning-100'] = warning[100];
-  vars['--fg-warning-500'] = warning[500];
-  vars['--fg-warning-600'] = warning[600];
-  vars['--fg-warning-700'] = warning[700];
-
-  const info = resolvePaletteScale(colors.info, 'sky');
-  vars['--fg-info-50'] = info[50];
-  vars['--fg-info-100'] = info[100];
-  vars['--fg-info-500'] = info[500];
-  vars['--fg-info-600'] = info[600];
-  vars['--fg-info-700'] = info[700];
-
-  const gray = resolvePaletteScale(colors.gray, 'zinc');
-  vars['--fg-gray-50'] = gray[50];
-  vars['--fg-gray-100'] = gray[100];
-  vars['--fg-gray-200'] = gray[200];
-  vars['--fg-gray-400'] = gray[400];
-  vars['--fg-gray-500'] = gray[500];
-  vars['--fg-gray-600'] = gray[600];
-  vars['--fg-gray-700'] = gray[700];
-  vars['--fg-gray-800'] = gray[800];
-  vars['--fg-gray-900'] = gray[900];
-  vars['--fg-gray-950'] = gray[950];
-
+  for (const [name, fallback, shades] of THEME_COLORS) {
+    const scale = resolvePaletteScale(colors[name], fallback);
+    for (const shade of shades) vars[`--fg-${name}-${shade}`] = scale[shade];
+  }
   return vars as React.CSSProperties;
 }
 
@@ -380,25 +347,28 @@ function positiveSpan(value: number | undefined): number | undefined {
   return Math.round(value);
 }
 
+/** Picks the span for a large screen, or the nearest breakpoint that is set. */
+function effectiveSpan(span: ResponsiveSpan): number | undefined {
+  return (
+    positiveSpan(span.lg) ??
+    positiveSpan(span.md) ??
+    positiveSpan(span.sm) ??
+    positiveSpan(span.default) ??
+    positiveSpan(span.xl)
+  );
+}
+
 /**
  * Resolves the effective positive column/grid count from a ResponsiveSpan,
  * ignoring zero values emitted by Go encoding/json/v2 for unset breakpoints.
  */
 export function resolveResponsiveCount(span?: ResponsiveSpan, fallback = 1): number {
-  if (!span) return Math.max(1, fallback);
-  const chosen =
-    positiveSpan(span.lg) ??
-    positiveSpan(span.md) ??
-    positiveSpan(span.sm) ??
-    positiveSpan(span.default) ??
-    positiveSpan(span.xl);
-  return Math.max(1, chosen ?? fallback);
+  return Math.max(1, (span && effectiveSpan(span)) ?? fallback);
 }
 
 export function clampSpan(value: number | undefined, max = 12): number | undefined {
   const pos = positiveSpan(value);
-  if (pos === undefined) return undefined;
-  return Math.min(Math.max(1, max), Math.max(1, pos));
+  return pos === undefined ? undefined : Math.min(Math.max(1, max), pos);
 }
 
 /**
@@ -409,56 +379,19 @@ export function resolveColumnSpanStyle(
   span?: ResponsiveSpan,
   parentColumns?: number,
 ): React.CSSProperties {
-  if (!span) return {};
+  const effective = span && effectiveSpan(span);
+  if (!effective) return {};
   const maxCols = parentColumns && parentColumns > 0 ? Math.min(12, parentColumns) : 12;
-  const chosen =
-    positiveSpan(span.lg) ??
-    positiveSpan(span.md) ??
-    positiveSpan(span.sm) ??
-    positiveSpan(span.default) ??
-    positiveSpan(span.xl);
-  if (!chosen) return {};
+  const gridColumn = (value: number) =>
+    value >= maxCols ? '1 / -1' : `span ${value} / span ${value}`;
 
-  const clampedDefault = clampSpan(positiveSpan(span.default) ?? chosen, maxCols) ?? 1;
-  const clampedSm = clampSpan(span.sm, maxCols);
-  const clampedMd = clampSpan(span.md, maxCols);
-  const clampedLg = clampSpan(span.lg, maxCols);
-  const clampedXl = clampSpan(span.xl, maxCols);
-  const effective = clampSpan(chosen, maxCols) ?? 1;
-
-  const isFull = chosen >= 12 || (parentColumns !== undefined && chosen >= parentColumns);
-
-  const style: Record<string, string | number> = {
-    gridColumn: isFull ? '1 / -1' : `span ${effective} / span ${effective}`,
-    '--fg-span-default': isFull ? '1 / -1' : `span ${clampedDefault} / span ${clampedDefault}`,
+  const style: Record<string, string> = {
+    gridColumn: gridColumn(effective),
+    '--fg-span-default': gridColumn(positiveSpan(span.default) ?? effective),
   };
-  if (clampedSm !== undefined) {
-    style['--fg-span-sm'] =
-      (positiveSpan(span.sm) ?? 0) >= 12 ||
-      (parentColumns !== undefined && (positiveSpan(span.sm) ?? 0) >= parentColumns)
-        ? '1 / -1'
-        : `span ${clampedSm} / span ${clampedSm}`;
-  }
-  if (clampedMd !== undefined) {
-    style['--fg-span-md'] =
-      (positiveSpan(span.md) ?? 0) >= 12 ||
-      (parentColumns !== undefined && (positiveSpan(span.md) ?? 0) >= parentColumns)
-        ? '1 / -1'
-        : `span ${clampedMd} / span ${clampedMd}`;
-  }
-  if (clampedLg !== undefined) {
-    style['--fg-span-lg'] =
-      (positiveSpan(span.lg) ?? 0) >= 12 ||
-      (parentColumns !== undefined && (positiveSpan(span.lg) ?? 0) >= parentColumns)
-        ? '1 / -1'
-        : `span ${clampedLg} / span ${clampedLg}`;
-  }
-  if (clampedXl !== undefined) {
-    style['--fg-span-xl'] =
-      (positiveSpan(span.xl) ?? 0) >= 12 ||
-      (parentColumns !== undefined && (positiveSpan(span.xl) ?? 0) >= parentColumns)
-        ? '1 / -1'
-        : `span ${clampedXl} / span ${clampedXl}`;
+  for (const breakpoint of ['sm', 'md', 'lg', 'xl'] as const) {
+    const value = positiveSpan(span[breakpoint]);
+    if (value) style[`--fg-span-${breakpoint}`] = gridColumn(value);
   }
   return style as React.CSSProperties;
 }
@@ -585,24 +518,13 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function isSafeLinkUrl(raw: string): boolean {
-  const trimmed = raw.trim().toLowerCase();
-  return (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('mailto:') ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('#')
-  );
 }
 
 /**
@@ -623,19 +545,22 @@ export function renderSafeMarkdown(markdown: string): string {
   };
 
   const inline = (raw: string): string => {
-    let s = escapeHtml(raw);
-    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-    s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    s = s.replace(/_([^_]+)_/g, '<em>$1</em>');
-    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) => {
-      const decodedUrl = url.replace(/&amp;/g, '&');
-      if (!isSafeLinkUrl(decodedUrl)) return label;
-      return `<a href="${escapeHtml(decodedUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-    });
-    return s;
+    // Code and links are kept aside, so that emphasis does not change their content.
+    const kept: string[] = [];
+    const keep = (html: string) => `\u0000${kept.push(html) - 1}\u0000`;
+    const s = escapeHtml(raw.replaceAll('\u0000', ''))
+      .replace(/`([^`]+)`/g, (_m, code: string) => keep(`<code>${code}</code>`))
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) =>
+        isSafeUrl(url)
+          ? `${keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">`)}${label}${keep('</a>')}`
+          : label,
+      )
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+      .replace(/(^|\W)_([^_]+)_(?!\w)/g, '$1<em>$2</em>')
+      .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    return s.replace(/\u0000(\d+)\u0000/g, (_m, index: string) => kept[Number(index)]);
   };
 
   for (const line of lines) {
@@ -721,4 +646,26 @@ export function isImageUrl(src: string): boolean {
     /\.(png|jpe?g|gif|webp|avif|svg)(\?.*)?$/.test(lower) ||
     lower.includes('/_uploads/preview/')
   );
+}
+
+/** Returns a copy of items with one item moved to another position. */
+export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  const next = [...items];
+  if (from < 0 || from >= next.length || to < 0 || to >= next.length) return next;
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
+/** Maps a wire font weight name to its CSS value. */
+export function fontWeightValue(weight: unknown): number | undefined {
+  switch (weight) {
+    case 'bold':
+      return 700;
+    case 'semibold':
+      return 600;
+    case 'medium':
+      return 500;
+    default:
+      return undefined;
+  }
 }

@@ -2,7 +2,7 @@
 
 **FilamentPHP v5-inspired Admin Panels, Unified Schemas, Tables, Lazy Action Stacks, Widgets, Notifications & Multi-Tenancy — built natively for Official Laravel Go (`go.laravel.com`).**
 
-> Core FilamentPHP v5.x panel, auth/MFA, multi-tenancy, resource/relation, unified schema, table, action, widget, notification, CLI, testing, and `@filago/react` runtime capabilities are implemented and race-tested. See [`docs/parity-matrix.md`](docs/parity-matrix.md) for the full capability breakdown.
+> Core FilamentPHP v5.x panel, auth/MFA, multi-tenancy, resource/relation, unified schema, table, action, widget, notification, CLI, testing, and `@filago/react` runtime capabilities are implemented and race-tested. See [`docs/capabilities.md`](docs/capabilities.md) for the full capability breakdown.
 
 [![CI](https://github.com/itbm-labs/filago/actions/workflows/ci.yml/badge.svg)](https://github.com/itbm-labs/filago/actions/workflows/ci.yml)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
@@ -125,7 +125,7 @@ export const filago = createFilagoReactApp({
   widgets: { LiveMapWidget },
   pages: { CustomAnalyticsPage },
   icons: { 'brand-mark': BrandMarkIcon },
-  hooks: { 'panels::topbar.end': EnvironmentBadge },
+  hooks: { EnvironmentBadge }, // component name (server-side RenderHook) or slot name
   router,
 });
 ```

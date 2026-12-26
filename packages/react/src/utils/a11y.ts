@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from 'react';
+import { useLatest } from './hooks.js';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -22,6 +23,25 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
     }
     return true;
   });
+}
+
+/**
+ * Invokes onEscape before other Escape handlers while active (SSR-safe). Use it for the
+ * topmost overlay, because it stops the event from reaching the layers below.
+ */
+export function useEscapeKey(active: boolean, onEscape: () => void): void {
+  const onEscapeRef = useLatest(onEscape);
+  useEffect(() => {
+    if (!active || typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onEscapeRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [active, onEscapeRef]);
 }
 
 /**
@@ -92,10 +112,12 @@ export function useDetailsOutsideClose(
 /**
  * Traps keyboard Tab / Shift+Tab focus inside a modal dialog or slide-over drawer,
  * moving initial focus inside if necessary and restoring previous focus on close.
+ * Pass a different layer value when ref moves to another dialog of a stack.
  */
 export function useFocusTrap<T extends HTMLElement>(
   ref: RefObject<T | null>,
   active = true,
+  layer?: unknown,
 ): void {
   useEffect(() => {
     if (!active || typeof document === 'undefined') return;
@@ -149,5 +171,5 @@ export function useFocusTrap<T extends HTMLElement>(
         previouslyFocused.focus();
       }
     };
-  }, [ref, active]);
+  }, [ref, active, layer]);
 }

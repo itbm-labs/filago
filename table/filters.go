@@ -1,12 +1,14 @@
 package table
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/naming"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -23,7 +25,7 @@ type QueryBuilderRule struct {
 // TextConstraint creates a typed text QueryBuilderRule supporting string matching and null checks.
 func TextConstraint(col, label string) QueryBuilderRule {
 	if label == "" {
-		label = humanizeKey(col)
+		label = naming.HumanizePath(col)
 	}
 	return QueryBuilderRule{
 		Column:    col,
@@ -36,7 +38,7 @@ func TextConstraint(col, label string) QueryBuilderRule {
 // NumberConstraint creates a typed numeric QueryBuilderRule supporting comparisons, range, and null checks.
 func NumberConstraint(col, label string) QueryBuilderRule {
 	if label == "" {
-		label = humanizeKey(col)
+		label = naming.HumanizePath(col)
 	}
 	return QueryBuilderRule{
 		Column:    col,
@@ -49,7 +51,7 @@ func NumberConstraint(col, label string) QueryBuilderRule {
 // BooleanConstraint creates a typed boolean QueryBuilderRule supporting is_true, is_false, equality, and null checks.
 func BooleanConstraint(col, label string) QueryBuilderRule {
 	if label == "" {
-		label = humanizeKey(col)
+		label = naming.HumanizePath(col)
 	}
 	return QueryBuilderRule{
 		Column:    col,
@@ -62,7 +64,7 @@ func BooleanConstraint(col, label string) QueryBuilderRule {
 // DateConstraint creates a typed date QueryBuilderRule supporting date comparisons, ranges, and null checks.
 func DateConstraint(col, label string) QueryBuilderRule {
 	if label == "" {
-		label = humanizeKey(col)
+		label = naming.HumanizePath(col)
 	}
 	return QueryBuilderRule{
 		Column:    col,
@@ -75,7 +77,7 @@ func DateConstraint(col, label string) QueryBuilderRule {
 // SelectConstraint creates a typed select QueryBuilderRule supporting single/multi option matching and null checks.
 func SelectConstraint(col, label string, opts ...wire.SelectOption) QueryBuilderRule {
 	if label == "" {
-		label = humanizeKey(col)
+		label = naming.HumanizePath(col)
 	}
 	return QueryBuilderRule{
 		Column:    col,
@@ -129,7 +131,7 @@ func NewFilter(key string, compile func(active bool) []data.FilterClause) *Filte
 	f = &Filter{
 		key:    key,
 		kind:   "toggle",
-		label:  humanizeKey(key),
+		label:  naming.HumanizePath(key),
 		column: key,
 		compileFn: func(value any) ([]data.FilterClause, string) {
 			active, ok := value.(bool)
@@ -150,7 +152,7 @@ func SelectFilter(key string, opts ...wire.SelectOption) *Filter {
 	return &Filter{
 		key:     key,
 		kind:    "select",
-		label:   humanizeKey(key),
+		label:   naming.HumanizePath(key),
 		column:  key,
 		options: append([]wire.SelectOption(nil), opts...),
 	}
@@ -161,7 +163,7 @@ func TernaryFilter(key string) *Filter {
 	return &Filter{
 		key:         key,
 		kind:        "ternary",
-		label:       humanizeKey(key),
+		label:       naming.HumanizePath(key),
 		column:      key,
 		placeholder: "All",
 		trueLabel:   "Yes",
@@ -198,7 +200,7 @@ func FormFilter(
 	return &Filter{
 		key:           key,
 		kind:          "form",
-		label:         humanizeKey(key),
+		label:         naming.HumanizePath(key),
 		column:        key,
 		formBP:        bp,
 		formCompileFn: compile,
@@ -240,11 +242,7 @@ func DateRangeFilter(key, column string) *Filter {
 		if rawUntil, ok := state["until"]; ok && rawUntil != nil {
 			val, display := normalizeDateBound(rawUntil)
 			if display != "" {
-				clauses = append(clauses, data.FilterClause{
-					Key:      col,
-					Operator: "lte",
-					Value:    val,
-				})
+				clauses = append(clauses, untilClause(col, val))
 				indicators = append(indicators, wire.FilterIndicator{
 					Filter:    f.key,
 					Label:     fmt.Sprintf("%s until %s", f.label, display),
@@ -256,6 +254,17 @@ func DateRangeFilter(key, column string) *Filter {
 	})
 	f.column = column
 	return f
+}
+
+// untilClause matches dates up to and including until. For a date without a time, it
+// compares with the start of the next day so that the whole last day is included.
+func untilClause(column string, until any) data.FilterClause {
+	if s, ok := until.(string); ok {
+		if day, err := time.Parse(time.DateOnly, s); err == nil {
+			return data.FilterClause{Key: column, Operator: "lt", Value: day.AddDate(0, 0, 1).Format(time.DateOnly)}
+		}
+	}
+	return data.FilterClause{Key: column, Operator: "lte", Value: until}
 }
 
 func normalizeDateBound(raw any) (any, string) {
@@ -285,7 +294,7 @@ func QueryBuilderFilter(key string, rules ...QueryBuilderRule) *Filter {
 	ruleList := make([]QueryBuilderRule, 0, len(rules))
 	for _, r := range rules {
 		if r.Label == "" {
-			r.Label = humanizeKey(r.Column)
+			r.Label = naming.HumanizePath(r.Column)
 		}
 		if r.Kind == "" {
 			r.Kind = "text"
@@ -416,7 +425,7 @@ func (f *Filter) singleIndicator(raw any, defaultLabel string) []wire.FilterIndi
 	}}
 }
 
-func (f *Filter) compileAll(raw any, bp *Blueprint) ([]data.FilterClause, []wire.FilterIndicator) {
+func (f *Filter) compileAll(raw any) ([]data.FilterClause, []wire.FilterIndicator) {
 	if f.kind == "form" {
 		if f.formCompileFn == nil {
 			return nil, nil
@@ -495,10 +504,7 @@ func (f *Filter) compileAll(raw any, bp *Blueprint) ([]data.FilterClause, []wire
 	case "ternary":
 		s := strings.ToLower(strings.TrimSpace(fmt.Sprint(raw)))
 		if s == "true" || s == "1" {
-			tLbl := f.trueLabel
-			if tLbl == "" {
-				tLbl = "Yes"
-			}
+			tLbl := cmp.Or(f.trueLabel, "Yes")
 			clause := data.FilterClause{Key: f.column, Operator: "eq", Value: true}
 			if f.nullable {
 				clause = data.FilterClause{Key: f.column, Operator: "not_null"}
@@ -506,10 +512,7 @@ func (f *Filter) compileAll(raw any, bp *Blueprint) ([]data.FilterClause, []wire
 			return []data.FilterClause{clause}, f.singleIndicator(raw, f.label+": "+tLbl)
 		}
 		if s == "false" || s == "0" {
-			fLbl := f.falseLabel
-			if fLbl == "" {
-				fLbl = "No"
-			}
+			fLbl := cmp.Or(f.falseLabel, "No")
 			clause := data.FilterClause{Key: f.column, Operator: "eq", Value: false}
 			if f.nullable {
 				clause = data.FilterClause{Key: f.column, Operator: "null"}
@@ -526,7 +529,6 @@ func (f *Filter) compileAll(raw any, bp *Blueprint) ([]data.FilterClause, []wire
 		return []data.FilterClause{group}, f.singleIndicator(raw, f.label+" active")
 	}
 
-	_ = bp
 	return nil, nil
 }
 

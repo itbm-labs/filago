@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -67,7 +68,8 @@ func WithSQLite() Option {
 }
 
 // New boots panel inside an isolated in-memory Laravel Go test application.
-// If panel has no UserResolver, Harness automatically injects a thread-safe ActingAs resolver.
+// Unless panel is already booted, New replaces its UserResolver with one that returns the
+// ActingAs user first and then falls back to the panel's AuthProvider.
 func New(t testing.TB, panel *filago.Panel, opts ...Option) *Harness {
 	t.Helper()
 
@@ -239,7 +241,7 @@ func (h *Harness) DeleteResource(slug, recordKey string) *webtest.Response {
 // GlobalSearch calls GET /{panel}/_search?q=...
 func (h *Harness) GlobalSearch(query string) *webtest.Response {
 	h.t.Helper()
-	return h.client.GetJSON(h.prefix() + "/_search?q=" + query)
+	return h.client.GetJSON(h.prefix() + "/_search?q=" + url.QueryEscape(query))
 }
 
 // EvaluateSchema dispatches POST /{panel}/_schema/evaluate.
@@ -422,11 +424,11 @@ func AssertNotificationTitle(t testing.TB, resp wire.ActionSubmitResponse, wantT
 // TableToken extracts table.context_token from an Inertia ResourceIndex response.
 func TableToken(t testing.TB, res *webtest.Response) string {
 	t.Helper()
-	return fmt.Sprint(res.Prop[string]("table.context_token"))
+	return res.Prop[string]("table.context_token")
 }
 
 // SchemaToken extracts schema.context_token from an Inertia ResourceForm response.
 func SchemaToken(t testing.TB, res *webtest.Response) string {
 	t.Helper()
-	return fmt.Sprint(res.Prop[string]("schema.context_token"))
+	return res.Prop[string]("schema.context_token")
 }

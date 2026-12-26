@@ -1,10 +1,10 @@
 package filago
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 
+	"github.com/itbm-labs/filago/internal/message"
 	"github.com/itbm-labs/filago/schema"
 )
 
@@ -56,7 +56,7 @@ func (t *MapTranslator) Translate(locale, key string, params map[string]any) (st
 	if !ok {
 		return "", false
 	}
-	return applyMessageParams(tmpl, params), true
+	return message.Format(tmpl, params), true
 }
 
 // Catalog returns a flat merged map of UI translation keys for locale suitable for
@@ -105,14 +105,6 @@ func localeFallbackChain(locale string) []string {
 		chain = append(chain, "en")
 	}
 	return chain
-}
-
-func applyMessageParams(tmpl string, params map[string]any) string {
-	out := tmpl
-	for k, v := range params {
-		out = strings.ReplaceAll(out, ":"+k, fmt.Sprint(v))
-	}
-	return out
 }
 
 func defaultEnglishMessages() map[string]string {
@@ -176,7 +168,7 @@ func (p *Panel) translate(key, fallback string, params map[string]any) string {
 			return msg
 		}
 	}
-	return applyMessageParams(fallback, params)
+	return message.Format(fallback, params)
 }
 
 func (p *Panel) translateFunc() schema.TranslateFunc {

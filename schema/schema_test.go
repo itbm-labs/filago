@@ -1806,3 +1806,116 @@ func TestValidationRulesComprehensive(t *testing.T) {
 		}
 	})
 }
+
+type orderedLine struct {
+	Name string `json:"name"`
+}
+
+func TestRepeaterKeepsSliceOrder(t *testing.T) {
+	t.Parallel()
+
+	bp := schema.NewBlueprint(schema.Repeater("lines", schema.TextInput("name")))
+	lines := make([]orderedLine, 30)
+	for i := range lines {
+		lines[i].Name = fmt.Sprintf("line %02d", i)
+	}
+	ec := schema.NewEvalContext(context.Background())
+	ec.State = map[string]any{"lines": lines}
+	payload, err := schema.Evaluate(bp, ec, "tok", 1)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	items := payload.State["lines"].(map[string]any)
+	for i, item := range payload.Nodes[0].Children {
+		key := item.Props["item_key"].(string)
+		if got := items[key].(map[string]any)["name"]; got != lines[i].Name {
+			t.Fatalf("item %d is %v, want %s", i, got, lines[i].Name)
+		}
+	}
+}
+
+func TestEvaluatePatchRemovesDroppedProps(t *testing.T) {
+	t.Parallel()
+
+	bp := schema.NewBlueprint(
+		schema.TextInput("status").Live(),
+		schema.TextEntry("summary").TooltipFn(func(ec *schema.EvalContext, _ any) string {
+			if ec.Get("status") == "draft" {
+				return "Not published"
+			}
+			return ""
+		}),
+	)
+	resp, err := schema.EvaluatePatch(bp, schema.NewEvalContext(context.Background()), wire.SchemaEvalRequest{
+		Revision:     2,
+		TriggerPath:  "status",
+		TriggerEvent: "change",
+		PrevState:    map[string]any{"status": "draft", "summary": "x"},
+		State:        map[string]any{"status": "live", "summary": "x"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("EvaluatePatch: %v", err)
+	}
+	for _, patch := range resp.NodePatches {
+		if value, sent := patch.PropsPatch["tooltip"]; sent && value == nil {
+			return
+		}
+	}
+	t.Fatalf("expected a patch that clears the tooltip, got %+v", resp.NodePatches)
+}
+
+func TestRepeatableEntryItemsKeepPanelServices(t *testing.T) {
+	t.Parallel()
+
+	bp := schema.NewBlueprint(schema.RepeatableEntry("lines",
+		schema.TextEntry("name").FormatStateUsing(func(ec *schema.EvalContext, _ any) string {
+			return ec.T("greeting", "hello", nil)
+		}),
+	))
+	ec := schema.NewEvalContext(context.Background())
+	ec.Translate = func(string, string, map[string]any) string { return "bonjour" }
+	ec.State = map[string]any{"lines": []orderedLine{{Name: "a"}}}
+	payload, err := schema.Evaluate(bp, ec, "tok", 1)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if got := payload.Nodes[0].Children[0].Children[0].Props["formatted"]; got != "bonjour" {
+		t.Fatalf("got %v, want the translated text", got)
+	}
+}
+
+func TestDateTimeEntryAcceptsPointersAndPlainDates(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)
+	var missing *time.Time
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{&at, "26 Dec 2026 09:30"},
+		{at, "26 Dec 2026 09:30"},
+		{"2026-12-26 09:30:00", "26 Dec 2026 09:30"},
+		{"soon", "soon"},
+		{missing, ""},
+	} {
+		ec := schema.NewEvalContext(context.Background())
+		ec.State = map[string]any{"at": tc.value}
+		payload, err := schema.Evaluate(schema.NewBlueprint(schema.TextEntry("at").DateTime("")), ec, "tok", 1)
+		if err != nil {
+			t.Fatalf("Evaluate: %v", err)
+		}
+		if got, _ := payload.Nodes[0].Props["formatted"].(string); got != tc.want {
+			t.Errorf("DateTime(%v) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
+
+func TestSanitizeHTMLHardensBlankTargetLinks(t *testing.T) {
+	t.Parallel()
+
+	got := schema.SanitizeHTML(`<a href="https://example.com" rel="author" target="_blank">x</a>`)
+	if !strings.Contains(got, `rel="author noopener noreferrer"`) {
+		t.Fatalf("expected noopener and noreferrer to be added, got %s", got)
+	}
+}

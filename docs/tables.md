@@ -14,6 +14,7 @@ The `table` package builds immutable `*table.Blueprint` ASTs executed against an
   - Submit changes to `PATCH /{panel}/_table/cell`.
   - Enforce `ResourcePolicy[T].Update`, `.ValidateCell(fn)`, optional `.UpdateCell(fn)`, and tenant/parent foreign-key re-assertion before persistence.
   - On `403` or `422`, the server returns `{ "error": "...", "previous_cell": {...} }` so the frontend rolls back optimistic edits cleanly.
+  - `TextInputColumn` saves on Enter or when the field loses focus. Escape restores the saved value.
 
 ## Filters & Nested QueryBuilder (`table/filters.go`)
 
@@ -22,7 +23,7 @@ The `table` package builds immutable `*table.Blueprint` ASTs executed against an
 - `table.TernaryFilter(key)` — boolean or `.Nullable()` (`not_null`/`null`) filter with `.TrueLabel(...)`, `.FalseLabel(...)`, `.Placeholder(...)`.
 - `table.TrashedFilter()` — soft-delete filter (`""`, `"with"`, `"only"`).
 - `table.FormFilter(key, bp, compile)` — custom schema-backed filter embedding any `schema.Blueprint`.
-- `table.DateRangeFilter(key, column)` — built-in `FormFilter` with `"from"` and `"until"` `DatePicker` fields.
+- `table.DateRangeFilter(key, column)` — built-in `FormFilter` with `"from"` and `"until"` `DatePicker` fields. The range includes the whole `"until"` day.
 - `table.QueryBuilderFilter(key, rules...)` — nested AND/OR rule groups strictly validated against server-registered `QueryBuilderRule` columns and allowed operators (tampered unknown columns are stripped automatically). Construct typed rules with:
   - `table.TextConstraint(col, label)`
   - `table.NumberConstraint(col, label)`
@@ -39,5 +40,5 @@ Active filters automatically emit removable `wire.FilterIndicator` chips. Config
 - **Row Interaction, Columns & Visuals:** `.EmptyState(heading, description, icon, actions...)`, `.EmptyStateActions(actions...)`, `.RecordURL(fn)`, `.RecordAction(name)`, `.RecordClasses(fn)`, `.Striped()`, `.Poll("15s")`, `.CardGrid(wire.ResponsiveSpan{Default: 1, MD: 3})`, `.Reorderable("sort_order")`, and `.ReorderableColumns(true)` (persists user column order client-side per table).
 - **Bulk Selection Across Pages:** `.SelectAllAcrossPages()` and `.DeselectAfterBulk()` pair with `bp.BuildQuerySpec(params)` and `data.CollectMatchingKeys` so bulk actions can target every record matching the active query across all pages.
 - **Pagination & Sorting:** `.PaginationMode("offset" | "cursor")` (numbered page links with ellipsis for offset mode, Next/Previous for cursor mode), `.PerPage(25, 10, 25, 50, 100)` (client `per_page` values are clamped via `bp.NormalizePerPage`), `.DeferLoading(true)`, and 3-state column sorting (`asc` → `desc` → clear via `onSortClear` with `aria-sort`).
-- **Session Persistence (`table/session.go`):** Enable `.PersistSession(true)` to persist `Tab`, `Search`, `SortColumn`/`SortDirection`, `Filters`, `GroupBy`, `PerPage`, and `HiddenColumns` per user/table. `MergeSessionPreferences` merges selectively using `RequestParams.ExplicitKeys` so paginating (`?page=2`) never overwrites saved filters or hidden columns, and `RequestParams.ResetSession` clears saved preferences.
+- **Session Persistence (`table/session.go`):** Enable `.PersistSession(true)` to persist `Tab`, `Search`, `SortColumn`/`SortDirection`, `Filters`, `GroupBy`, `PerPage`, and `HiddenColumns` per user/table. `MergeSessionPreferences` merges selectively using `RequestParams.ExplicitKeys` so paginating (`?page=2`) never overwrites saved filters or hidden columns, and `RequestParams.ResetSession` clears saved preferences. An empty value (`?sort=`, `?group_by=`, `?search=`) clears that saved preference.
 - **React runtime:** `TableRenderer` renders standard tables, `CardGrid` cards, `Split`/`Stack`/`Panel` layout columns, `QueryBuilderInput`, drag-and-drop row reordering, column reordering, collapsible groups, `ActionGroup` dropdowns, bulk select-all across pages, numbered offset pagination, polling, empty state actions, per-row custom classes, and lazy modal action mounting.

@@ -5,12 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
-	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/google/uuid"
 
 	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/wire"
@@ -23,8 +21,9 @@ const (
 	ExportFormatXLSX = "xlsx"
 )
 
-// ExportXLSX streams records matching spec from repo into w as a valid OOXML (.xlsx)
-// workbook in bounded page chunks, reporting progress after each chunk and upon completion.
+// ExportXLSX writes records matching spec from repo into w as a valid OOXML (.xlsx)
+// workbook. It reads the records in bounded page chunks and reports progress after each
+// chunk, but holds all rows in memory until the workbook is written.
 func ExportXLSX[T any](
 	ctx context.Context,
 	jobID string,
@@ -36,96 +35,19 @@ func ExportXLSX[T any](
 	reporter ProgressReporter,
 ) (wire.JobProgressEvent, error) {
 	if jobID == "" {
-		jobID = "exp_" + uuid.NewString()[:8]
+		jobID = newTransferID("exp")
 	}
-
-	headers := make([]string, len(columns))
-	for i, c := range columns {
-		if c.Label != "" {
-			headers[i] = c.Label
-		} else {
-			headers[i] = c.Key
-		}
-	}
-
-	if spec.PerPage <= 0 {
-		spec.PerPage = 500
-	}
-	spec.Page = 1
-
-	evt := wire.JobProgressEvent{
-		WireVersion: wire.Version,
-		Event:       "filago.job.progress",
-		JobID:       jobID,
-		Kind:        "export",
-		Label:       label,
-		Status:      "running",
-	}
-	trackDB := hasTransferTable(ctx, "filago_exports")
-
-	sheetName := sanitizeWorksheetName(label)
 	var rows [][]string
-
-	for {
-		pageRes, err := repo.Paginate(ctx, spec, nil)
-		if err != nil {
-			evt.Status = "failed"
-			if trackDB {
-				_ = updateExportProgress(ctx, jobID, evt, "")
-			}
-			if reporter != nil {
-				reporter(ctx, evt)
-			}
-			return evt, fmt.Errorf("filago/action: export xlsx page %d: %w", spec.Page, err)
-		}
-		evt.TotalRows = pageRes.Total
-
-		for _, rec := range pageRes.Items {
-			row := make([]string, len(columns))
-			for i, col := range columns {
-				if col.Format != nil {
-					row[i] = col.Format(rec)
-				} else if val, ok := data.ReadPath(rec, col.Key); ok && val != nil {
-					row[i] = fmt.Sprint(val)
-				}
-			}
+	return runExport(ctx, jobID, label, repo, spec, columns, reporter, exportSink{
+		writeRow: func(row []string) error {
 			rows = append(rows, row)
-			evt.ProcessedRows++
-			evt.SuccessfulRows++
-		}
-
-		if trackDB {
-			_ = updateExportProgress(ctx, jobID, evt, "")
-		}
-		if reporter != nil {
-			reporter(ctx, evt)
-		}
-
-		if len(pageRes.Items) == 0 || evt.ProcessedRows >= evt.TotalRows {
-			break
-		}
-		spec.Page++
-	}
-
-	if err := WriteXLSX(w, sheetName, headers, rows); err != nil {
-		evt.Status = "failed"
-		if trackDB {
-			_ = updateExportProgress(ctx, jobID, evt, "")
-		}
-		if reporter != nil {
-			reporter(ctx, evt)
-		}
-		return evt, fmt.Errorf("filago/action: write xlsx: %w", err)
-	}
-
-	evt.Status = "completed"
-	if trackDB {
-		_ = updateExportProgress(ctx, jobID, evt, "")
-	}
-	if reporter != nil {
-		reporter(ctx, evt)
-	}
-	return evt, nil
+			return nil
+		},
+		endPage: func() error { return nil },
+		close: func() error {
+			return WriteXLSX(w, label, exportHeaders(columns), rows)
+		},
+	})
 }
 
 // WriteXLSX writes a standards-compliant OOXML Excel (.xlsx) workbook with a bold header row
@@ -259,9 +181,7 @@ func xlsxColumnLetters(n int) string {
 		chars = append(chars, byte('A'+(n%26)))
 		n /= 26
 	}
-	for i, j := 0, len(chars)-1; i < j; i, j = i+1, j-1 {
-		chars[i], chars[j] = chars[j], chars[i]
-	}
+	slices.Reverse(chars)
 	return string(chars)
 }
 
@@ -271,15 +191,8 @@ func sanitizeWorksheetName(name string) string {
 		return "Export"
 	}
 	replacer := strings.NewReplacer(":", "_", "\\", "_", "/", "_", "?", "_", "*", "_", "[", "_", "]", "_")
-	name = replacer.Replace(name)
-	runes := []rune(name)
-	if len(runes) > 31 {
-		name = string(runes[:31])
-	}
-	if name == "" {
-		return "Export"
-	}
-	return name
+	runes := []rune(replacer.Replace(name))
+	return string(runes[:min(len(runes), 31)])
 }
 
 func stripInvalidXMLChars(s string) string {

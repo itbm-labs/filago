@@ -1,14 +1,19 @@
 package schema
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/naming"
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -51,7 +56,7 @@ type Field struct {
 }
 
 func newField(kind, path string) *Field {
-	label := humanizePath(path)
+	label := naming.HumanizePath(path)
 	return &Field{
 		id:    "field_" + slugifyID(path),
 		kind:  kind,
@@ -59,18 +64,6 @@ func newField(kind, path string) *Field {
 		label: label,
 		props: make(map[string]any),
 	}
-}
-
-func humanizePath(path string) string {
-	parts := strings.Split(path, ".")
-	last := parts[len(parts)-1]
-	words := strings.Split(last, "_")
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 func (f *Field) ID() string       { return f.id }
@@ -141,11 +134,7 @@ func (f *Field) DefaultValue(ec *EvalContext) (any, bool) {
 
 // Required marks the field required both in UI metadata and server validation.
 func (f *Field) Required(req ...bool) *Field {
-	v := true
-	if len(req) > 0 {
-		v = req[0]
-	}
-	f.requiredFn = func(*EvalContext) bool { return v }
+	f.requiredFn = func(*EvalContext) bool { return optional.Bool(req) }
 	return f
 }
 
@@ -157,11 +146,7 @@ func (f *Field) RequiredFn(fn func(*EvalContext) bool) *Field {
 
 // Disabled disables the field statically.
 func (f *Field) Disabled(d ...bool) *Field {
-	v := true
-	if len(d) > 0 {
-		v = d[0]
-	}
-	f.disabledFn = func(*EvalContext) bool { return v }
+	f.disabledFn = func(*EvalContext) bool { return optional.Bool(d) }
 	return f
 }
 
@@ -185,11 +170,7 @@ func (f *Field) VisibleFn(fn func(*EvalContext) bool) *Field {
 
 // Hidden hides the field statically.
 func (f *Field) Hidden(h ...bool) *Field {
-	v := true
-	if len(h) > 0 {
-		v = h[0]
-	}
-	return f.Visible(!v)
+	return f.Visible(!optional.Bool(h))
 }
 
 // HiddenFn hides the field dynamically per request.
@@ -296,21 +277,13 @@ func (f *Field) SuffixIcon(icon string) *Field {
 
 // ReadOnly marks the input read-only (submitted with form unlike Disabled).
 func (f *Field) ReadOnly(ro ...bool) *Field {
-	v := true
-	if len(ro) > 0 {
-		v = ro[0]
-	}
-	f.props["read_only"] = v
+	f.props["read_only"] = optional.Bool(ro)
 	return f
 }
 
 // AutoFocus focuses the input when the form mounts.
 func (f *Field) AutoFocus(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["auto_focus"] = v
+	f.props["auto_focus"] = optional.Bool(enabled)
 	return f
 }
 
@@ -473,11 +446,15 @@ func (f *Field) Options(opts ...wire.SelectOption) *Field {
 	return f
 }
 
+// OptionsMap sets static options from a value-to-label map, sorted by label.
 func (f *Field) OptionsMap(m map[string]string) *Field {
 	opts := make([]wire.SelectOption, 0, len(m))
 	for k, v := range m {
 		opts = append(opts, wire.SelectOption{Value: k, Label: v})
 	}
+	slices.SortFunc(opts, func(a, b wire.SelectOption) int {
+		return cmp.Or(strings.Compare(a.Label, b.Label), strings.Compare(a.Value, b.Value))
+	})
 	f.options = opts
 	return f
 }
@@ -488,11 +465,7 @@ func (f *Field) OptionsFn(fn func(*EvalContext) []wire.SelectOption) *Field {
 }
 
 func (f *Field) Searchable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["searchable"] = v
+	f.props["searchable"] = optional.Bool(enabled)
 	return f
 }
 
@@ -504,11 +477,7 @@ func (f *Field) GetSearchResultsUsing(fn func(ec *EvalContext, search string) ([
 }
 
 func (f *Field) Multiple(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["multiple"] = v
+	f.props["multiple"] = optional.Bool(enabled)
 	return f
 }
 
@@ -536,20 +505,12 @@ func (f *Field) Relationship(name, titleAttr string) *Field {
 }
 
 func (f *Field) Preload(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["preload"] = v
+	f.props["preload"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Native(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["native"] = v
+	f.props["native"] = optional.Bool(enabled)
 	return f
 }
 
@@ -559,29 +520,17 @@ func (f *Field) OptionsLimit(n int) *Field {
 }
 
 func (f *Field) AllowHTML(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["allow_html"] = v
+	f.props["allow_html"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) SelectablePlaceholder(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["selectable_placeholder"] = v
+	f.props["selectable_placeholder"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) BulkToggleable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["bulk_toggleable"] = v
+	f.props["bulk_toggleable"] = optional.Bool(enabled)
 	return f
 }
 
@@ -591,20 +540,12 @@ func (f *Field) ColumnsCount(n int) *Field {
 }
 
 func (f *Field) Inline(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["inline"] = v
+	f.props["inline"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Grouped(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["grouped"] = v
+	f.props["grouped"] = optional.Bool(enabled)
 	return f
 }
 
@@ -635,11 +576,7 @@ func (f *Field) Rows(n int) *Field {
 
 // Autosize configures a Textarea to automatically grow vertically as the user types.
 func (f *Field) Autosize(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["autosize"] = v
+	f.props["autosize"] = optional.Bool(enabled)
 	return f
 }
 
@@ -664,11 +601,7 @@ func (f *Field) DisplayFormat(layout string) *Field {
 }
 
 func (f *Field) Seconds(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["seconds"] = v
+	f.props["seconds"] = optional.Bool(enabled)
 	return f
 }
 
@@ -697,7 +630,7 @@ func (f *Field) DisabledDates(dates ...string) *Field {
 		if _, blocked := set[raw]; blocked {
 			return ec.T("validation.disabled_date", fmt.Sprintf("The selected %s date is unavailable.", label), map[string]any{"attribute": label})
 		}
-		if t, ok := parseDateTime(value); ok {
+		if t, ok := convert.Time(value); ok {
 			if _, blocked := set[t.Format("2006-01-02")]; blocked {
 				return ec.T("validation.disabled_date", fmt.Sprintf("The selected %s date is unavailable.", label), map[string]any{"attribute": label})
 			}
@@ -762,10 +695,7 @@ func (f *Field) MinFiles(n int) *Field {
 }
 
 func (f *Field) Image(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
+	v := optional.Bool(enabled)
 	f.props["image"] = v
 	if v {
 		if _, has := f.props["accepted_file_types"]; !has {
@@ -776,10 +706,7 @@ func (f *Field) Image(enabled ...bool) *Field {
 }
 
 func (f *Field) Avatar(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
+	v := optional.Bool(enabled)
 	f.props["avatar"] = v
 	if v {
 		f.Image(true)
@@ -799,47 +726,27 @@ func (f *Field) ImageEditorAspectRatios(ratios ...string) *Field {
 }
 
 func (f *Field) Downloadable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["downloadable"] = v
+	f.props["downloadable"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Openable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["openable"] = v
+	f.props["openable"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Previewable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["previewable"] = v
+	f.props["previewable"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) PreserveFilenames(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["preserve_filenames"] = v
+	f.props["preserve_filenames"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Reorderable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["reorderable"] = v
+	f.props["reorderable"] = optional.Bool(enabled)
 	return f
 }
 
@@ -849,20 +756,12 @@ func (f *Field) Collapsible() *Field {
 }
 
 func (f *Field) Collapsed(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["collapsed"] = v
+	f.props["collapsed"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Cloneable(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["cloneable"] = v
+	f.props["cloneable"] = optional.Bool(enabled)
 	return f
 }
 
@@ -887,20 +786,12 @@ func (f *Field) GridColumns(n int) *Field {
 }
 
 func (f *Field) TableMode(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["table_mode"] = v
+	f.props["table_mode"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Simple(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["simple"] = v
+	f.props["simple"] = optional.Bool(enabled)
 	return f
 }
 
@@ -950,20 +841,12 @@ func (f *Field) ValueLabel(label string) *Field {
 }
 
 func (f *Field) EditableKeys(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["editable_keys"] = v
+	f.props["editable_keys"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) EditableValues(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["editable_values"] = v
+	f.props["editable_values"] = optional.Bool(enabled)
 	return f
 }
 
@@ -975,20 +858,12 @@ func (f *Field) Range(min, max float64) *Field {
 }
 
 func (f *Field) Pips(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["pips"] = v
+	f.props["pips"] = optional.Bool(enabled)
 	return f
 }
 
 func (f *Field) Tooltips(enabled ...bool) *Field {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	f.props["tooltips"] = v
+	f.props["tooltips"] = optional.Bool(enabled)
 	return f
 }
 
@@ -1161,25 +1036,8 @@ func (f *Field) validateUploadValue(ec *EvalContext, label string, value any) []
 	if isEmptyValue(value) {
 		return nil
 	}
-	var tokens []string
-	switch v := value.(type) {
-	case string:
-		if strings.TrimSpace(v) != "" {
-			tokens = []string{v}
-		}
-	case []string:
-		for _, s := range v {
-			if strings.TrimSpace(s) != "" {
-				tokens = append(tokens, s)
-			}
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				tokens = append(tokens, s)
-			}
-		}
-	}
+	paths, _ := uploadPaths(value)
+	tokens := slices.DeleteFunc(paths, func(path string) bool { return path == "" })
 
 	var errs []string
 	if minFiles, ok := f.props["min_files"].(int); ok && minFiles > 0 && len(tokens) < minFiles {
@@ -1197,11 +1055,11 @@ func (f *Field) validateUploadValue(ec *EvalContext, label string, value any) []
 				}
 				meta, err := inspector.Inspect(ec.UserID, tok)
 				if err != nil {
-					errs = append(errs, err.Error())
+					errs = append(errs, uploadErrorMessage(err))
 					continue
 				}
 				if err := f.validateUploadMeta(meta); err != nil {
-					errs = append(errs, err.Error())
+					errs = append(errs, uploadErrorMessage(err))
 				}
 			}
 		}
@@ -1212,14 +1070,14 @@ func (f *Field) validateUploadValue(ec *EvalContext, label string, value any) []
 func (f *Field) validateUploadMeta(meta wire.FileMeta) error {
 	if accepted, ok := f.props["accepted_file_types"].([]string); ok && len(accepted) > 0 {
 		if !mimeMatchesList(meta.MIME, meta.Name, accepted) {
-			return fmt.Errorf("%w: %s", ErrUploadDisallowedMIME, meta.MIME)
+			return ErrUploadDisallowedMIME
 		}
 	}
 	if maxKB, ok := f.props["max_size_kb"].(int64); ok && maxKB > 0 && meta.SizeBytes > maxKB*1024 {
-		return fmt.Errorf("%w: maximum size is %d KB", ErrUploadTooLarge, maxKB)
+		return uploadUserError(fmt.Sprintf("The file must not be larger than %d KB.", maxKB))
 	}
 	if minKB, ok := f.props["min_size_kb"].(int64); ok && minKB > 0 && meta.SizeBytes < minKB*1024 {
-		return fmt.Errorf("filago/schema: uploaded file must be at least %d KB", minKB)
+		return uploadUserError(fmt.Sprintf("The file must be at least %d KB.", minKB))
 	}
 	return nil
 }
@@ -1420,47 +1278,30 @@ func (f *Field) isItemContainer() bool {
 	return f != nil && (f.kind == "repeater" || f.kind == "builder")
 }
 
-// normalizeItems converts repeater/builder state into the UUID-keyed item map used by
-// the wire protocol. Struct slices hydrate as []any; they are assigned stable
-// generated keys before being sent to the client.
-func (f *Field) normalizeItems(ec *EvalContext) map[string]any {
-	return f.normalizeItemsAt(ec, f.path)
-}
-
+// normalizeItemsAt converts repeater/builder state into the UUID-keyed item map used by
+// the wire protocol. Slices are assigned time-ordered keys before being sent to the
+// client, so sorting an item map by key always gives the order of the items.
 func (f *Field) normalizeItemsAt(ec *EvalContext, effPath string) map[string]any {
 	if f == nil || !f.isItemContainer() {
 		return nil
 	}
 	value := ec.Get(effPath)
-	switch v := value.(type) {
-	case map[string]any:
-		return v
-	case []any:
-		items := make(map[string]any, len(v))
-		for _, item := range v {
-			if m, ok := itemAsMap(item); ok {
-				items[uuid.NewString()] = m
-			}
-		}
-		ec.Set(effPath, items)
-		return items
-	default:
-		items := make(map[string]any)
-		if value != nil {
-			rv := reflect.ValueOf(value)
-			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
-				for i := 0; i < rv.Len(); i++ {
-					if m, ok := itemAsMap(rv.Index(i).Interface()); ok {
-						items[uuid.NewString()] = m
-					}
-				}
-				ec.Set(effPath, items)
-				return items
-			}
-			ec.Set(effPath, items)
-		}
+	if items, ok := value.(map[string]any); ok {
 		return items
 	}
+	items := make(map[string]any)
+	if value == nil {
+		return items
+	}
+	if rv := reflect.ValueOf(value); rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		for i := range rv.Len() {
+			if m, ok := itemAsMap(rv.Index(i).Interface()); ok {
+				items[uuid.Must(uuid.NewV7()).String()] = m
+			}
+		}
+	}
+	ec.Set(effPath, items)
+	return items
 }
 
 func itemAsMap(item any) (map[string]any, bool) {
@@ -1483,17 +1324,13 @@ func itemAsMap(item any) (map[string]any, bool) {
 
 func (f *Field) evaluateRepeaterItems(ec *EvalContext, effPath string) ([]wire.SchemaNode, []wire.SchemaNode, error) {
 	items := f.normalizeItemsAt(ec, effPath)
-	templateEC := f.itemContextAt(ec, map[string]any{}, effPath)
+	templateEC := ec.itemContext(map[string]any{}, effPath)
 	template, err := evaluateNodesWithPrefix(f.children, templateEC, "")
 	if err != nil {
 		return nil, nil, err
 	}
 
-	keys := make([]string, 0, len(items))
-	for key := range items {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(items))
 
 	if len(keys) == 0 {
 		return nil, template, nil
@@ -1505,7 +1342,7 @@ func (f *Field) evaluateRepeaterItems(ec *EvalContext, effPath string) ([]wire.S
 		if item == nil {
 			item = map[string]any{}
 		}
-		itemEC := f.itemContextAt(ec, item, effPath)
+		itemEC := ec.itemContext(item, effPath)
 		nodes, err := evaluateNodesWithPrefix(f.children, itemEC, "")
 		if err != nil {
 			return nil, nil, err
@@ -1539,7 +1376,7 @@ func (f *Field) evaluateBuilderItems(ec *EvalContext, effPath string) ([]wire.Sc
 	items := f.normalizeItemsAt(ec, effPath)
 	blockTemplates := make(map[string][]wire.SchemaNode, len(f.blocks))
 	for _, b := range f.blocks {
-		templateEC := f.itemContextAt(ec, map[string]any{}, effPath)
+		templateEC := ec.itemContext(map[string]any{}, effPath)
 		tplNodes, err := evaluateNodesWithPrefix(b.Children, templateEC, "")
 		if err != nil {
 			return nil, nil, err
@@ -1547,11 +1384,7 @@ func (f *Field) evaluateBuilderItems(ec *EvalContext, effPath string) ([]wire.Sc
 		blockTemplates[b.Type] = tplNodes
 	}
 
-	keys := make([]string, 0, len(items))
-	for key := range items {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(items))
 
 	if len(keys) == 0 {
 		return nil, blockTemplates, nil
@@ -1569,7 +1402,7 @@ func (f *Field) evaluateBuilderItems(ec *EvalContext, effPath string) ([]wire.Sc
 		itemState, childPathPrefix := builderItemStateAndPrefix(effPath, key, item)
 		var prefixed []wire.SchemaNode
 		if ok {
-			itemEC := f.itemContextAt(ec, itemState, effPath)
+			itemEC := ec.itemContext(itemState, effPath)
 			nodes, err := evaluateNodesWithPrefix(block.Children, itemEC, "")
 			if err != nil {
 				return nil, nil, err
@@ -1614,28 +1447,6 @@ func builderItemStateAndPrefix(containerPath, key string, item map[string]any) (
 		return dataMap, containerPath + "." + key + ".data"
 	}
 	return item, containerPath + "." + key
-}
-
-func (f *Field) itemContext(ec *EvalContext, state map[string]any) *EvalContext {
-	return f.itemContextAt(ec, state, f.path)
-}
-
-func (f *Field) itemContextAt(ec *EvalContext, state map[string]any, containerPath string) *EvalContext {
-	child := NewEvalContext(ec.Ctx)
-	child.Operation = ec.Operation
-	child.PanelID = ec.PanelID
-	child.TenantID = ec.TenantID
-	child.UserID = ec.UserID
-	child.RecordKey = ec.RecordKey
-	child.Locale = ec.Locale
-	child.Record = ec.Record
-	child.UploadStager = ec.UploadStager
-	child.Translate = ec.Translate
-	child.LoadRelationshipOptions = ec.LoadRelationshipOptions
-	child.Parent = ec
-	child.itemContainerPath = containerPath
-	child.State = state
-	return child
 }
 
 func prefixSchemaNode(node wire.SchemaNode, prefix, key string) wire.SchemaNode {

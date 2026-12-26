@@ -14,6 +14,7 @@ import {
   safeParseJson,
   stageUpload,
   subscribeChannelEvents,
+  subscribeFilagoReverb,
   validateWizardStep,
   type EchoChannelLike,
   type EchoLike,
@@ -457,10 +458,10 @@ describe('@filago/core protocol clients', () => {
     if (!htmlCellErr.ok) {
       assert.equal(htmlCellErr.status, 500);
       assert.equal(htmlCellErr.error, 'HTTP 500');
-      assert.deepEqual(htmlCellErr.previousCell, { value: null });
+      assert.equal(htmlCellErr.previousCell, undefined);
     }
 
-    // tableClient: JSON error without previous_cell falls back to { value: null }.
+    // tableClient: JSON error without previous_cell leaves the rollback value to the caller.
     const partialCellErr = await mutateTableCell({
       url: '/admin/_table/cell',
       contextToken: 'tok',
@@ -474,7 +475,7 @@ describe('@filago/core protocol clients', () => {
     if (!partialCellErr.ok) {
       assert.equal(partialCellErr.status, 403);
       assert.equal(partialCellErr.error, 'Permission denied');
-      assert.deepEqual(partialCellErr.previousCell, { value: null });
+      assert.deepEqual(partialCellErr.previousCell, undefined);
     }
 
     // reorderTableRows: non-JSON 403 error throws informative Error.
@@ -580,8 +581,8 @@ describe('@filago/core protocol clients', () => {
     assert.equal(res.ok, false);
     if (!res.ok) {
       assert.equal(res.status, 422);
-      assert.equal(res.previousCell.value, 'pending');
-      assert.equal(res.previousCell.badge_color, 'warning');
+      assert.equal(res.previousCell?.value, 'pending');
+      assert.equal(res.previousCell?.badge_color, 'warning');
     }
   });
 
@@ -940,5 +941,77 @@ describe('@filago/core protocol clients', () => {
     );
     cleanupMinimal();
     assert.deepEqual(minimalLeft, ['filago.admin.custom']);
+  });
+
+  it('settles superseded evaluations and compares with the last evaluated state', async () => {
+    const bodies: Array<{ revision: number; prev_state?: unknown }> = [];
+    const client = new SchemaEvaluatorClient({
+      evaluateUrl: '/admin/_schema/evaluate',
+      initialState: { name: '' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { revision: number };
+        bodies.push(body);
+        return new Response(
+          JSON.stringify({ revision: body.revision, state_patch: { slug: 'ab' } }),
+        );
+      },
+    });
+    const evaluate = (state: Record<string, unknown>, debounceMs: number) =>
+      client.evaluate({
+        contextToken: 'tok',
+        triggerPath: 'name',
+        triggerEvent: 'change',
+        state,
+        debounceMs,
+      });
+
+    const superseded = evaluate({ name: 'a' }, 5);
+    const latest = evaluate({ name: 'ab' }, 5);
+    assert.equal(await superseded, null);
+    assert.ok(await latest);
+    await evaluate({ name: 'abc', slug: 'ab' }, 0);
+
+    assert.deepEqual(
+      bodies.map((b) => b.prev_state),
+      [{ name: '' }, { name: 'ab', slug: 'ab' }],
+    );
+
+    const cancelled = evaluate({ name: 'abcd' }, 1000);
+    client.cancel();
+    assert.equal(await cancelled, null);
+  });
+
+  it('removes props that the server patches to null', () => {
+    const nodes: SchemaNode[] = [
+      { id: 'n', kind: 'text_input', visible: true, props: { prefix: '£', mask: '99' } },
+    ];
+    const [node] = applyNodePatches(nodes, { n: { props_patch: { prefix: null, mask: '9' } } });
+    assert.deepEqual(node.props, { mask: '9' });
+  });
+
+  it('keeps widget listeners when the panel subscription is cleaned up', () => {
+    const active = new Set<unknown>();
+    const left: string[] = [];
+    const channel: EchoChannelLike = {
+      listen(_event, cb) {
+        active.add(cb);
+        return this;
+      },
+      stopListening(_event, cb) {
+        active.delete(cb);
+        return this;
+      },
+    };
+    const echo: EchoLike = { private: () => channel, leave: (name) => void left.push(name) };
+    subscribeChannelEvents(echo, 'panel.admin', ['order.created'], () => {});
+    const cleanup = subscribeFilagoReverb(
+      echo,
+      { panel_channel: 'panel.admin', user_channel: 'user.1' },
+      { onResourceChanged: () => {}, onNotificationReceived: () => {} },
+    );
+    assert.equal(active.size, 3);
+    cleanup();
+    assert.equal(active.size, 1);
+    assert.deepEqual(left, []);
   });
 });

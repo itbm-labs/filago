@@ -1,20 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActionStackClient,
   SchemaEvaluatorClient,
   applyNodePatches,
   applyStatePatch,
-  createFilagoEndpoints,
   csrfHeaders,
-  deleteStagedUpload,
-  mutateTableCell,
-  reorderTableRows,
-  stageUpload,
   type ActionDescriptor,
-  type ActiveModalLayer,
   type ColorPalette,
-  type MountFrame,
-  type Notification,
   type SchemaNode,
   type SchemaPayload,
   type SharedProps,
@@ -22,493 +13,70 @@ import {
   type WidgetPayload,
 } from '@filago/core';
 import { PanelLayout } from '../shell/PanelLayout.js';
-import { SchemaRenderer } from '../schema/SchemaRenderer.js';
-import { TableRenderer, type TableActionClickOptions } from '../table/TableRenderer.js';
+import { SchemaRenderer, type SchemaRendererProps } from '../schema/SchemaRenderer.js';
+import { TableRenderer } from '../table/TableRenderer.js';
 import { WidgetGrid } from '../widget/WidgetGrid.js';
-import {
-  ActionModalStack,
-  type KeyBindingAction,
-  type ModalLayerClientPatch,
-} from '../action/ActionModalStack.js';
+import { ActionModalStack } from '../action/ActionModalStack.js';
+import { ActionButton } from '../components/ActionButton.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { Badge, SpaLink } from '../components/primitives.js';
 import { buildThemeVariables, copyTextToClipboard } from '../utils/helpers.js';
-import { useFilagoRouter, type FilagoPageComponent } from '../registry.js';
+import type { FilagoPageComponent } from '../registry.js';
+import { RelationSection, type RelationTab } from './RelationSection.js';
+import {
+  FieldErrors,
+  LabelledInput,
+  buildUpdatedUrl,
+  failureMessage,
+  makeToast,
+  requestJson,
+  singularizeTitle,
+  usePanelPage,
+  useUnsavedChangesWarning,
+  type PageResponseBody,
+} from './support.js';
+import { useTableMutations, useTableQueryHandlers } from './tableState.js';
+import { useActionStack } from './useActionStack.js';
 
-// -----------------------------------------------------------------------------
-// Shared Helpers
-// -----------------------------------------------------------------------------
+export type { RelationTab } from './RelationSection.js';
 
-function buildUpdatedUrl(
-  updates: Record<string, string | null | undefined>,
-  resetPage = true,
-): string | null {
-  if (typeof window === 'undefined') return null;
-  const url = new URL(window.location.href);
-  for (const [key, value] of Object.entries(updates)) {
-    if (value === null || value === undefined) {
-      url.searchParams.delete(key);
-    } else {
-      url.searchParams.set(key, value);
-    }
-  }
-  if (resetPage) {
-    url.searchParams.delete('page');
-  }
-  return `${url.pathname}${url.search}${url.hash}`;
+function HeaderActions({
+  actions,
+  onTrigger,
+  onNavigate,
+}: {
+  actions: ActionDescriptor[];
+  onTrigger: (action: ActionDescriptor) => void;
+  onNavigate: (url: string) => void;
+}) {
+  return actions.map((action) => (
+    <ActionButton
+      key={action.name}
+      action={action}
+      onTrigger={onTrigger}
+      onNavigate={onNavigate}
+    />
+  ));
 }
 
-function singularizeTitle(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) return 'Record';
-  if (/ies$/i.test(trimmed) && trimmed.length > 3) {
-    return trimmed.slice(0, -3) + 'y';
-  }
-  if (/(ses|xes|zes|ches|shes)$/i.test(trimmed) && trimmed.length > 3) {
-    return trimmed.slice(0, -2);
-  }
-  if (/s$/i.test(trimmed) && !/(ss|us|is)$/i.test(trimmed) && trimmed.length > 2) {
-    return trimmed.slice(0, -1);
-  }
-  return trimmed;
-}
-
-function makeUploadFn(uploadStageUrl: string) {
-  return async (file: File, onProgress?: (percent: number) => void) => {
-    const res = await stageUpload({
-      url: uploadStageUrl,
-      file,
-      filename: file.name,
-      headers: csrfHeaders(),
-      onProgress,
-    });
-    return { token: res.token, meta: res.meta };
-  };
-}
-
-function makeDeleteUploadFn(uploadDeleteUrl: string) {
-  return async (token: string) => {
-    await deleteStagedUpload({
-      url: uploadDeleteUrl,
-      token,
-      headers: csrfHeaders(),
-    });
-  };
-}
-
-function makeToast(title: string, status: Notification['status'] = 'success', body?: string): Notification {
-  return {
-    id: `fg_toast_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    status,
-    title,
-    body,
-  };
-}
-
-function renderHeaderActionButtons(
-  actions: ActionDescriptor[] | undefined,
-  onTrigger: (act: ActionDescriptor) => void,
-  onNavigate: (url: string) => void,
-) {
-  if (!actions || actions.length === 0) return null;
-  return actions.map((act) =>
-    act.url && !act.opens_modal && !act.disabled ? (
-      <a
-        key={act.name}
-        href={act.url}
-        className="fg-ac-btn"
-        data-color={act.color}
-        onClick={(e) => {
-          if (!e.metaKey && !e.ctrlKey && e.button === 0) {
-            e.preventDefault();
-            onNavigate(act.url!);
-          }
-        }}
-      >
-        {act.icon && <FilagoIcon name={act.icon} size={15} />}
-        <span>{act.label}</span>
-        {act.badge && (
-          <span className="fg-ta-badge" data-color={act.badge_color ?? 'primary'}>
-            {act.badge}
-          </span>
-        )}
-      </a>
-    ) : (
-      <button
-        key={act.name}
-        type="button"
-        className="fg-ac-btn"
-        data-color={act.color}
-        disabled={act.disabled}
-        onClick={() => onTrigger(act)}
-      >
-        {act.icon && <FilagoIcon name={act.icon} size={15} />}
-        <span>{act.label}</span>
-        {act.badge && (
-          <span className="fg-ta-badge" data-color={act.badge_color ?? 'primary'}>
-            {act.badge}
-          </span>
-        )}
-      </button>
-    ),
-  );
-}
-
-// -----------------------------------------------------------------------------
-// Interactive Relation Manager Tabs (shared by ResourceFormPage & ResourceViewPage)
-// -----------------------------------------------------------------------------
-
-export interface RelationTab {
-  key: string;
-  title: string;
-  relationship_type: string;
-  table: TablePayload;
-}
-
-function InteractiveRelationSection({
+function PageWidgets({
   filago,
-  relations,
-  onNotify,
+  widgets,
+  footer = false,
 }: {
   filago: SharedProps;
-  relations: RelationTab[];
-  onNotify: (n: Notification) => void;
+  widgets: WidgetPayload[];
+  footer?: boolean;
 }) {
-  const router = useFilagoRouter();
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [tablesByKey, setTablesByKey] = useState<Record<string, TablePayload>>(() => {
-    const map: Record<string, TablePayload> = {};
-    for (const r of relations) map[r.key] = r.table;
-    return map;
-  });
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [activeModalRelKey, setActiveModalRelKey] = useState<string>('');
-  const [submitting, setSubmitting] = useState(false);
-  const searchTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  if (widgets.length === 0) return null;
+  const grid = <WidgetGrid widgets={widgets} reverbChannel={filago.panel.reverb.panel_channel} />;
+  return footer ? <div style={{ marginTop: '1.5rem' }}>{grid}</div> : grid;
+}
 
-  useEffect(() => {
-    setTablesByKey((prev) => {
-      const next: Record<string, TablePayload> = { ...prev };
-      for (const r of relations) next[r.key] = r.table;
-      return next;
-    });
-  }, [relations]);
-
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
-
-  const fetchRelationTable = useCallback(
-    async (relKey: string, currentTable: TablePayload, params: Record<string, string | null | undefined>) => {
-      const q = new URLSearchParams();
-      q.set('context_token', currentTable.context_token);
-      if (currentTable.query.tab) q.set('tab', currentTable.query.tab);
-      if (currentTable.query.search) q.set('search', currentTable.query.search);
-      if (currentTable.query.sort) {
-        q.set('sort', currentTable.query.sort.column);
-        q.set('dir', currentTable.query.sort.direction);
-      }
-      if (currentTable.query.group_by) q.set('group_by', currentTable.query.group_by);
-      if (currentTable.query.filters && Object.keys(currentTable.query.filters).length > 0) {
-        q.set('filters', JSON.stringify(currentTable.query.filters));
-      }
-      if (currentTable.pagination.page) q.set('page', String(currentTable.pagination.page));
-      if (currentTable.pagination.per_page) q.set('per_page', String(currentTable.pagination.per_page));
-
-      for (const [k, v] of Object.entries(params)) {
-        if (v === null || v === undefined || v === '') q.delete(k);
-        else q.set(k, v);
-      }
-
-      try {
-        const res = await fetch(`${endpoints.relationTable}?${q.toString()}`, {
-          credentials: 'same-origin',
-          headers: { Accept: 'application/json', ...csrfHeaders() },
-        });
-        if (!res.ok) return;
-        const nextPayload = (await res.json()) as TablePayload;
-        if (nextPayload && nextPayload.table_id) {
-          setTablesByKey((prev) => ({ ...prev, [relKey]: nextPayload }));
-        }
-      } catch (err) {
-        onNotify(makeToast((err as Error).message || 'Failed to load relation table', 'danger'));
-      }
-    },
-    [endpoints.relationTable, onNotify],
-  );
-
-  if (relations.length === 0) return null;
-
-  const safeIdx = Math.min(activeIdx, relations.length - 1);
-  const activeRel = relations[safeIdx];
-  const activeTable = tablesByKey[activeRel.key] ?? activeRel.table;
-
-  const handleCellChange = async (recordKey: string, column: string, value: unknown) => {
-    const prevCell = activeTable.rows.find((r) => r.key === recordKey)?.cells[column];
-    setTablesByKey((prev) => {
-      const cur = prev[activeRel.key] ?? activeRel.table;
-      return {
-        ...prev,
-        [activeRel.key]: {
-          ...cur,
-          rows: cur.rows.map((r) =>
-            r.key === recordKey
-              ? { ...r, cells: { ...r.cells, [column]: { ...(r.cells[column] ?? { value: '' }), value } } }
-              : r,
-          ),
-        },
-      };
-    });
-
-    try {
-      const outcome = await mutateTableCell({
-        url: endpoints.tableCell,
-        contextToken: activeTable.context_token,
-        recordKey,
-        column,
-        value,
-        headers: csrfHeaders(),
-      });
-      if (!outcome.ok) {
-        if (prevCell) {
-          setTablesByKey((prev) => {
-            const cur = prev[activeRel.key] ?? activeRel.table;
-            return {
-              ...prev,
-              [activeRel.key]: {
-                ...cur,
-                rows: cur.rows.map((r) =>
-                  r.key === recordKey ? { ...r, cells: { ...r.cells, [column]: prevCell } } : r,
-                ),
-              },
-            };
-          });
-        }
-        onNotify(makeToast(outcome.error, 'danger'));
-        return;
-      }
-      setTablesByKey((prev) => {
-        const cur = prev[activeRel.key] ?? activeRel.table;
-        return {
-          ...prev,
-          [activeRel.key]: {
-            ...cur,
-            rows: cur.rows.map((r) =>
-              r.key === recordKey ? { ...r, cells: { ...r.cells, [column]: outcome.cell } } : r,
-            ),
-          },
-        };
-      });
-      for (const n of outcome.notifications ?? []) onNotify(n);
-    } catch (err) {
-      if (prevCell) {
-        setTablesByKey((prev) => {
-          const cur = prev[activeRel.key] ?? activeRel.table;
-          return {
-            ...prev,
-            [activeRel.key]: {
-              ...cur,
-              rows: cur.rows.map((r) =>
-                r.key === recordKey ? { ...r, cells: { ...r.cells, [column]: prevCell } } : r,
-              ),
-            },
-          };
-        });
-      }
-      onNotify(makeToast((err as Error).message, 'danger'));
-    }
-  };
-
-  const openRelAction = async (
-    action: ActionDescriptor,
-    frame: MountFrame,
-    bulkKeys?: string[],
-    opts?: TableActionClickOptions,
-  ) => {
-    try {
-      actionClient.clear();
-      setActiveModalRelKey(activeRel.key);
-      await actionClient.mount({
-        contextToken: activeTable.context_token,
-        frame: { ...frame, action: frame.action || action.name },
-        bulkRecordKeys: bulkKeys,
-        selectAll: opts?.selectAll,
-        tableQuery: activeTable.query,
-      });
-      setLayers([...actionClient.stack]);
-    } catch (err) {
-      onNotify(makeToast((err as Error).message, 'danger'));
-    }
-  };
-
-  const submitRelAction = async (modalState?: Record<string, unknown>) => {
-    setSubmitting(true);
-    try {
-      const result = await actionClient.submit(modalState);
-      for (const n of result.outcome.notifications ?? []) onNotify(n);
-      if (result.outcome.type === 'redirect' && result.outcome.redirect_url) {
-        router.visit(result.outcome.redirect_url);
-        return;
-      }
-      if (result.outcome.type === 'download' && result.outcome.download_url && typeof window !== 'undefined') {
-        window.location.assign(result.outcome.download_url);
-        return;
-      }
-      if (result.outcome.type === 'push_modal' && result.outcome.push_frame) {
-        await actionClient.mount({
-          contextToken: activeTable.context_token,
-          frame: result.outcome.push_frame,
-        });
-      }
-      setLayers([...actionClient.stack]);
-      if (result.outcome.type === 'close' || result.outcome.type === 'reload') {
-        const targetKey = activeModalRelKey || activeRel.key;
-        const targetTbl = tablesByKey[targetKey] ?? activeTable;
-        void fetchRelationTable(targetKey, targetTbl, {});
-      }
-    } catch (err) {
-      onNotify(makeToast((err as Error).message, 'danger'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <section style={{ marginTop: '1.5rem' }} aria-label="Related records">
-      <div role="tablist" className="fg-tablist">
-        {relations.map((rel, idx) => (
-          <button
-            key={rel.key}
-            type="button"
-            role="tab"
-            aria-selected={idx === safeIdx}
-            className="fg-ac-btn"
-            data-color={idx === safeIdx ? 'primary' : undefined}
-            onClick={() => setActiveIdx(idx)}
-          >
-            {rel.title}
-          </button>
-        ))}
-      </div>
-
-      <TableRenderer
-        table={activeTable}
-        translations={filago.panel.translations}
-        onSearchChange={(search) => {
-          if (searchTimers.current[activeRel.key]) {
-            clearTimeout(searchTimers.current[activeRel.key]);
-          }
-          searchTimers.current[activeRel.key] = setTimeout(() => {
-            void fetchRelationTable(activeRel.key, activeTable, {
-              search: search || null,
-              page: null,
-            });
-          }, 250);
-        }}
-        onTabChange={(tab) => void fetchRelationTable(activeRel.key, activeTable, { tab, page: null })}
-        onSortChange={(column, direction) =>
-          void fetchRelationTable(activeRel.key, activeTable, { sort: column, dir: direction, page: null })
-        }
-        onSortClear={() =>
-          void fetchRelationTable(activeRel.key, activeTable, { sort: null, dir: null, page: null })
-        }
-        onFiltersChange={(filters) =>
-          void fetchRelationTable(activeRel.key, activeTable, {
-            filters: Object.keys(filters).length > 0 ? JSON.stringify(filters) : null,
-            page: null,
-          })
-        }
-        onResetFilters={() =>
-          void fetchRelationTable(activeRel.key, activeTable, { filters: null, page: null })
-        }
-        onRemoveIndicator={(removeKey) => {
-          const next = { ...(activeTable.query.filters ?? {}) };
-          delete next[removeKey];
-          void fetchRelationTable(activeRel.key, activeTable, {
-            filters: Object.keys(next).length > 0 ? JSON.stringify(next) : null,
-            page: null,
-          });
-        }}
-        onGroupByChange={(groupBy) =>
-          void fetchRelationTable(activeRel.key, activeTable, { group_by: groupBy || null, page: null })
-        }
-        onHiddenColumnsChange={(cols) =>
-          void fetchRelationTable(activeRel.key, activeTable, {
-            hidden_columns: cols.length > 0 ? cols.join(',') : null,
-          })
-        }
-        onPageChange={(page) => void fetchRelationTable(activeRel.key, activeTable, { page: String(page) })}
-        onPerPageChange={(perPage) =>
-          void fetchRelationTable(activeRel.key, activeTable, { per_page: String(perPage), page: null })
-        }
-        onCursorChange={(cursor) => void fetchRelationTable(activeRel.key, activeTable, { cursor })}
-        onInlineCellChange={handleCellChange}
-        onReorderRows={async (orderedKeys) => {
-          try {
-            await reorderTableRows({
-              url: endpoints.tableReorder,
-              contextToken: activeTable.context_token,
-              orderedKeys,
-              headers: csrfHeaders(),
-            });
-          } catch (err) {
-            onNotify(makeToast((err as Error).message, 'danger'));
-            void fetchRelationTable(activeRel.key, activeTable, {});
-          }
-        }}
-        onActionClick={(action, frame, bulkKeys, opts) => {
-          if (action.url && !action.opens_modal) {
-            router.visit(action.url);
-            return;
-          }
-          if (action.opens_modal) {
-            void openRelAction(action, frame, bulkKeys, opts);
-          }
-        }}
-        onPoll={() => void fetchRelationTable(activeRel.key, activeTable, {})}
-      />
-
-      <ActionModalStack
-        layers={layers}
-        submitting={submitting}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={submitRelAction}
-        onLayerPatch={(idx, patch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-        onPushAction={(frame) => {
-          void actionClient
-            .mount({ contextToken: activeTable.context_token, frame })
-            .then(() => setLayers([...actionClient.stack]));
-        }}
-        onUpload={makeUploadFn(endpoints.uploadsStage)}
-        onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-        uploadPreviewBaseUrl={endpoints.uploadsPreview}
-      />
-    </section>
-  );
+/** Serializes a dashboard filter value for the query string. */
+function filterQueryValue(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
 // -----------------------------------------------------------------------------
@@ -534,161 +102,64 @@ export function DashboardPage({
   context_token,
   ...deferredProps
 }: DashboardPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router } = page;
   const [filterState, setFilterState] = useState<Record<string, unknown>>(
     filters_schema?.state ?? {},
   );
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
+  const actions = useActionStack(page, {
+    contextToken: context_token || filters_schema?.context_token,
+    keyBindingActions: header_actions,
+    onSettled: ({ type, reload_props }) => {
+      if (type === 'reload' || (type === 'close' && reload_props?.length)) {
+        router.reload({ only: reload_props, preserveState: true, preserveScroll: true });
+      }
+    },
+  });
 
   useEffect(() => {
-    if (filters_schema?.state) {
-      setFilterState(filters_schema.state);
-    }
+    if (filters_schema?.state) setFilterState(filters_schema.state);
   }, [filters_schema?.state]);
 
   const deferredWidgets = Object.entries(deferredProps)
     .filter(([key, value]) => key.startsWith('widget_') && value && typeof value === 'object')
     .map(([, value]) => value as WidgetPayload);
-  const allWidgets = [...widgets, ...deferredWidgets];
 
-  const effectiveContextToken = context_token || filters_schema?.context_token || '';
-
-  const openHeaderAction = async (act: ActionDescriptor) => {
-    if (act.url && !act.opens_modal) {
-      router.visit(act.url);
-      return;
-    }
-    if (!act.opens_modal || !effectiveContextToken) return;
-    try {
-      actionClient.clear();
-      await actionClient.mount({
-        contextToken: effectiveContextToken,
-        frame: { action: act.name },
-      });
-      setLayers([...actionClient.stack]);
-    } catch (err) {
-      setNotifications((prev) => [...prev, makeToast((err as Error).message, 'danger')]);
-    }
-  };
-
-  const submitHeaderAction = async (modalState?: Record<string, unknown>) => {
-    setSubmitting(true);
-    try {
-      const res = await actionClient.submit(modalState);
-      if (res.outcome.notifications?.length) {
-        setNotifications((prev) => [...prev, ...res.outcome.notifications!]);
-      }
-      if (res.outcome.type === 'redirect' && res.outcome.redirect_url) {
-        router.visit(res.outcome.redirect_url);
-        return;
-      }
-      if (res.outcome.type === 'download' && res.outcome.download_url && typeof window !== 'undefined') {
-        window.location.assign(res.outcome.download_url);
-        return;
-      }
-      if (res.outcome.type === 'push_modal' && res.outcome.push_frame) {
-        await actionClient.mount({
-          contextToken: effectiveContextToken,
-          frame: res.outcome.push_frame,
-        });
-      }
-      setLayers([...actionClient.stack]);
-      if (res.outcome.type === 'reload' || (res.outcome.type === 'close' && res.outcome.reload_props?.length)) {
-        router.reload({ only: res.outcome.reload_props, preserveState: true, preserveScroll: true });
-      }
-    } catch (err) {
-      setNotifications((prev) => [...prev, makeToast((err as Error).message, 'danger')]);
-    } finally {
-      setSubmitting(false);
-    }
+  const changeFilters = (next: Record<string, unknown>) => {
+    setFilterState(next);
+    const url = buildUpdatedUrl(
+      Object.fromEntries(
+        Object.entries(next).map(([key, value]) => [key, filterQueryValue(value)]),
+      ),
+      false,
+    );
+    if (url) router.visit(url, { preserveState: true, preserveScroll: true, replace: true });
   };
 
   return (
     <PanelLayout
       filago={filago}
       title={title}
-      notifications={notifications}
-      headerActions={renderHeaderActionButtons(
-        header_actions,
-        (act) => void openHeaderAction(act),
-        (url) => router.visit(url),
-      )}
+      notifications={page.notifications}
+      headerActions={
+        <HeaderActions
+          actions={header_actions}
+          onTrigger={actions.trigger}
+          onNavigate={(url) => router.visit(url)}
+        />
+      }
     >
       {filters_schema && (
         <div style={{ marginBottom: '1.5rem' }}>
           <SchemaRenderer
             nodes={filters_schema.nodes}
             state={filterState}
-            onChange={(_path, _val, next) => {
-              setFilterState(next);
-              const queryUpdates: Record<string, string | null> = {};
-              for (const [k, v] of Object.entries(next)) {
-                queryUpdates[k] =
-                  v === null || v === undefined || v === ''
-                    ? null
-                    : typeof v === 'object'
-                      ? JSON.stringify(v)
-                      : String(v);
-              }
-              const nextUrl = buildUpdatedUrl(queryUpdates, false);
-              if (nextUrl) {
-                router.visit(nextUrl, { preserveState: true, preserveScroll: true, replace: true });
-              }
-            }}
+            onChange={(_path, _value, next) => changeFilters(next)}
           />
         </div>
       )}
-      <WidgetGrid
-        widgets={allWidgets}
-        reverbChannel={filago.panel.reverb.panel_channel}
-      />
-      <ActionModalStack
-        layers={layers}
-        submitting={submitting}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={submitHeaderAction}
-        onLayerPatch={(idx, patch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-        onPushAction={(frame) => {
-          if (!effectiveContextToken) return;
-          void actionClient
-            .mount({ contextToken: effectiveContextToken, frame })
-            .then(() => setLayers([...actionClient.stack]));
-        }}
-        onUpload={makeUploadFn(endpoints.uploadsStage)}
-        onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-        uploadPreviewBaseUrl={endpoints.uploadsPreview}
-      />
+      <PageWidgets filago={filago} widgets={[...widgets, ...deferredWidgets]} />
+      <ActionModalStack {...actions.modalProps} />
     </PanelLayout>
   );
 }
@@ -718,244 +189,65 @@ export function ResourceIndexPage({
   header_widgets = [],
   footer_widgets = [],
 }: ResourceIndexPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router, endpoints, notify } = page;
   const [tableState, setTableState] = useState<TablePayload>(table);
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [actionError, setActionError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setTableState(table);
   }, [table]);
 
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
-
-  const pushNotification = useCallback((n: Notification) => {
-    setNotifications((prev) => [...prev, n]);
-  }, []);
-
-  const visitQuery = useCallback(
-    (updates: Record<string, string | null | undefined>, resetPage = true) => {
-      const nextUrl = buildUpdatedUrl(updates, resetPage);
-      if (nextUrl) {
-        router.visit(nextUrl, { preserveState: true, preserveScroll: true });
-      }
+  const queryHandlers = useTableQueryHandlers(tableState, (updates, resetPage) => {
+    const url = buildUpdatedUrl(updates, resetPage);
+    if (url) router.visit(url, { preserveState: true, preserveScroll: true });
+  });
+  const mutations = useTableMutations({
+    table: tableState,
+    cellUrl: endpoints.tableCell,
+    reorderUrl: endpoints.tableReorder,
+    updateTable: setTableState,
+    notify,
+  });
+  const actions = useActionStack(page, {
+    contextToken: tableState.context_token,
+    tableQuery: tableState.query,
+    keyBindingActions: [...header_actions, ...(tableState.header_actions ?? [])],
+    onErrorChange: setActionError,
+    onSettled: ({ type, reload_props }) => {
+      if (type !== 'close' && type !== 'reload') return;
+      const only = reload_props?.length ? reload_props : ['table'];
+      router.reload({ only, preserveState: true, preserveScroll: true });
     },
-    [router],
-  );
-
-  const openAction = useCallback(
-    async (
-      action: { name: string; label: string },
-      frame: MountFrame,
-      bulkKeys?: string[],
-      opts?: TableActionClickOptions,
-    ) => {
-      setActionError('');
-      try {
-        actionClient.clear();
-        await actionClient.mount({
-          contextToken: tableState.context_token,
-          frame: { ...frame, action: frame.action || action.name },
-          bulkRecordKeys: bulkKeys,
-          selectAll: opts?.selectAll,
-          tableQuery: tableState.query,
-        });
-        setLayers([...actionClient.stack]);
-      } catch (err) {
-        setActionError((err as Error).message);
-      }
-    },
-    [actionClient, tableState.context_token, tableState.query],
-  );
-
-  const submitAction = async (modalState?: Record<string, unknown>) => {
-    setActionError('');
-    setSubmitting(true);
-    try {
-      const result = await actionClient.submit(modalState, {
-        tableQuery: tableState.query,
-      });
-      for (const n of result.outcome.notifications ?? []) {
-        pushNotification(n);
-      }
-      if (result.outcome.type === 'redirect' && result.outcome.redirect_url) {
-        router.visit(result.outcome.redirect_url);
-        return;
-      }
-      if (
-        result.outcome.type === 'download' &&
-        result.outcome.download_url &&
-        typeof window !== 'undefined'
-      ) {
-        window.location.assign(result.outcome.download_url);
-        return;
-      }
-      if (result.outcome.type === 'push_modal' && result.outcome.push_frame) {
-        await actionClient.mount({
-          contextToken: tableState.context_token,
-          frame: result.outcome.push_frame,
-        });
-      }
-      setLayers([...actionClient.stack]);
-      if (result.outcome.type === 'close' || result.outcome.type === 'reload') {
-        const only =
-          result.outcome.reload_props && result.outcome.reload_props.length > 0
-            ? result.outcome.reload_props
-            : ['table'];
-        router.reload({ only, preserveState: true, preserveScroll: true });
-      }
-    } catch (err) {
-      setActionError((err as Error).message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const changeCell = async (recordKey: string, column: string, value: unknown) => {
-    const previous = tableState.rows.find((row) => row.key === recordKey)?.cells[column];
-    setTableState((prev) => ({
-      ...prev,
-      rows: prev.rows.map((row) =>
-        row.key === recordKey
-          ? { ...row, cells: { ...row.cells, [column]: { ...(row.cells[column] ?? { value: '' }), value } } }
-          : row,
-      ),
-    }));
-    try {
-      const outcome = await mutateTableCell({
-        url: endpoints.tableCell,
-        contextToken: tableState.context_token,
-        recordKey,
-        column,
-        value,
-        headers: csrfHeaders(),
-      });
-      if (!outcome.ok) {
-        const rollback = outcome.previousCell ?? previous;
-        if (rollback) {
-          setTableState((prev) => ({
-            ...prev,
-            rows: prev.rows.map((row) =>
-              row.key === recordKey
-                ? { ...row, cells: { ...row.cells, [column]: rollback } }
-                : row,
-            ),
-          }));
-        }
-        pushNotification(makeToast(outcome.error, 'danger'));
-        return;
-      }
-      setTableState((prev) => ({
-        ...prev,
-        rows: prev.rows.map((row) =>
-          row.key === recordKey
-            ? { ...row, cells: { ...row.cells, [column]: outcome.cell } }
-            : row,
-        ),
-      }));
-      for (const n of outcome.notifications ?? []) pushNotification(n);
-    } catch (err) {
-      if (previous) {
-        setTableState((prev) => ({
-          ...prev,
-          rows: prev.rows.map((row) =>
-            row.key === recordKey
-              ? { ...row, cells: { ...row.cells, [column]: previous } }
-              : row,
-          ),
-        }));
-      }
-      pushNotification(makeToast((err as Error).message, 'danger'));
-    }
-  };
-
-  const handleReorderRows = async (orderedKeys: string[]) => {
-    const prevRows = tableState.rows;
-    const byKey = new Map(prevRows.map((r) => [r.key, r]));
-    const reordered = orderedKeys
-      .map((k) => byKey.get(k))
-      .filter((r): r is NonNullable<typeof r> => Boolean(r));
-    setTableState((prev) => ({ ...prev, rows: reordered }));
-    try {
-      await reorderTableRows({
-        url: endpoints.tableReorder,
-        contextToken: tableState.context_token,
-        orderedKeys,
-        headers: csrfHeaders(),
-      });
-    } catch (err) {
-      setTableState((prev) => ({ ...prev, rows: prevRows }));
-      pushNotification(makeToast((err as Error).message, 'danger'));
-    }
-  };
-
-  const keyBindings = useMemo<KeyBindingAction[]>(() => {
-    const list: KeyBindingAction[] = [];
-    for (const act of [...header_actions, ...(tableState.header_actions ?? [])]) {
-      if (!act.key_bindings?.length) continue;
-      list.push({
-        action: act,
-        onTrigger: () => {
-          if (act.url && !act.opens_modal) router.visit(act.url);
-          else if (act.opens_modal) void openAction(act, { action: act.name });
-        },
-      });
-    }
-    return list;
-  }, [header_actions, tableState.header_actions, router, openAction]);
-
-  const filterState = tableState.query.filters ?? {};
+  });
 
   return (
     <PanelLayout
       filago={filago}
       title={title}
-      notifications={notifications}
+      notifications={page.notifications}
       headerActions={
         <>
-          {renderHeaderActionButtons(
-            header_actions,
-            (act) => void openAction(act, { action: act.name }),
-            (url) => router.visit(url),
-          )}
+          <HeaderActions
+            actions={header_actions}
+            onTrigger={actions.trigger}
+            onNavigate={(url) => router.visit(url)}
+          />
           {can_create && create_url && (
-            <a
+            <SpaLink
               href={create_url}
               className="fg-ac-btn"
               data-color="primary"
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && e.button === 0) {
-                  e.preventDefault();
-                  router.visit(create_url);
-                }
-              }}
+              onVisit={(url) => router.visit(url)}
             >
               <FilagoIcon name="heroicon-o-plus" size={16} />
               <span>New {singularizeTitle(title)}</span>
-            </a>
+            </SpaLink>
           )}
         </>
       }
     >
-      <WidgetGrid
-        widgets={header_widgets}
-        reverbChannel={filago.panel.reverb.panel_channel}
-      />
+      <PageWidgets filago={filago} widgets={header_widgets} />
 
       {actionError && (
         <p role="alert" className="fg-fo-error" style={{ marginBottom: '0.75rem' }}>
@@ -966,95 +258,15 @@ export function ResourceIndexPage({
       <TableRenderer
         table={tableState}
         translations={filago.panel.translations}
-        onSearchChange={(search) => {
-          if (searchTimer.current) clearTimeout(searchTimer.current);
-          searchTimer.current = setTimeout(() => visitQuery({ search }), 300);
-        }}
-        onTabChange={(tab) => visitQuery({ tab })}
-        onSortChange={(column, direction) => visitQuery({ sort: column, dir: direction })}
-        onSortClear={() => visitQuery({ sort: null, dir: null })}
-        onFiltersChange={(filters) =>
-          visitQuery({
-            filters: JSON.stringify(filters),
-          })
-        }
-        onResetFilters={() => visitQuery({ filters: '{}', search: '' })}
-        onRemoveIndicator={(removeKey) => {
-          const next = { ...filterState };
-          if (removeKey.includes('.')) {
-            const [parent, child] = removeKey.split('.', 2);
-            const sub = next[parent];
-            if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
-              const copy = { ...(sub as Record<string, unknown>) };
-              delete copy[child];
-              if (Object.keys(copy).length === 0) delete next[parent];
-              else next[parent] = copy;
-            }
-          } else {
-            delete next[removeKey];
-          }
-          visitQuery({ filters: Object.keys(next).length ? JSON.stringify(next) : '{}' });
-        }}
-        onGroupByChange={(groupBy) => visitQuery({ group_by: groupBy || null })}
-        onHiddenColumnsChange={(cols) =>
-          visitQuery({ hidden_columns: cols.join(',') }, false)
-        }
-        onPageChange={(page) => visitQuery({ page: String(page) }, false)}
-        onPerPageChange={(perPage) => visitQuery({ per_page: String(perPage) })}
-        onCursorChange={(cursor) => visitQuery({ cursor }, false)}
-        onInlineCellChange={changeCell}
-        onReorderRows={handleReorderRows}
+        {...queryHandlers}
+        {...mutations}
         onRowNavigate={(url) => router.visit(url)}
         onPoll={() => router.reload({ only: ['table'], preserveState: true, preserveScroll: true })}
-        onActionClick={(action, frame, bulkKeys, opts) => {
-          if (action.url && !action.opens_modal) {
-            router.visit(action.url);
-            return;
-          }
-          if (action.opens_modal) {
-            void openAction(action, frame, bulkKeys, opts);
-          }
-        }}
+        onActionClick={actions.trigger}
       />
 
-      <div style={{ marginTop: '1.5rem' }}>
-        <WidgetGrid
-          widgets={footer_widgets}
-          reverbChannel={filago.panel.reverb.panel_channel}
-        />
-      </div>
-
-      <ActionModalStack
-        layers={layers}
-        submitting={submitting}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        actionsForKeyBindings={keyBindings}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={submitAction}
-        onLayerPatch={(idx: number, patch: ModalLayerClientPatch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-        onPushAction={(frame) => {
-          void actionClient
-            .mount({ contextToken: tableState.context_token, frame })
-            .then(() => setLayers([...actionClient.stack]));
-        }}
-        onUpload={makeUploadFn(endpoints.uploadsStage)}
-        onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-        uploadPreviewBaseUrl={endpoints.uploadsPreview}
-      />
+      <PageWidgets filago={filago} widgets={footer_widgets} footer />
+      <ActionModalStack {...actions.modalProps} />
     </PanelLayout>
   );
 }
@@ -1100,26 +312,20 @@ export function ResourceFormPage({
   relation_managers = [],
   onSubmit,
 }: ResourceFormPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router, endpoints, uploads, notify } = page;
   const [state, setState] = useState<Record<string, unknown>>(schema.state ?? {});
   const [nodes, setNodes] = useState<SchemaNode[]>(schema.nodes ?? []);
   const [errors, setErrors] = useState<Record<string, string[]>>(initialErrors);
   const [announcements, setAnnouncements] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string>('');
+  const [formError, setFormError] = useState('');
   const [isDirty, setIsDirty] = useState(false);
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [modalSubmitting, setModalSubmitting] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const warnBeforeLeaving = Boolean(filago.panel.unsaved_changes_alerts) && isDirty;
+  useUnsavedChangesWarning(warnBeforeLeaving);
 
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const prevStateRef = useRef<Record<string, unknown>>(schema.state ?? {});
-
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
+  // The evaluator lives as long as the page, so it uses the first schema of the page.
+  const initialSchemaRef = useRef(schema);
   const evaluator = useMemo(
     () =>
       new SchemaEvaluatorClient(
@@ -1128,51 +334,31 @@ export function ResourceFormPage({
           optionsUrl: endpoints.schemaOptions,
           validateStepUrl: endpoints.schemaValidateStep,
           headers: csrfHeaders(),
+          initialState: initialSchemaRef.current.state,
         },
-        schema.revision ?? 1,
+        initialSchemaRef.current.revision ?? 1,
       ),
-    [
-      endpoints.schemaEvaluate,
-      endpoints.schemaOptions,
-      endpoints.schemaValidateStep,
-      schema.revision,
-    ],
+    [endpoints.schemaEvaluate, endpoints.schemaOptions, endpoints.schemaValidateStep],
   );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
-
-  // UnsavedChangesAlerts beforeunload protection
-  useEffect(() => {
-    if (!filago.panel.unsaved_changes_alerts || !isDirty || typeof window === 'undefined') {
-      return;
-    }
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [filago.panel.unsaved_changes_alerts, isDirty]);
-
   useEffect(() => () => evaluator.cancel(), [evaluator]);
 
-  const pushNotification = useCallback((n: Notification) => {
-    setNotifications((prev) => [...prev, n]);
-  }, []);
+  const actions = useActionStack(page, {
+    contextToken: schema.context_token,
+    keyBindingActions: header_actions,
+    onErrorChange: setFormError,
+    onSettled: (outcome, stackIsEmpty) => {
+      // A modal such as "create option" can change this form when the last layer closes.
+      if (stackIsEmpty && outcome.parent_state_patch) {
+        setState((prev) => applyStatePatch(prev, outcome.parent_state_patch));
+        setIsDirty(true);
+      }
+      if (stackIsEmpty) setNodes((prev) => applyNodePatches(prev, outcome.parent_node_patches));
+      if (outcome.type === 'redirect') setIsDirty(false);
+      if (outcome.type === 'reload') router.reload({ only: outcome.reload_props });
+    },
+  });
 
-  const evaluateLive = (
-    path: string,
-    node: SchemaNode,
-    prevSnapshot: Record<string, unknown>,
-    nextState: Record<string, unknown>,
-  ) => {
+  const evaluateLive = (path: string, node: SchemaNode, nextState: Record<string, unknown>) => {
     if (!node.live || !schema.context_token) return;
     const event = node.live.mode === 'blur' ? 'blur' : 'change';
     void evaluator
@@ -1181,40 +367,20 @@ export function ResourceFormPage({
         triggerPath: path,
         triggerEvent: event,
         dirtyPaths: [path],
-        prevState: prevSnapshot,
         state: nextState,
         debounceMs: event === 'blur' ? 0 : (node.live.debounce_ms ?? 0),
       })
       .then((resp) => {
         if (!resp) return;
-        if (resp.state_patch) {
-          setState((prev) => {
-            const patched = applyStatePatch(prev, resp.state_patch);
-            prevStateRef.current = patched;
-            return patched;
-          });
-        }
-        if (resp.node_patches) {
-          setNodes((prev) => applyNodePatches(prev, resp.node_patches));
-        }
-        if (resp.errors) {
-          setErrors((prev) => ({ ...prev, ...resp.errors }));
-        }
-        if (resp.a11y_announcements) {
-          setAnnouncements(resp.a11y_announcements);
-        }
+        setState((prev) => applyStatePatch(prev, resp.state_patch));
+        setNodes((prev) => applyNodePatches(prev, resp.node_patches));
+        if (resp.errors) setErrors((prev) => ({ ...prev, ...resp.errors }));
+        if (resp.a11y_announcements) setAnnouncements(resp.a11y_announcements);
       })
       .catch((err: Error) => setFormError(err.message));
   };
 
-  const handleChange = (
-    path: string,
-    _value: unknown,
-    nextState: Record<string, unknown>,
-    node: SchemaNode,
-  ) => {
-    const prevSnapshot = prevStateRef.current;
-    prevStateRef.current = nextState;
+  const handleChange: SchemaRendererProps['onChange'] = (path, _value, nextState, node) => {
     setState(nextState);
     setIsDirty(true);
     setErrors((prev) => {
@@ -1223,80 +389,18 @@ export function ResourceFormPage({
       delete next[path];
       return next;
     });
-    if (node.live?.mode !== 'blur') {
-      evaluateLive(path, node, prevSnapshot, nextState);
-    }
+    if (node.live?.mode !== 'blur') evaluateLive(path, node, nextState);
   };
 
   const handleBlur = (path: string, node: SchemaNode) => {
-    if (node.live?.mode === 'blur') {
-      evaluateLive(path, node, prevStateRef.current, stateRef.current);
-    }
+    if (node.live?.mode === 'blur') evaluateLive(path, node, state);
   };
 
-  const openModalFrame = async (frame: MountFrame) => {
-    if (!schema.context_token) return;
-    setFormError('');
-    try {
-      await actionClient.mount({
-        contextToken: schema.context_token,
-        frame,
-      });
-      setLayers([...actionClient.stack]);
-    } catch (err) {
-      setFormError((err as Error).message);
-    }
-  };
-
-  const submitModalAction = async (modalState?: Record<string, unknown>) => {
-    setModalSubmitting(true);
-    try {
-      const result = await actionClient.submit(modalState);
-      for (const n of result.outcome.notifications ?? []) pushNotification(n);
-
-      // Apply parent patches back onto this page's schema state & nodes (e.g., CreateOptionAction)
-      if (actionClient.stack.length === 0) {
-        if (result.outcome.parent_state_patch) {
-          setState((prev) => {
-            const patched = applyStatePatch(prev, result.outcome.parent_state_patch);
-            prevStateRef.current = patched;
-            return patched;
-          });
-          setIsDirty(true);
-        }
-        if (result.outcome.parent_node_patches) {
-          setNodes((prev) => applyNodePatches(prev, result.outcome.parent_node_patches));
-        }
-      }
-
-      if (result.outcome.type === 'redirect' && result.outcome.redirect_url) {
-        setIsDirty(false);
-        router.visit(result.outcome.redirect_url);
-        return;
-      }
-      if (
-        result.outcome.type === 'download' &&
-        result.outcome.download_url &&
-        typeof window !== 'undefined'
-      ) {
-        window.location.assign(result.outcome.download_url);
-        return;
-      }
-      if (result.outcome.type === 'push_modal' && result.outcome.push_frame) {
-        await actionClient.mount({
-          contextToken: schema.context_token,
-          frame: result.outcome.push_frame,
-        });
-      }
-      setLayers([...actionClient.stack]);
-      if (result.outcome.type === 'reload') {
-        router.reload({ only: result.outcome.reload_props });
-      }
-    } catch (err) {
-      setFormError((err as Error).message);
-    } finally {
-      setModalSubmitting(false);
-    }
+  const resetForm = () => {
+    setState(schema.state ?? {});
+    setNodes(schema.nodes ?? []);
+    setErrors({});
+    evaluator.resetState(schema.state);
   };
 
   const runSubmit = async (createAnother = false) => {
@@ -1308,47 +412,21 @@ export function ResourceFormPage({
     }
     setSubmitting(true);
     try {
-      const response = await fetch(submit_url, {
-        method: method.toUpperCase(),
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...csrfHeaders(),
-          ...(csrf_token ? { 'X-CSRF-TOKEN': csrf_token } : {}),
-        },
-        body: JSON.stringify({ state }),
-      });
-      const body = (await response.json().catch(() => ({}))) as {
-        errors?: Record<string, string[]>;
-        key?: string;
-        redirect_url?: string;
-        error?: string;
-        message?: string;
-      };
-      if (response.status === 422 || body.errors) {
+      const { res, body } = await requestJson(submit_url, method, { state }, csrf_token);
+      if (res.status === 422 || body.errors) {
         setErrors(body.errors ?? {});
-        setSubmitting(false);
         return;
       }
-      if (!response.ok) {
-        setFormError(body.error || body.message || `Save failed with HTTP ${response.status}.`);
-        setSubmitting(false);
+      if (!res.ok) {
+        setFormError(failureMessage(res, body, 'Save failed'));
         return;
       }
       setIsDirty(false);
-      if (createAnother) {
-        const fresh = schema.state ?? {};
-        setState(fresh);
-        prevStateRef.current = fresh;
-        setErrors({});
-        setSubmitting(false);
-        pushNotification(makeToast('Created successfully. Ready for another record.', 'success'));
-        return;
-      }
       const destination = redirect_url || body.redirect_url;
-      if (destination) {
+      if (createAnother) {
+        resetForm();
+        notify(makeToast('Created successfully. Ready for another record.'));
+      } else if (destination) {
         router.visit(destination);
       } else if (body.key) {
         router.visit(`${submit_url.replace(/\/$/, '')}/${encodeURIComponent(body.key)}`);
@@ -1357,6 +435,7 @@ export function ResourceFormPage({
       }
     } catch (err) {
       setFormError((err as Error).message);
+    } finally {
       setSubmitting(false);
     }
   };
@@ -1369,25 +448,31 @@ export function ResourceFormPage({
     (isCreateMode ? submit_url : submit_url.replace(/\/[^/]+$/, '')) ||
     filago.panel.path;
 
+  const cancel = () => {
+    if (
+      warnBeforeLeaving &&
+      !window.confirm('You have unsaved changes. Leave this page anyway?')
+    ) {
+      return;
+    }
+    router.visit(resolvedCancelUrl);
+  };
+
   return (
     <PanelLayout
       filago={filago}
       title={title}
       hasUnsavedChanges={isDirty}
-      notifications={notifications}
-      headerActions={renderHeaderActionButtons(
-        header_actions,
-        (act) => {
-          actionClient.clear();
-          void openModalFrame({ action: act.name });
-        },
-        (url) => router.visit(url),
-      )}
+      notifications={page.notifications}
+      headerActions={
+        <HeaderActions
+          actions={header_actions}
+          onTrigger={actions.trigger}
+          onNavigate={(url) => router.visit(url)}
+        />
+      }
     >
-      <WidgetGrid
-        widgets={header_widgets}
-        reverbChannel={filago.panel.reverb.panel_channel}
-      />
+      <PageWidgets filago={filago} widgets={header_widgets} />
 
       <form
         onSubmit={(e) => {
@@ -1397,35 +482,28 @@ export function ResourceFormPage({
         method="post"
       >
         <SchemaRenderer
+          {...uploads}
           nodes={nodes}
           state={state}
           errors={errors}
           announcements={announcements}
           onChange={handleChange}
           onBlur={handleBlur}
-          onTriggerAction={(frame) => {
-            actionClient.clear();
-            void openModalFrame(frame);
-          }}
-          onUpload={makeUploadFn(endpoints.uploadsStage)}
-          onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-          uploadPreviewBaseUrl={endpoints.uploadsPreview}
+          onTriggerAction={(frame) => void actions.open(frame)}
           onSearchOptions={
             schema.context_token
-              ? (fieldPath, q) => evaluator.searchOptions(schema.context_token, fieldPath, q)
+              ? (path, search) => evaluator.searchOptions(schema.context_token, path, search)
               : undefined
           }
           onValidateWizardStep={
             schema.context_token
-              ? async (wizardId, stepIndex, st) => {
-                  const res = await evaluator.validateWizardStep({
+              ? (wizardId, stepIndex, stepState) =>
+                  evaluator.validateWizardStep({
                     contextToken: schema.context_token,
                     wizardId,
                     stepIndex,
-                    state: st,
-                  });
-                  return { valid: res.valid, errors: res.errors };
-                }
+                    state: stepState,
+                  })
               : undefined
           }
         />
@@ -1437,26 +515,9 @@ export function ResourceFormPage({
         )}
 
         <div className="fg-form-actions">
-          <a
-            href={resolvedCancelUrl}
-            className="fg-ac-btn"
-            onClick={(e) => {
-              if (!e.metaKey && !e.ctrlKey && e.button === 0) {
-                e.preventDefault();
-                if (
-                  filago.panel.unsaved_changes_alerts &&
-                  isDirty &&
-                  typeof window !== 'undefined' &&
-                  !window.confirm('You have unsaved changes. Leave this page anyway?')
-                ) {
-                  return;
-                }
-                router.visit(resolvedCancelUrl);
-              }
-            }}
-          >
+          <SpaLink href={resolvedCancelUrl} className="fg-ac-btn" onVisit={cancel}>
             Cancel
-          </a>
+          </SpaLink>
           {showCreateAnother && (
             <button
               type="button"
@@ -1473,45 +534,9 @@ export function ResourceFormPage({
         </div>
       </form>
 
-      <InteractiveRelationSection
-        filago={filago}
-        relations={relation_managers}
-        onNotify={pushNotification}
-      />
-
-      <div style={{ marginTop: '1.5rem' }}>
-        <WidgetGrid
-          widgets={footer_widgets}
-          reverbChannel={filago.panel.reverb.panel_channel}
-        />
-      </div>
-
-      <ActionModalStack
-        layers={layers}
-        submitting={modalSubmitting}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={submitModalAction}
-        onLayerPatch={(idx, patch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-        onPushAction={(frame) => void openModalFrame(frame)}
-        onUpload={makeUploadFn(endpoints.uploadsStage)}
-        onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-        uploadPreviewBaseUrl={endpoints.uploadsPreview}
-      />
+      <RelationSection page={page} relations={relation_managers} />
+      <PageWidgets filago={filago} widgets={footer_widgets} footer />
+      <ActionModalStack {...actions.modalProps} />
     </PanelLayout>
   );
 }
@@ -1549,98 +574,28 @@ export function ResourceViewPage({
   header_widgets = [],
   footer_widgets = [],
 }: ResourceViewPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router, notify } = page;
   const [deleting, setDeleting] = useState(false);
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
-
-  const pushNotification = useCallback((n: Notification) => {
-    setNotifications((prev) => [...prev, n]);
-  }, []);
-
-  const openActionFrame = async (frame: MountFrame) => {
-    if (!infolist.context_token) return;
-    try {
-      await actionClient.mount({
-        contextToken: infolist.context_token,
-        frame,
-      });
-      setLayers([...actionClient.stack]);
-    } catch (err) {
-      pushNotification(makeToast((err as Error).message, 'danger'));
-    }
-  };
-
-  const submitAction = async (modalState?: Record<string, unknown>) => {
-    setSubmitting(true);
-    try {
-      const result = await actionClient.submit(modalState);
-      for (const n of result.outcome.notifications ?? []) pushNotification(n);
-      if (result.outcome.type === 'redirect' && result.outcome.redirect_url) {
-        router.visit(result.outcome.redirect_url);
-        return;
+  const actions = useActionStack(page, {
+    contextToken: infolist.context_token,
+    keyBindingActions: header_actions,
+    onSettled: ({ type, reload_props }) => {
+      if (type === 'close' || type === 'reload') {
+        router.reload({ only: reload_props?.length ? reload_props : undefined });
       }
-      if (
-        result.outcome.type === 'download' &&
-        result.outcome.download_url &&
-        typeof window !== 'undefined'
-      ) {
-        window.location.assign(result.outcome.download_url);
-        return;
-      }
-      if (result.outcome.type === 'push_modal' && result.outcome.push_frame) {
-        await actionClient.mount({
-          contextToken: infolist.context_token,
-          frame: result.outcome.push_frame,
-        });
-      }
-      setLayers([...actionClient.stack]);
-      if (result.outcome.type === 'close' || result.outcome.type === 'reload') {
-        router.reload({
-          only: result.outcome.reload_props?.length ? result.outcome.reload_props : undefined,
-        });
-      }
-    } catch (err) {
-      pushNotification(makeToast((err as Error).message, 'danger'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
+    },
+  });
 
   const removeRecord = async () => {
-    if (!delete_url || (typeof window !== 'undefined' && !window.confirm('Delete this record?'))) {
-      return;
-    }
+    if (!delete_url || !window.confirm('Delete this record?')) return;
     setDeleting(true);
     try {
-      const res = await fetch(delete_url, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: {
-          Accept: 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...csrfHeaders(),
-        },
-      });
-      if (!res.ok) throw new Error(`Delete failed with HTTP ${res.status}`);
+      const { res, body } = await requestJson(delete_url, 'delete');
+      if (!res.ok) throw new Error(failureMessage(res, body, 'Delete failed'));
       router.visit(index_url || filago.panel.path);
     } catch (err) {
-      pushNotification(makeToast((err as Error).message, 'danger'));
+      notify(makeToast((err as Error).message, 'danger'));
       setDeleting(false);
     }
   };
@@ -1649,32 +604,24 @@ export function ResourceViewPage({
     <PanelLayout
       filago={filago}
       title={title}
-      notifications={notifications}
+      notifications={page.notifications}
       headerActions={
         <>
-          {renderHeaderActionButtons(
-            header_actions,
-            (act) => {
-              actionClient.clear();
-              void openActionFrame({ action: act.name });
-            },
-            (url) => router.visit(url),
-          )}
+          <HeaderActions
+            actions={header_actions}
+            onTrigger={actions.trigger}
+            onNavigate={(url) => router.visit(url)}
+          />
           {can_edit && edit_url && (
-            <a
+            <SpaLink
               href={edit_url}
               className="fg-ac-btn"
               data-color="primary"
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && e.button === 0) {
-                  e.preventDefault();
-                  router.visit(edit_url);
-                }
-              }}
+              onVisit={(url) => router.visit(url)}
             >
               <FilagoIcon name="heroicon-o-pencil-square" size={15} />
               <span>Edit</span>
-            </a>
+            </SpaLink>
           )}
           {can_delete && delete_url && !header_actions.some((a) => a.name === 'delete') && (
             <button
@@ -1691,59 +638,17 @@ export function ResourceViewPage({
         </>
       }
     >
-      <WidgetGrid
-        widgets={header_widgets}
-        reverbChannel={filago.panel.reverb.panel_channel}
-      />
+      <PageWidgets filago={filago} widgets={header_widgets} />
 
       <SchemaRenderer
         nodes={infolist.nodes}
         state={infolist.state ?? {}}
-        onTriggerAction={(frame) => {
-          actionClient.clear();
-          void openActionFrame(frame);
-        }}
+        onTriggerAction={(frame) => void actions.open(frame)}
       />
 
-      <InteractiveRelationSection
-        filago={filago}
-        relations={relation_managers}
-        onNotify={pushNotification}
-      />
-
-      <div style={{ marginTop: '1.5rem' }}>
-        <WidgetGrid
-          widgets={footer_widgets}
-          reverbChannel={filago.panel.reverb.panel_channel}
-        />
-      </div>
-
-      <ActionModalStack
-        layers={layers}
-        submitting={submitting}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={submitAction}
-        onLayerPatch={(idx, patch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-        onPushAction={(frame) => void openActionFrame(frame)}
-        onUpload={makeUploadFn(endpoints.uploadsStage)}
-        onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-        uploadPreviewBaseUrl={endpoints.uploadsPreview}
-      />
+      <RelationSection page={page} relations={relation_managers} />
+      <PageWidgets filago={filago} widgets={footer_widgets} footer />
+      <ActionModalStack {...actions.modalProps} />
     </PanelLayout>
   );
 }
@@ -1778,6 +683,21 @@ export interface AuthPageProps {
   colors?: ColorPalette;
   dark_mode?: 'system' | 'light' | 'dark';
   dir?: 'ltr' | 'rtl';
+}
+
+interface MfaSetup {
+  secret: string;
+  qrUri: string;
+  qrSvg: string;
+}
+
+function readMfaSetup(body: PageResponseBody): MfaSetup {
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return {
+    secret: text(body.secret),
+    qrUri: text(body.provisioning_uri) || text(body.qr_uri),
+    qrSvg: text(body.qr_svg),
+  };
 }
 
 function normalizeErrorList(val: string[] | string | undefined): string[] {
@@ -1816,9 +736,7 @@ export function AuthPage({
   const [email, setEmail] = useState(initialEmail);
 
   // Interactive MFA enrolment & Email OTP state
-  const [enrolSecret, setEnrolSecret] = useState('');
-  const [enrolQrUri, setEnrolQrUri] = useState('');
-  const [enrolQrSvg, setEnrolQrSvg] = useState('');
+  const [enrolment, setEnrolment] = useState<MfaSetup>(readMfaSetup({}));
   const [enrolCode, setEnrolCode] = useState('');
   const [enrolRecoveryCodes, setEnrolRecoveryCodes] = useState<string[]>([]);
   const [enrolRedirectUrl, setEnrolRedirectUrl] = useState('');
@@ -1828,97 +746,57 @@ export function AuthPage({
 
   const supportsEmailOtp = Boolean(mfa_email_otp_url) && mfa_methods.includes('email_otp');
 
-  const postAuthJson = async (url: string, payload: Record<string, unknown>) => {
-    const res = await fetch(url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        ...csrfHeaders(),
-        ...(csrf_token ? { 'X-CSRF-TOKEN': csrf_token } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    return { res, body };
+  /** Runs one MFA request with the busy state and the error message. */
+  const runMfaRequest = async (
+    url: string,
+    payload: Record<string, unknown>,
+    failure: string,
+    onSuccess: (body: PageResponseBody) => void,
+  ) => {
+    setMfaBusy(true);
+    setMfaError('');
+    try {
+      const { res, body } = await requestJson(url, 'post', payload, csrf_token);
+      if (res.ok) onSuccess(body);
+      else setMfaError(failureMessage(res, body, failure));
+    } catch (err) {
+      setMfaError((err as Error).message || failure);
+    } finally {
+      setMfaBusy(false);
+    }
   };
 
   const startMfaEnrolment = async () => {
     if (!mfa_setup_url) return;
-    setMfaBusy(true);
-    setMfaError('');
-    try {
-      const { res, body } = await postAuthJson(mfa_setup_url, {});
-      if (!res.ok) {
-        setMfaError(typeof body.error === 'string' ? body.error : `MFA setup failed (HTTP ${res.status}).`);
-        return;
-      }
-      if (typeof body.secret === 'string') setEnrolSecret(body.secret);
-      if (typeof body.provisioning_uri === 'string') setEnrolQrUri(body.provisioning_uri);
-      else if (typeof body.qr_uri === 'string') setEnrolQrUri(body.qr_uri);
-      if (typeof body.qr_svg === 'string') setEnrolQrSvg(body.qr_svg);
-    } catch (err) {
-      setMfaError((err as Error).message || 'MFA setup failed.');
-    } finally {
-      setMfaBusy(false);
-    }
+    await runMfaRequest(mfa_setup_url, {}, 'MFA setup failed.', (body) => {
+      setEnrolment(readMfaSetup(body));
+    });
   };
 
   const confirmMfaEnrolment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mfa_enable_url) return;
-    setMfaBusy(true);
-    setMfaError('');
-    try {
-      const { res, body } = await postAuthJson(mfa_enable_url, {
-        secret: enrolSecret,
-        code: enrolCode,
-      });
-      if (!res.ok) {
-        const errs = body.errors as Record<string, string[]> | undefined;
-        const firstErr = errs?.code?.[0];
-        setMfaError(
-          firstErr || (typeof body.error === 'string' ? body.error : `Verification failed (HTTP ${res.status}).`),
-        );
-        return;
-      }
-      const nextCodes = Array.isArray(body.recovery_codes) ? body.recovery_codes.map(String) : [];
-      const nextRedirect = typeof body.redirect_url === 'string' ? body.redirect_url : '';
-      if (nextCodes.length > 0) {
-        setEnrolRecoveryCodes(nextCodes);
-        setEnrolRedirectUrl(nextRedirect);
+    const payload = { secret: enrolment.secret, code: enrolCode };
+    await runMfaRequest(mfa_enable_url, payload, 'Verification failed.', (body) => {
+      const codes = Array.isArray(body.recovery_codes) ? body.recovery_codes.map(String) : [];
+      if (codes.length > 0) {
+        setEnrolRecoveryCodes(codes);
+        setEnrolRedirectUrl(body.redirect_url ?? '');
         setMfaNotice('Two-factor authentication is now enabled. Save your recovery codes below.');
-      } else if (nextRedirect && typeof window !== 'undefined') {
-        window.location.assign(nextRedirect);
+      } else if (body.redirect_url) {
+        window.location.assign(body.redirect_url);
       }
-    } catch (err) {
-      setMfaError((err as Error).message || 'Verification failed.');
-    } finally {
-      setMfaBusy(false);
-    }
+    });
   };
 
   const sendEmailOtp = async () => {
     if (!mfa_email_otp_url) return;
-    setMfaBusy(true);
-    setMfaError('');
     setMfaNotice('');
-    try {
-      const { res, body } = await postAuthJson(mfa_email_otp_url, {});
-      if (!res.ok) {
-        setMfaError(typeof body.error === 'string' ? body.error : `Could not send email code (HTTP ${res.status}).`);
-        return;
-      }
+    await runMfaRequest(mfa_email_otp_url, {}, 'Could not send email code.', () => {
       setUseRecoveryCode(false);
       setMfaMethod('email_otp');
       setMfaNotice('A 6-digit verification code has been sent to your email.');
-    } catch (err) {
-      setMfaError((err as Error).message || 'Could not send email code.');
-    } finally {
-      setMfaBusy(false);
-    }
+    });
   };
 
   const heading =
@@ -1944,15 +822,7 @@ export function AuthPage({
   ];
   const effectiveStatus = mfaNotice || status;
 
-  const fieldError = (name: string) => {
-    const list = normalizeErrorList(errors[name]);
-    if (list.length === 0) return null;
-    return list.map((msg, i) => (
-      <span key={i} className="fg-fo-error" role="alert">
-        {msg}
-      </span>
-    ));
-  };
+  const fieldErrors = (name: string) => normalizeErrorList(errors[name]);
 
   return (
     <div
@@ -2031,7 +901,7 @@ export function AuthPage({
                   </a>
                 )}
               </>
-            ) : !enrolSecret ? (
+            ) : !enrolment.secret ? (
               <>
                 <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.85 }}>
                   This panel requires two-factor authentication before you can continue.
@@ -2053,10 +923,10 @@ export function AuthPage({
                 <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.85 }}>
                   Scan this QR code with your authenticator app, or enter the setup key manually, then confirm with a 6-digit code.
                 </p>
-                {enrolQrSvg && (
+                {enrolment.qrSvg && (
                   <div className="fg-qr-wrap">
                     <img
-                      src={`data:image/svg+xml;utf8,${encodeURIComponent(enrolQrSvg)}`}
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(enrolment.qrSvg)}`}
                       alt="Authenticator setup QR code"
                       className="fg-qr-code"
                     />
@@ -2064,29 +934,23 @@ export function AuthPage({
                 )}
                 <div className="fg-fo-section" style={{ background: 'var(--fg-surface-muted)' }}>
                   <div style={{ fontSize: '0.75rem', opacity: 0.75 }}>TOTP Secret</div>
-                  <code style={{ fontSize: '0.9rem', fontWeight: 600, wordBreak: 'break-all' }}>{enrolSecret}</code>
-                  {enrolQrUri && (
+                  <code style={{ fontSize: '0.9rem', fontWeight: 600, wordBreak: 'break-all' }}>{enrolment.secret}</code>
+                  {enrolment.qrUri && (
                     <div style={{ marginTop: '0.4rem', fontSize: '0.72rem', wordBreak: 'break-all', opacity: 0.8 }}>
-                      <code>{enrolQrUri}</code>
+                      <code>{enrolment.qrUri}</code>
                     </div>
                   )}
                 </div>
-                <div className="fg-fo-field">
-                  <label htmlFor="fg-mfa-enrol-code" className="fg-fo-label">
-                    Confirmation Code
-                  </label>
-                  <input
-                    id="fg-mfa-enrol-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    placeholder="000000"
-                    className="fg-fo-input"
-                    value={enrolCode}
-                    onChange={(e) => setEnrolCode(e.target.value)}
-                    required
-                  />
-                </div>
+                <LabelledInput
+                  id="fg-mfa-enrol-code"
+                  label="Confirmation Code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="000000"
+                  value={enrolCode}
+                  onChange={(e) => setEnrolCode(e.target.value)}
+                  required
+                />
                 <button
                   type="submit"
                   className="fg-ac-btn"
@@ -2109,26 +973,22 @@ export function AuthPage({
 
             {mode === 'mfa' ? (
               <>
-                <div className="fg-fo-field">
-                  <label htmlFor="fg-mfa-code" className="fg-fo-label">
-                    {useRecoveryCode
+                <LabelledInput
+                  id="fg-mfa-code"
+                  label={
+                    useRecoveryCode
                       ? 'Recovery Code'
                       : mfaMethod === 'email_otp'
                         ? 'Email Verification Code'
-                        : 'Verification Code'}
-                  </label>
-                  <input
-                    id="fg-mfa-code"
-                    name={useRecoveryCode ? 'recovery_code' : 'code'}
-                    type="text"
-                    inputMode={useRecoveryCode ? 'text' : 'numeric'}
-                    autoComplete={useRecoveryCode ? 'off' : 'one-time-code'}
-                    placeholder={useRecoveryCode ? 'xxxx-xxxx' : '000000'}
-                    className="fg-fo-input"
-                    required
-                  />
-                  {fieldError(useRecoveryCode ? 'recovery_code' : 'code')}
-                </div>
+                        : 'Verification Code'
+                  }
+                  name={useRecoveryCode ? 'recovery_code' : 'code'}
+                  inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                  autoComplete={useRecoveryCode ? 'off' : 'one-time-code'}
+                  placeholder={useRecoveryCode ? 'xxxx-xxxx' : '000000'}
+                  required
+                  errors={fieldErrors(useRecoveryCode ? 'recovery_code' : 'code')}
+                />
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -2155,38 +1015,27 @@ export function AuthPage({
             ) : (
               <>
                 {mode === 'register' && (
-                  <div className="fg-fo-field">
-                    <label htmlFor="fg-name" className="fg-fo-label">
-                      Name
-                    </label>
-                    <input
-                      id="fg-name"
-                      name="name"
-                      type="text"
-                      autoComplete="name"
-                      className="fg-fo-input"
-                      required
-                    />
-                    {fieldError('name')}
-                  </div>
+                  <LabelledInput
+                    id="fg-name"
+                    label="Name"
+                    name="name"
+                    autoComplete="name"
+                    required
+                    errors={fieldErrors('name')}
+                  />
                 )}
 
-                <div className="fg-fo-field">
-                  <label htmlFor="fg-email" className="fg-fo-label">
-                    Email
-                  </label>
-                  <input
-                    id="fg-email"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    className="fg-fo-input"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                  {fieldError('email')}
-                </div>
+                <LabelledInput
+                  id="fg-email"
+                  label="Email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  errors={fieldErrors('email')}
+                />
 
                 {(mode !== 'password_reset' || Boolean(token)) && (
                   <div className="fg-fo-field">
@@ -2214,25 +1063,20 @@ export function AuthPage({
                         />
                       </button>
                     </div>
-                    {fieldError('password')}
+                    <FieldErrors errors={fieldErrors('password')} />
                   </div>
                 )}
 
                 {(mode === 'register' || (mode === 'password_reset' && Boolean(token))) && (
-                  <div className="fg-fo-field">
-                    <label htmlFor="fg-password-confirm" className="fg-fo-label">
-                      Confirm Password
-                    </label>
-                    <input
-                      id="fg-password-confirm"
-                      name="password_confirmation"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      className="fg-fo-input"
-                      required
-                    />
-                    {fieldError('password_confirmation')}
-                  </div>
+                  <LabelledInput
+                    id="fg-password-confirm"
+                    label="Confirm Password"
+                    name="password_confirmation"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    errors={fieldErrors('password_confirmation')}
+                  />
                 )}
 
                 {mode === 'login' && (
@@ -2316,10 +1160,8 @@ export function ProfilePage({
   errors: initialErrors = {},
   status,
 }: ProfilePageProps) {
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
+  const page = usePanelPage(filago, status ? [makeToast(status)] : []);
+  const { endpoints, uploads, notify } = page;
   const [profileState, setProfileState] = useState<Record<string, unknown>>(
     profile_schema?.state ?? {
       name: user?.name ?? filago.auth.user?.name ?? '',
@@ -2334,129 +1176,95 @@ export function ProfilePage({
   const [totpCode, setTotpCode] = useState('');
   const [disableMfaPassword, setDisableMfaPassword] = useState('');
   const [mfaActive, setMfaActive] = useState(mfa_confirmed);
-  const [secretState, setSecretState] = useState(mfa_secret ?? '');
-  const [qrUriState, setQrUriState] = useState(mfa_qr_uri ?? '');
-  const [qrSvgState, setQrSvgState] = useState(mfa_qr_svg ?? '');
+  const [setup, setSetup] = useState<MfaSetup>({
+    secret: mfa_secret ?? '',
+    qrUri: mfa_qr_uri ?? '',
+    qrSvg: mfa_qr_svg ?? '',
+  });
   const [codes, setCodes] = useState<string[]>(recovery_codes);
   const [errors, setErrors] = useState<Record<string, string[]>>(initialErrors);
-  const [notifications, setNotifications] = useState<Notification[]>(
-    status ? [makeToast(status, 'success')] : [],
-  );
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [savingMfa, setSavingMfa] = useState(false);
 
-  const postJson = async (url: string, method: string, payload: Record<string, unknown>) => {
-    const res = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        ...csrfHeaders(),
-        ...(csrf_token ? { 'X-CSRF-TOKEN': csrf_token } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    return { res, body };
+  /** Sends one form of the page. It resolves to the response body only on success. */
+  const save = async (
+    setBusy: (busy: boolean) => void,
+    url: string,
+    method: string,
+    payload: Record<string, unknown>,
+    failure: string,
+    showFieldErrors = true,
+  ): Promise<PageResponseBody | null> => {
+    setBusy(true);
+    try {
+      const { res, body } = await requestJson(url, method, payload, csrf_token);
+      if (res.ok || (showFieldErrors && body.errors)) setErrors(body.errors ?? {});
+      else notify(makeToast(failureMessage(res, body, failure), 'danger'));
+      if (res.ok) return body;
+    } catch (err) {
+      notify(makeToast((err as Error).message || failure, 'danger'));
+    } finally {
+      setBusy(false);
+    }
+    return null;
   };
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingProfile(true);
-    try {
-      const { res, body } = await postJson(profile_url || endpoints.profile, 'PUT', {
-        state: profileState,
-        ...profileState,
-      });
-      if (res.status === 422 && body.errors) {
-        setErrors(body.errors as Record<string, string[]>);
-      } else if (!res.ok) {
-        setNotifications((prev) => [...prev, makeToast(`Profile update failed (HTTP ${res.status})`, 'danger')]);
-      } else {
-        setErrors({});
-        setNotifications((prev) => [...prev, makeToast('Profile updated.', 'success')]);
-      }
-    } finally {
-      setSavingProfile(false);
+    const payload = { state: profileState, ...profileState };
+    const url = profile_url || endpoints.profile;
+    if (await save(setSavingProfile, url, 'put', payload, 'Profile update failed')) {
+      notify(makeToast('Profile updated.'));
     }
   };
 
   const savePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingPassword(true);
-    try {
-      const { res, body } = await postJson(
-        password_url || `${endpoints.profile}/password`,
-        'PUT',
-        passwordState,
-      );
-      if (res.status === 422 && body.errors) {
-        setErrors(body.errors as Record<string, string[]>);
-      } else if (!res.ok) {
-        setNotifications((prev) => [...prev, makeToast(`Password update failed (HTTP ${res.status})`, 'danger')]);
-      } else {
-        setPasswordState({ current_password: '', password: '', password_confirmation: '' });
-        setErrors({});
-        setNotifications((prev) => [...prev, makeToast('Password updated.', 'success')]);
-      }
-    } finally {
-      setSavingPassword(false);
+    const url = password_url || `${endpoints.profile}/password`;
+    if (await save(setSavingPassword, url, 'put', passwordState, 'Password update failed')) {
+      setPasswordState({ current_password: '', password: '', password_confirmation: '' });
+      notify(makeToast('Password updated.'));
     }
   };
 
   const runMfaAction = async (action: 'setup' | 'confirm' | 'disable' | 'regenerate') => {
-    setSavingMfa(true);
-    try {
-      const target = mfa_url || endpoints.mfa;
-      const payload: Record<string, unknown> = { action };
-      if (action === 'confirm') {
-        payload.code = totpCode;
-        if (secretState) payload.secret = secretState;
-      } else if (action === 'disable') {
-        payload.password = disableMfaPassword;
-      }
-      const { res, body } = await postJson(target, 'POST', payload);
-      if (!res.ok) {
-        const bodyErrs = body.errors as Record<string, string[]> | undefined;
-        const firstFieldErr = bodyErrs ? Object.values(bodyErrs).flat()[0] : undefined;
-        const msg =
-          firstFieldErr ||
-          (typeof body.error === 'string'
-            ? body.error
-            : `MFA request failed (HTTP ${res.status})`);
-        setNotifications((prev) => [...prev, makeToast(msg, 'danger')]);
-        return;
-      }
-      if (typeof body.secret === 'string') setSecretState(body.secret);
-      if (typeof body.provisioning_uri === 'string') setQrUriState(body.provisioning_uri);
-      else if (typeof body.qr_uri === 'string') setQrUriState(body.qr_uri);
-      if (typeof body.qr_svg === 'string') setQrSvgState(body.qr_svg);
-      if (Array.isArray(body.recovery_codes)) setCodes(body.recovery_codes.map(String));
-      if (action === 'confirm') {
+    const payload: Record<string, unknown> = { action };
+    if (action === 'confirm') {
+      payload.code = totpCode;
+      if (setup.secret) payload.secret = setup.secret;
+    } else if (action === 'disable') {
+      payload.password = disableMfaPassword;
+    }
+    const url = mfa_url || endpoints.mfa;
+    const body = await save(setSavingMfa, url, 'post', payload, 'MFA request failed', false);
+    if (!body) return;
+
+    if (Array.isArray(body.recovery_codes)) setCodes(body.recovery_codes.map(String));
+    switch (action) {
+      case 'setup':
+        setSetup(readMfaSetup(body));
+        break;
+      case 'confirm':
         setMfaActive(true);
         setTotpCode('');
-        setNotifications((prev) => [...prev, makeToast('Two-factor authentication enabled.', 'success')]);
-      } else if (action === 'disable') {
+        notify(makeToast('Two-factor authentication enabled.'));
+        break;
+      case 'disable':
         setMfaActive(false);
-        setSecretState('');
-        setQrUriState('');
-        setQrSvgState('');
+        setSetup(readMfaSetup({}));
         setDisableMfaPassword('');
         setCodes([]);
-        setNotifications((prev) => [...prev, makeToast('Two-factor authentication disabled.', 'info')]);
-      } else if (action === 'regenerate') {
-        setNotifications((prev) => [...prev, makeToast('Recovery codes regenerated.', 'success')]);
-      }
-    } finally {
-      setSavingMfa(false);
+        notify(makeToast('Two-factor authentication disabled.', 'info'));
+        break;
+      case 'regenerate':
+        notify(makeToast('Recovery codes regenerated.'));
+        break;
     }
   };
 
   return (
-    <PanelLayout filago={filago} title={title} notifications={notifications}>
+    <PanelLayout filago={filago} title={title} notifications={page.notifications}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         <section className="fg-fo-section" aria-label="Profile Information">
           <h2 className="fg-section-title" style={{ marginBottom: '1rem' }}>
@@ -2469,49 +1277,29 @@ export function ProfilePage({
                 state={profileState}
                 errors={errors}
                 onChange={(_p, _v, next) => setProfileState(next)}
-                onUpload={makeUploadFn(endpoints.uploadsStage)}
-                onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-                uploadPreviewBaseUrl={endpoints.uploadsPreview}
+                {...uploads}
               />
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '1rem' }}>
-                <div className="fg-fo-field">
-                  <label htmlFor="fg-profile-name" className="fg-fo-label">
-                    Name
-                  </label>
-                  <input
-                    id="fg-profile-name"
-                    name="name"
-                    className="fg-fo-input"
-                    value={String(profileState.name ?? '')}
-                    onChange={(e) => setProfileState((p) => ({ ...p, name: e.target.value }))}
-                    required
-                  />
-                  {(errors.name ?? []).map((err, i) => (
-                    <span key={i} className="fg-fo-error" role="alert">
-                      {err}
-                    </span>
-                  ))}
-                </div>
-                <div className="fg-fo-field">
-                  <label htmlFor="fg-profile-email" className="fg-fo-label">
-                    Email
-                  </label>
-                  <input
-                    id="fg-profile-email"
-                    name="email"
-                    type="email"
-                    className="fg-fo-input"
-                    value={String(profileState.email ?? '')}
-                    onChange={(e) => setProfileState((p) => ({ ...p, email: e.target.value }))}
-                    required
-                  />
-                  {(errors.email ?? []).map((err, i) => (
-                    <span key={i} className="fg-fo-error" role="alert">
-                      {err}
-                    </span>
-                  ))}
-                </div>
+                <LabelledInput
+                  id="fg-profile-name"
+                  label="Name"
+                  name="name"
+                  value={String(profileState.name ?? '')}
+                  onChange={(e) => setProfileState((p) => ({ ...p, name: e.target.value }))}
+                  required
+                  errors={errors.name}
+                />
+                <LabelledInput
+                  id="fg-profile-email"
+                  label="Email"
+                  name="email"
+                  type="email"
+                  value={String(profileState.email ?? '')}
+                  onChange={(e) => setProfileState((p) => ({ ...p, email: e.target.value }))}
+                  required
+                  errors={errors.email}
+                />
               </div>
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -2528,49 +1316,37 @@ export function ProfilePage({
           </h2>
           <form onSubmit={savePassword} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '1rem' }}>
-              <div className="fg-fo-field">
-                <label htmlFor="fg-cur-pw" className="fg-fo-label">
-                  Current Password
-                </label>
-                <input
-                  id="fg-cur-pw"
-                  type="password"
-                  className="fg-fo-input"
-                  value={passwordState.current_password}
-                  onChange={(e) =>
-                    setPasswordState((p) => ({ ...p, current_password: e.target.value }))
-                  }
-                  required
-                />
-              </div>
-              <div className="fg-fo-field">
-                <label htmlFor="fg-new-pw" className="fg-fo-label">
-                  New Password
-                </label>
-                <input
-                  id="fg-new-pw"
-                  type="password"
-                  className="fg-fo-input"
-                  value={passwordState.password}
-                  onChange={(e) => setPasswordState((p) => ({ ...p, password: e.target.value }))}
-                  required
-                />
-              </div>
-              <div className="fg-fo-field">
-                <label htmlFor="fg-confirm-pw" className="fg-fo-label">
-                  Confirm Password
-                </label>
-                <input
-                  id="fg-confirm-pw"
-                  type="password"
-                  className="fg-fo-input"
-                  value={passwordState.password_confirmation}
-                  onChange={(e) =>
-                    setPasswordState((p) => ({ ...p, password_confirmation: e.target.value }))
-                  }
-                  required
-                />
-              </div>
+              <LabelledInput
+                id="fg-cur-pw"
+                label="Current Password"
+                type="password"
+                value={passwordState.current_password}
+                onChange={(e) =>
+                  setPasswordState((p) => ({ ...p, current_password: e.target.value }))
+                }
+                required
+                errors={errors.current_password}
+              />
+              <LabelledInput
+                id="fg-new-pw"
+                label="New Password"
+                type="password"
+                value={passwordState.password}
+                onChange={(e) => setPasswordState((p) => ({ ...p, password: e.target.value }))}
+                required
+                errors={errors.password}
+              />
+              <LabelledInput
+                id="fg-confirm-pw"
+                label="Confirm Password"
+                type="password"
+                value={passwordState.password_confirmation}
+                onChange={(e) =>
+                  setPasswordState((p) => ({ ...p, password_confirmation: e.target.value }))
+                }
+                required
+                errors={errors.password_confirmation}
+              />
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="submit" className="fg-ac-btn" data-color="primary" disabled={savingPassword}>
@@ -2580,19 +1356,19 @@ export function ProfilePage({
           </form>
         </section>
 
-        {(mfa_enabled || mfaActive || Boolean(secretState) || codes.length > 0) && (
+        {(mfa_enabled || mfaActive || Boolean(setup.secret) || codes.length > 0) && (
           <section className="fg-fo-section" aria-label="Two-Factor Authentication">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <FilagoIcon name="heroicon-o-shield-check" size={20} />
                 <h2 className="fg-section-title">Two-Factor Authentication (TOTP)</h2>
               </div>
-              <span className="fg-ta-badge" data-color={mfaActive ? 'success' : 'gray'}>
+              <Badge color={mfaActive ? 'success' : 'gray'}>
                 {mfaActive ? 'Enabled' : 'Not enabled'}
-              </span>
+              </Badge>
             </div>
 
-            {!mfaActive && !secretState && (
+            {!mfaActive && !setup.secret && (
               <button
                 type="button"
                 className="fg-ac-btn"
@@ -2605,15 +1381,15 @@ export function ProfilePage({
               </button>
             )}
 
-            {!mfaActive && secretState && (
+            {!mfaActive && setup.secret && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 <p style={{ margin: 0, fontSize: '0.875rem' }}>
                   Scan the QR code or add the secret key to your authenticator app, then enter the 6-digit confirmation code below.
                 </p>
-                {qrSvgState && (
+                {setup.qrSvg && (
                   <div className="fg-qr-wrap">
                     <img
-                      src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSvgState)}`}
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qrSvg)}`}
                       alt="Authenticator QR code"
                       className="fg-qr-code"
                     />
@@ -2621,28 +1397,23 @@ export function ProfilePage({
                 )}
                 <div className="fg-fo-section" style={{ background: 'var(--fg-surface-muted)' }}>
                   <div style={{ fontSize: '0.75rem', opacity: 0.75 }}>TOTP Secret</div>
-                  <code style={{ fontSize: '0.95rem', fontWeight: 600 }}>{secretState}</code>
-                  {qrUriState && (
+                  <code style={{ fontSize: '0.95rem', fontWeight: 600 }}>{setup.secret}</code>
+                  {setup.qrUri && (
                     <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', wordBreak: 'break-all', opacity: 0.8 }}>
-                      URI: <code>{qrUriState}</code>
+                      URI: <code>{setup.qrUri}</code>
                     </div>
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                  <div className="fg-fo-field" style={{ maxWidth: '14rem' }}>
-                    <label htmlFor="fg-totp-confirm" className="fg-fo-label">
-                      Confirmation Code
-                    </label>
-                    <input
-                      id="fg-totp-confirm"
-                      type="text"
-                      inputMode="numeric"
-                      className="fg-fo-input"
-                      placeholder="000000"
-                      value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value)}
-                    />
-                  </div>
+                  <LabelledInput
+                    id="fg-totp-confirm"
+                    label="Confirmation Code"
+                    style={{ maxWidth: '14rem' }}
+                    inputMode="numeric"
+                    placeholder="000000"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                  />
                   <button
                     type="button"
                     className="fg-ac-btn"
@@ -2691,20 +1462,16 @@ export function ProfilePage({
 
             {mfaActive && (
               <div style={{ marginTop: '1rem', display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div className="fg-fo-field" style={{ maxWidth: '16rem' }}>
-                  <label htmlFor="fg-mfa-disable-pw" className="fg-fo-label">
-                    Current Password
-                  </label>
-                  <input
-                    id="fg-mfa-disable-pw"
-                    type="password"
-                    autoComplete="current-password"
-                    className="fg-fo-input"
-                    placeholder="Confirm your password"
-                    value={disableMfaPassword}
-                    onChange={(e) => setDisableMfaPassword(e.target.value)}
-                  />
-                </div>
+                <LabelledInput
+                  id="fg-mfa-disable-pw"
+                  label="Current Password"
+                  style={{ maxWidth: '16rem' }}
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Confirm your password"
+                  value={disableMfaPassword}
+                  onChange={(e) => setDisableMfaPassword(e.target.value)}
+                />
                 <button
                   type="button"
                   className="fg-ac-btn"
@@ -2750,7 +1517,8 @@ export function TenantFormPage({
   errors: initialErrors = {},
   csrf_token,
 }: TenantFormPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router, uploads, notify } = page;
   const effectiveMethod = method ?? (mode === 'register' ? 'post' : 'put');
   const heading = title ?? (mode === 'register' ? 'Register Workspace' : 'Workspace Settings');
 
@@ -2763,64 +1531,42 @@ export function TenantFormPage({
   const [errors, setErrors] = useState<Record<string, string[]>>(initialErrors);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
     setSubmitting(true);
     try {
-      const res = await fetch(submit_url, {
-        method: effectiveMethod.toUpperCase(),
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...csrfHeaders(),
-          ...(csrf_token ? { 'X-CSRF-TOKEN': csrf_token } : {}),
-        },
-        body: JSON.stringify({ state, ...state }),
-      });
-      const body = (await res.json().catch(() => ({}))) as {
-        errors?: Record<string, string[]>;
-        redirect_url?: string;
-        slug?: string;
-        error?: string;
-      };
+      const { res, body } = await requestJson(
+        submit_url,
+        effectiveMethod,
+        { state, ...state },
+        csrf_token,
+      );
       if (res.status === 422 || body.errors) {
         setErrors(body.errors ?? {});
-        setSubmitting(false);
         return;
       }
       if (!res.ok) {
-        setFormError(body.error || `Save failed with HTTP ${res.status}.`);
-        setSubmitting(false);
+        setFormError(failureMessage(res, body, 'Save failed'));
         return;
       }
+      setErrors({});
       const dest =
         redirect_url ||
         body.redirect_url ||
         (body.slug ? `${filago.panel.path.replace(/\/$/, '')}/${body.slug}` : '');
-      if (dest) {
-        router.visit(dest);
-      } else {
-        setSubmitting(false);
-        setNotifications((prev) => [...prev, makeToast('Workspace saved.', 'success')]);
-      }
+      if (dest) router.visit(dest);
+      else notify(makeToast('Workspace saved.'));
     } catch (err) {
       setFormError((err as Error).message);
+    } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <PanelLayout filago={filago} title={heading} notifications={notifications}>
+    <PanelLayout filago={filago} title={heading} notifications={page.notifications}>
       <form onSubmit={handleSubmit} className="fg-fo-section" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         {schema ? (
           <SchemaRenderer
@@ -2828,48 +1574,28 @@ export function TenantFormPage({
             state={state}
             errors={errors}
             onChange={(_p, _v, next) => setState(next)}
-            onUpload={makeUploadFn(endpoints.uploadsStage)}
-            onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-            uploadPreviewBaseUrl={endpoints.uploadsPreview}
+            {...uploads}
           />
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '1rem' }}>
-            <div className="fg-fo-field">
-              <label htmlFor="fg-tenant-name" className="fg-fo-label">
-                Workspace Name
-              </label>
-              <input
-                id="fg-tenant-name"
-                name="name"
-                className="fg-fo-input"
-                value={String(state.name ?? '')}
-                onChange={(e) => setState((prev) => ({ ...prev, name: e.target.value }))}
-                required
-              />
-              {(errors.name ?? []).map((err, i) => (
-                <span key={i} className="fg-fo-error" role="alert">
-                  {err}
-                </span>
-              ))}
-            </div>
-            <div className="fg-fo-field">
-              <label htmlFor="fg-tenant-slug" className="fg-fo-label">
-                Slug
-              </label>
-              <input
-                id="fg-tenant-slug"
-                name="slug"
-                className="fg-fo-input"
-                value={String(state.slug ?? '')}
-                onChange={(e) => setState((prev) => ({ ...prev, slug: e.target.value }))}
-                required
-              />
-              {(errors.slug ?? []).map((err, i) => (
-                <span key={i} className="fg-fo-error" role="alert">
-                  {err}
-                </span>
-              ))}
-            </div>
+            <LabelledInput
+              id="fg-tenant-name"
+              label="Workspace Name"
+              name="name"
+              value={String(state.name ?? '')}
+              onChange={(e) => setState((prev) => ({ ...prev, name: e.target.value }))}
+              required
+              errors={errors.name}
+            />
+            <LabelledInput
+              id="fg-tenant-slug"
+              label="Slug"
+              name="slug"
+              value={String(state.slug ?? '')}
+              onChange={(e) => setState((prev) => ({ ...prev, slug: e.target.value }))}
+              required
+              errors={errors.slug}
+            />
           </div>
         )}
 
@@ -2920,82 +1646,43 @@ export function CustomPage({
   footer_widgets = [],
   children,
 }: CustomPageProps) {
-  const router = useFilagoRouter();
+  const page = usePanelPage(filago);
+  const { router, uploads, notify } = page;
   const [state, setState] = useState<Record<string, unknown>>(schema?.state ?? {});
   const [nodes, setNodes] = useState<SchemaNode[]>(schema?.nodes ?? []);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
-  const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  useUnsavedChangesWarning(Boolean(filago.panel.unsaved_changes_alerts) && isDirty);
 
-  const endpoints = useMemo(
-    () => createFilagoEndpoints(filago.panel, filago.auth),
-    [filago.panel, filago.auth],
-  );
-  const actionClient = useMemo(
-    () =>
-      new ActionStackClient({
-        mountUrl: endpoints.actionMount,
-        submitUrl: endpoints.actionSubmit,
-        headers: csrfHeaders(),
-      }),
-    [endpoints.actionMount, endpoints.actionSubmit],
-  );
-
-  useEffect(() => {
-    if (!filago.panel.unsaved_changes_alerts || !isDirty || typeof window === 'undefined') {
-      return;
-    }
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [filago.panel.unsaved_changes_alerts, isDirty]);
-
-  const openAction = async (act: ActionDescriptor) => {
-    if (act.url && !act.opens_modal) {
-      router.visit(act.url);
-      return;
-    }
-    if (!act.opens_modal || !schema?.context_token) return;
-    try {
-      actionClient.clear();
-      await actionClient.mount({
-        contextToken: schema.context_token,
-        frame: { action: act.name },
-      });
-      setLayers([...actionClient.stack]);
-    } catch (err) {
-      setNotifications((prev) => [...prev, makeToast((err as Error).message, 'danger')]);
-    }
-  };
+  const actions = useActionStack(page, {
+    contextToken: schema?.context_token,
+    keyBindingActions: header_actions,
+    onSettled: (outcome, stackIsEmpty) => {
+      if (stackIsEmpty) {
+        setState((prev) => applyStatePatch(prev, outcome.parent_state_patch));
+        setNodes((prev) => applyNodePatches(prev, outcome.parent_node_patches));
+      }
+      if (outcome.type === 'reload') router.reload({ only: outcome.reload_props });
+    },
+  });
 
   const submitPageForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!submit_url) return;
     setSubmitting(true);
     try {
-      const res = await fetch(submit_url, {
-        method: method.toUpperCase(),
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          ...csrfHeaders(),
-        },
-        body: JSON.stringify({ state }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { errors?: Record<string, string[]> };
+      const { res, body } = await requestJson(submit_url, method, { state });
       if (res.status === 422 || body.errors) {
         setErrors(body.errors ?? {});
-      } else if (res.ok) {
-        setErrors({});
-        setIsDirty(false);
-        setNotifications((prev) => [...prev, makeToast('Saved.', 'success')]);
+        return;
       }
+      if (!res.ok) throw new Error(failureMessage(res, body, 'Save failed'));
+      setErrors({});
+      setIsDirty(false);
+      notify(makeToast('Saved.'));
+    } catch (err) {
+      notify(makeToast((err as Error).message, 'danger'));
     } finally {
       setSubmitting(false);
     }
@@ -3006,38 +1693,29 @@ export function CustomPage({
       filago={filago}
       title={title}
       hasUnsavedChanges={isDirty}
-      notifications={notifications}
-      headerActions={renderHeaderActionButtons(
-        header_actions,
-        (act) => void openAction(act),
-        (url) => router.visit(url),
-      )}
+      notifications={page.notifications}
+      headerActions={
+        <HeaderActions
+          actions={header_actions}
+          onTrigger={actions.trigger}
+          onNavigate={(url) => router.visit(url)}
+        />
+      }
     >
-      <WidgetGrid
-        widgets={header_widgets}
-        reverbChannel={filago.panel.reverb.panel_channel}
-      />
+      <PageWidgets filago={filago} widgets={header_widgets} />
 
       {schema && (
         <form onSubmit={submitPageForm} style={{ marginBottom: '1.5rem' }}>
           <SchemaRenderer
+            {...uploads}
             nodes={nodes}
             state={state}
             errors={errors}
-            onChange={(_p, _v, next) => {
+            onChange={(_path, _value, next) => {
               setState(next);
               setIsDirty(true);
             }}
-            onTriggerAction={(frame) => {
-              if (!schema.context_token) return;
-              actionClient.clear();
-              void actionClient
-                .mount({ contextToken: schema.context_token, frame })
-                .then(() => setLayers([...actionClient.stack]));
-            }}
-            onUpload={makeUploadFn(endpoints.uploadsStage)}
-            onDeleteUpload={makeDeleteUploadFn(endpoints.uploadsDelete)}
-            uploadPreviewBaseUrl={endpoints.uploadsPreview}
+            onTriggerAction={(frame) => void actions.open(frame)}
           />
           {submit_url && (
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1rem' }}>
@@ -3051,48 +1729,8 @@ export function CustomPage({
 
       {children}
 
-      <div style={{ marginTop: '1.5rem' }}>
-        <WidgetGrid
-          widgets={footer_widgets}
-          reverbChannel={filago.panel.reverb.panel_channel}
-        />
-      </div>
-
-      <ActionModalStack
-        layers={layers}
-        translations={filago.panel.translations}
-        evaluateUrl={endpoints.schemaEvaluate}
-        optionsUrl={endpoints.schemaOptions}
-        validateStepUrl={endpoints.schemaValidateStep}
-        headers={csrfHeaders()}
-        onCloseTop={() => {
-          actionClient.pop();
-          setLayers([...actionClient.stack]);
-        }}
-        onSubmitTop={async (modalState) => {
-          const res = await actionClient.submit(modalState);
-          if (res.outcome.notifications?.length) {
-            setNotifications((prev) => [...prev, ...res.outcome.notifications!]);
-          }
-          if (actionClient.stack.length === 0) {
-            if (res.outcome.parent_state_patch) {
-              setState((prev) => applyStatePatch(prev, res.outcome.parent_state_patch));
-            }
-            if (res.outcome.parent_node_patches) {
-              setNodes((prev) => applyNodePatches(prev, res.outcome.parent_node_patches));
-            }
-          }
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerPatch={(idx, patch) => {
-          actionClient.patchLayer(idx, patch);
-          setLayers([...actionClient.stack]);
-        }}
-        onLayerStateChange={(idx, nextState) => {
-          actionClient.patchLayer(idx, { state: nextState });
-          setLayers([...actionClient.stack]);
-        }}
-      />
+      <PageWidgets filago={filago} widgets={footer_widgets} footer />
+      <ActionModalStack {...actions.modalProps} />
     </PanelLayout>
   );
 }

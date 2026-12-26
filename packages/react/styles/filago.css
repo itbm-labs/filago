@@ -213,7 +213,7 @@
 
 [data-fg-theme='dark'] .fg-nav-link[data-active='true'],
 .dark .fg-nav-link[data-active='true'] {
-  background-color: rgba(245, 158, 11, 0.14);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 14%, transparent);
   color: var(--fg-primary-500);
 }
 
@@ -844,7 +844,7 @@
 
 [data-fg-theme='dark'] .fg-select-option[data-selected='true'],
 .dark .fg-select-option[data-selected='true'] {
-  background-color: rgba(245, 158, 11, 0.16);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 16%, transparent);
   color: var(--fg-primary-500);
 }
 
@@ -1091,7 +1091,7 @@
 }
 
 .fg-code-textarea-overlay::selection {
-  background: rgba(245, 158, 11, 0.28);
+  background: color-mix(in srgb, var(--fg-primary-500) 28%, transparent);
   color: transparent;
 }
 
@@ -1315,9 +1315,9 @@
 
 [data-fg-theme='dark'] .fg-tab-btn[data-active='true'],
 .dark .fg-tab-btn[data-active='true'] {
-  background-color: rgba(245, 158, 11, 0.16);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 16%, transparent);
   color: var(--fg-primary-400);
-  border-color: rgba(245, 158, 11, 0.35);
+  border-color: color-mix(in srgb, var(--fg-primary-500) 35%, transparent);
 }
 
 /* Fused Group */
@@ -1778,7 +1778,7 @@
 
 [data-fg-theme='dark'] .fg-ta-select-banner,
 .dark .fg-ta-select-banner {
-  background-color: rgba(245, 158, 11, 0.12);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 12%, transparent);
 }
 
 .fg-ta-indicators {
@@ -1844,7 +1844,7 @@
 }
 
 .fg-ta-table[data-striped='true'] tbody tr:nth-child(even) {
-  background-color: rgba(113, 113, 122, 0.05);
+  background-color: color-mix(in srgb, var(--fg-gray-500) 5%, transparent);
 }
 
 .fg-ta-table tbody tr[data-clickable='true'] {
@@ -1852,13 +1852,13 @@
 }
 
 .fg-ta-table tbody tr[data-clickable='true']:hover {
-  background-color: rgba(245, 158, 11, 0.06);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 6%, transparent);
 }
 
 .fg-ta-table tbody tr[data-trashed='true'],
 .fg-ta-card-item[data-trashed='true'] {
   opacity: 0.7;
-  background-color: rgba(244, 63, 94, 0.05);
+  background-color: color-mix(in srgb, var(--fg-danger-500) 5%, transparent);
 }
 
 .fg-ta-group-row td {
@@ -2065,31 +2065,31 @@
 
 [data-fg-theme='dark'] .fg-ta-badge[data-color='primary'],
 .dark .fg-ta-badge[data-color='primary'] {
-  background-color: rgba(245, 158, 11, 0.2);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 20%, transparent);
   color: var(--fg-primary-500);
 }
 
 [data-fg-theme='dark'] .fg-ta-badge[data-color='danger'],
 .dark .fg-ta-badge[data-color='danger'] {
-  background-color: rgba(244, 63, 94, 0.2);
+  background-color: color-mix(in srgb, var(--fg-danger-500) 20%, transparent);
   color: var(--fg-danger-500);
 }
 
 [data-fg-theme='dark'] .fg-ta-badge[data-color='success'],
 .dark .fg-ta-badge[data-color='success'] {
-  background-color: rgba(16, 185, 129, 0.2);
+  background-color: color-mix(in srgb, var(--fg-success-500) 20%, transparent);
   color: var(--fg-success-500);
 }
 
 [data-fg-theme='dark'] .fg-ta-badge[data-color='warning'],
 .dark .fg-ta-badge[data-color='warning'] {
-  background-color: rgba(245, 158, 11, 0.2);
+  background-color: color-mix(in srgb, var(--fg-warning-500) 20%, transparent);
   color: var(--fg-warning-500);
 }
 
 [data-fg-theme='dark'] .fg-ta-badge[data-color='info'],
 .dark .fg-ta-badge[data-color='info'] {
-  background-color: rgba(14, 165, 233, 0.2);
+  background-color: color-mix(in srgb, var(--fg-info-500) 20%, transparent);
   color: var(--fg-info-500);
 }
 
@@ -2390,7 +2390,7 @@
 
 [data-fg-theme='dark'] .fg-search-item[data-active='true'],
 .dark .fg-search-item[data-active='true'] {
-  background-color: rgba(245, 158, 11, 0.14);
+  background-color: color-mix(in srgb, var(--fg-primary-500) 14%, transparent);
 }
 
 .fg-search-item-main {

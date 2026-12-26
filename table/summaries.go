@@ -2,9 +2,8 @@ package table
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 
+	"github.com/itbm-labs/filago/internal/convert"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -66,6 +65,29 @@ func (s *Summarizer) aggregateFuncs() []string {
 	return []string{s.key}
 }
 
+// format returns the footer text for the aggregates of one column. It returns an empty
+// string when there is nothing to summarize, for example the average of no rows.
+func (s *Summarizer) format(aggregates map[string]any) string {
+	if s.key == "range" {
+		minVal, maxVal := aggregates["min"], aggregates["max"]
+		if minVal == nil || maxVal == nil {
+			return ""
+		}
+		if s.rangeFmt != nil {
+			return s.rangeFmt(minVal, maxVal)
+		}
+		return fmt.Sprintf("%v – %v", minVal, maxVal)
+	}
+	val := aggregates[s.key]
+	if val == nil {
+		return ""
+	}
+	if s.formatFn != nil {
+		return s.formatFn(val)
+	}
+	return fmt.Sprint(val)
+}
+
 func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]wire.SummaryItem {
 	if len(raw) == 0 || bp == nil {
 		return nil
@@ -80,22 +102,9 @@ func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]
 			return
 		}
 		for _, s := range col.summaries {
-			var formatted string
-			if s.key == "range" {
-				minVal := colData["min"]
-				maxVal := colData["max"]
-				if s.rangeFmt != nil {
-					formatted = s.rangeFmt(minVal, maxVal)
-				} else {
-					formatted = fmt.Sprintf("%v – %v", minVal, maxVal)
-				}
-			} else {
-				val := colData[s.key]
-				if s.formatFn != nil {
-					formatted = s.formatFn(val)
-				} else {
-					formatted = fmt.Sprint(val)
-				}
+			formatted := s.format(colData)
+			if formatted == "" {
+				continue
 			}
 			out[col.key] = append(out[col.key], wire.SummaryItem{
 				Key:       s.key,
@@ -111,63 +120,8 @@ func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]
 }
 
 func formatMoney(symbol string, val any, divideBy float64) string {
-	var f float64
-	switch n := val.(type) {
-	case float64:
-		f = n
-	case float32:
-		f = float64(n)
-	case int:
-		f = float64(n)
-	case int64:
-		f = float64(n)
-	case int32:
-		f = float64(n)
-	case uint64:
-		f = float64(n)
-	default:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(val)), 64)
-		if err != nil {
-			return fmt.Sprint(val)
-		}
-		f = parsed
+	if n, ok := convert.Float(val); ok {
+		return convert.FormatMoney(symbol, n, divideBy)
 	}
-	amount := f / divideBy
-	neg := amount < 0
-	if neg {
-		amount = -amount
-	}
-	formatted := formatCommas(fmt.Sprintf("%.2f", amount))
-	if neg {
-		return "-" + symbol + formatted
-	}
-	return symbol + formatted
-}
-
-func formatCommas(num string) string {
-	parts := strings.SplitN(num, ".", 2)
-	intPart := parts[0]
-	n := len(intPart)
-	if n <= 3 {
-		return num
-	}
-	var b strings.Builder
-	rem := n % 3
-	if rem > 0 {
-		b.WriteString(intPart[:rem])
-		if n > rem {
-			b.WriteByte(',')
-		}
-	}
-	for i := rem; i < n; i += 3 {
-		if i > rem {
-			b.WriteByte(',')
-		}
-		b.WriteString(intPart[i : i+3])
-	}
-	if len(parts) == 2 {
-		b.WriteByte('.')
-		b.WriteString(parts[1])
-	}
-	return b.String()
+	return convert.Display(val)
 }

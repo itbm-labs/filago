@@ -3,25 +3,26 @@ package data
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/itbm-labs/filago/internal/convert"
 )
 
 type compiledField struct {
 	path  string
 	index []int
-	typ   reflect.Type
+	// container marks a struct field whose own fields are compiled as separate paths.
+	container bool
 }
 
 type structAccessor[T any] struct {
-	fields    []compiledField
-	byPath    map[string]compiledField
-	isPointer bool
-	elemType  reflect.Type
+	fields []compiledField
 }
 
 // CompileAccessor inspects T once at Panel boot and builds an immutable,
@@ -29,27 +30,29 @@ type structAccessor[T any] struct {
 func CompileAccessor[T any]() FieldAccessor[T] {
 	var zero T
 	t := reflect.TypeOf(zero)
-	acc := &structAccessor[T]{
-		byPath: make(map[string]compiledField),
-	}
-	if t == nil {
-		return acc
-	}
-	if t.Kind() == reflect.Pointer {
-		acc.isPointer = true
-		t = t.Elem()
-	}
-	acc.elemType = t
-	if t.Kind() != reflect.Struct {
-		return acc
-	}
-
-	compileStructFields(t, nil, "", &acc.fields, acc.byPath)
-	return acc
+	return &structAccessor[T]{fields: compileFields(t)}
 }
 
-func compileStructFields(t reflect.Type, prefixIdx []int, prefixPath string, list *[]compiledField, byPath map[string]compiledField) {
-	for i := 0; i < t.NumField(); i++ {
+func compileFields(t reflect.Type) []compiledField {
+	if t == nil {
+		return nil
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	return compileStructFields(t, nil, "", nil)
+}
+
+// compileStructFields returns the fields of t and of the structs nested in it. The
+// ancestors are the struct types that enclose t. A field that refers back to one of
+// them, such as Category.Parent, is not followed because its paths never end.
+func compileStructFields(t reflect.Type, prefixIdx []int, prefixPath string, ancestors []reflect.Type) []compiledField {
+	var fields []compiledField
+	ancestors = append(slices.Clip(ancestors), t)
+	for i := range t.NumField() {
 		sf := t.Field(i)
 		if !sf.IsExported() {
 			continue
@@ -60,19 +63,18 @@ func compileStructFields(t reflect.Type, prefixIdx []int, prefixPath string, lis
 			continue
 		}
 
-		idx := make([]int, len(prefixIdx)+1)
-		copy(idx, prefixIdx)
-		idx[len(prefixIdx)] = i
-
+		idx := append(slices.Clip(prefixIdx), i)
 		ft := sf.Type
-		ftDeref := ft
-		if ftDeref.Kind() == reflect.Pointer {
-			ftDeref = ftDeref.Elem()
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if slices.Contains(ancestors, ft) {
+			continue
 		}
 
 		// Anonymous embedded struct promotes its fields without adding a path prefix.
-		if sf.Anonymous && ftDeref.Kind() == reflect.Struct && ftDeref != reflect.TypeOf(time.Time{}) {
-			compileStructFields(ftDeref, idx, prefixPath, list, byPath)
+		if sf.Anonymous && ft.Kind() == reflect.Struct && ft != reflect.TypeFor[time.Time]() {
+			fields = append(fields, compileStructFields(ft, idx, prefixPath, ancestors)...)
 			continue
 		}
 
@@ -81,23 +83,22 @@ func compileStructFields(t reflect.Type, prefixIdx []int, prefixPath string, lis
 			fullPath = prefixPath + "." + name
 		}
 
-		cf := compiledField{
-			path:  fullPath,
-			index: idx,
-			typ:   ft,
-		}
-		*list = append(*list, cf)
-		byPath[fullPath] = cf
+		field := compiledField{path: fullPath, index: idx}
 
-		// Recursively index nested plain structs (excluding time.Time and custom marshalers).
-		if ftDeref.Kind() == reflect.Struct && ftDeref != reflect.TypeOf(time.Time{}) && !implementsTextOrJSON(ftDeref) {
-			compileStructFields(ftDeref, idx, fullPath, list, byPath)
+		// Index nested plain structs, except time.Time and types with their own JSON form.
+		var children []compiledField
+		if ft.Kind() == reflect.Struct && ft != reflect.TypeFor[time.Time]() && !implementsJSON(ft) {
+			children = compileStructFields(ft, idx, fullPath, ancestors)
+			field.container = len(children) > 0
 		}
+		fields = append(fields, field)
+		fields = append(fields, children...)
 	}
+	return fields
 }
 
-func implementsTextOrJSON(t reflect.Type) bool {
-	jsonMarshaler := reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+func implementsJSON(t reflect.Type) bool {
+	jsonMarshaler := reflect.TypeFor[json.Marshaler]()
 	return t.Implements(jsonMarshaler) || reflect.PointerTo(t).Implements(jsonMarshaler)
 }
 
@@ -158,7 +159,7 @@ func (a *structAccessor[T]) Hydrate(record T) (map[string]any, error) {
 
 	for _, f := range a.fields {
 		// Skip parent struct entries that have child sub-paths; leaf fields populate nested maps.
-		if isNestedContainer(f.typ) && a.hasChildren(f.path) {
+		if f.container {
 			continue
 		}
 		val, ok := fieldValueByIndex(rv, f.index)
@@ -176,23 +177,6 @@ func (a *structAccessor[T]) Hydrate(record T) (map[string]any, error) {
 		setNestedPath(out, f.path, val.Interface())
 	}
 	return out, nil
-}
-
-func isNestedContainer(t reflect.Type) bool {
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	return t.Kind() == reflect.Struct && t != reflect.TypeOf(time.Time{}) && !implementsTextOrJSON(t)
-}
-
-func (a *structAccessor[T]) hasChildren(prefix string) bool {
-	dot := prefix + "."
-	for _, f := range a.fields {
-		if strings.HasPrefix(f.path, dot) {
-			return true
-		}
-	}
-	return false
 }
 
 // Dehydrate writes state values back into target, strictly honoring allowedPaths
@@ -213,7 +197,7 @@ func (a *structAccessor[T]) Dehydrate(state map[string]any, target *T, allowedPa
 	}
 
 	for _, f := range a.fields {
-		if isNestedContainer(f.typ) && a.hasChildren(f.path) {
+		if f.container {
 			continue
 		}
 		if allowedPaths != nil {
@@ -227,10 +211,7 @@ func (a *structAccessor[T]) Dehydrate(state map[string]any, target *T, allowedPa
 			continue
 		}
 
-		fv, err := ensureFieldByIndex(rv, f.index)
-		if err != nil {
-			return fmt.Errorf("filago/data: locate field %q: %w", f.path, err)
-		}
+		fv := ensureFieldByIndex(rv, f.index)
 		if !fv.CanSet() {
 			continue
 		}
@@ -324,20 +305,8 @@ func StructColumns[T any]() map[string]struct{} {
 	var zero T
 	t := reflect.TypeOf(zero)
 	cols := make(map[string]struct{})
-	if t == nil {
-		return cols
-	}
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return cols
-	}
-	var fields []compiledField
-	byPath := make(map[string]compiledField)
-	compileStructFields(t, nil, "", &fields, byPath)
-	for path := range byPath {
-		cols[path] = struct{}{}
+	for _, f := range compileFields(t) {
+		cols[f.path] = struct{}{}
 	}
 	return cols
 }
@@ -382,7 +351,8 @@ func fieldValueByIndex(rv reflect.Value, index []int) (reflect.Value, bool) {
 	return curr, true
 }
 
-func ensureFieldByIndex(rv reflect.Value, index []int) (reflect.Value, error) {
+// ensureFieldByIndex returns the field at index and allocates nil struct pointers on the way.
+func ensureFieldByIndex(rv reflect.Value, index []int) reflect.Value {
 	curr := rv
 	for _, i := range index {
 		if curr.Kind() == reflect.Pointer {
@@ -393,7 +363,7 @@ func ensureFieldByIndex(rv reflect.Value, index []int) (reflect.Value, error) {
 		}
 		curr = curr.Field(i)
 	}
-	return curr, nil
+	return curr
 }
 
 func setNestedPath(root map[string]any, path string, value any) {
@@ -457,11 +427,7 @@ func assignValue(dst reflect.Value, raw any) error {
 
 	if dst.Kind() == reflect.Slice {
 		if m, ok := raw.(map[string]any); ok {
-			keys := make([]string, 0, len(m))
-			for key := range m {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
+			keys := slices.Sorted(maps.Keys(m))
 			out := reflect.MakeSlice(dst.Type(), 0, len(keys))
 			for _, key := range keys {
 				item := m[key]
@@ -490,11 +456,9 @@ func assignValue(dst reflect.Value, raw any) error {
 				dst.Set(reflect.Zero(dst.Type()))
 				return nil
 			}
-			for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04", "2006-01-02"} {
-				if parsed, err := time.Parse(layout, s); err == nil {
-					dst.Set(reflect.ValueOf(parsed))
-					return nil
-				}
+			if parsed, ok := convert.Time(s); ok {
+				dst.Set(reflect.ValueOf(parsed))
+				return nil
 			}
 			return fmt.Errorf("cannot parse time %q", s)
 		}
@@ -532,9 +496,13 @@ func assignValue(dst reflect.Value, raw any) error {
 		dst.SetUint(uint64(n))
 		return nil
 	case reflect.Float32, reflect.Float64:
-		f, err := toFloat64(raw)
-		if err != nil {
-			return err
+		if s, isString := raw.(string); isString && strings.TrimSpace(s) == "" {
+			dst.SetFloat(0)
+			return nil
+		}
+		f, ok := convert.Float(raw)
+		if !ok {
+			return fmt.Errorf("cannot convert %v to a number", raw)
 		}
 		dst.SetFloat(f)
 		return nil
@@ -593,43 +561,5 @@ func toInt64(v any) (int64, error) {
 		return strconv.ParseInt(strings.TrimSpace(n), 10, 64)
 	default:
 		return 0, fmt.Errorf("cannot convert %T to int64", v)
-	}
-}
-
-func toFloat64(v any) (float64, error) {
-	switch n := v.(type) {
-	case float64:
-		return n, nil
-	case float32:
-		return float64(n), nil
-	case int:
-		return float64(n), nil
-	case int8:
-		return float64(n), nil
-	case int16:
-		return float64(n), nil
-	case int32:
-		return float64(n), nil
-	case int64:
-		return float64(n), nil
-	case uint:
-		return float64(n), nil
-	case uint8:
-		return float64(n), nil
-	case uint16:
-		return float64(n), nil
-	case uint32:
-		return float64(n), nil
-	case uint64:
-		return float64(n), nil
-	case json.Number:
-		return n.Float64()
-	case string:
-		if strings.TrimSpace(n) == "" {
-			return 0, nil
-		}
-		return strconv.ParseFloat(strings.TrimSpace(n), 64)
-	default:
-		return 0, fmt.Errorf("cannot convert %T to float64", v)
 	}
 }

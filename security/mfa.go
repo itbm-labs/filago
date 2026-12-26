@@ -76,10 +76,11 @@ func TOTPProvisioningURI(secret, accountName string, cfg TOTPConfig) string {
 	q.Set("period", fmt.Sprintf("%d", int(cfg.Period.Seconds())))
 
 	u := url.URL{
-		Scheme:   "otpauth",
-		Host:     "totp",
-		Path:     "/" + label,
-		RawQuery: q.Encode(),
+		Scheme: "otpauth",
+		Host:   "totp",
+		Path:   "/" + label,
+		// Authenticator apps read "+" literally, so encode spaces as "%20".
+		RawQuery: strings.ReplaceAll(q.Encode(), "+", "%20"),
 	}
 	return u.String()
 }

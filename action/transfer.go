@@ -2,11 +2,14 @@ package action
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,6 +40,114 @@ func ReverbProgressReporter(channelName string) ProgressReporter {
 	}
 }
 
+// newTransferID returns a unique job ID such as "exp_<uuid>".
+func newTransferID(prefix string) string { return prefix + "_" + uuid.NewString() }
+
+func isTerminalStatus(status string) bool { return status == "completed" || status == "failed" }
+
+// exportHeaders returns the header row for columns, with the key used for a column
+// that has no label.
+func exportHeaders[T any](columns []ExportColumn[T]) []string {
+	headers := make([]string, len(columns))
+	for i, c := range columns {
+		headers[i] = cmp.Or(c.Label, c.Key)
+	}
+	return headers
+}
+
+func exportRow[T any](columns []ExportColumn[T], rec T) []string {
+	row := make([]string, len(columns))
+	for i, col := range columns {
+		if col.Format != nil {
+			row[i] = col.Format(rec)
+		} else if val, ok := data.ReadPath(rec, col.Key); ok && val != nil {
+			row[i] = fmt.Sprint(val)
+		}
+	}
+	return row
+}
+
+// exportSink receives export rows. close runs once after the last row.
+type exportSink struct {
+	writeRow func(row []string) error
+	endPage  func() error
+	close    func() error
+}
+
+// runExport reads every record that matches spec in bounded pages, sends the rows to
+// sink, and reports progress after each page and at the end.
+func runExport[T any](
+	ctx context.Context,
+	jobID string,
+	label string,
+	repo data.Repository[T],
+	spec data.QuerySpec,
+	columns []ExportColumn[T],
+	reporter ProgressReporter,
+	sink exportSink,
+) (wire.JobProgressEvent, error) {
+	if spec.PerPage <= 0 {
+		spec.PerPage = 500
+	}
+	// An export always reads all pages in order, whatever pagination the table uses.
+	spec.Pagination = "offset"
+	spec.Cursor = ""
+	spec.Page = 1
+
+	evt := wire.JobProgressEvent{
+		WireVersion: wire.Version,
+		Event:       "filago.job.progress",
+		JobID:       jobID,
+		Kind:        "export",
+		Label:       label,
+		Status:      "running",
+	}
+	trackDB := hasTransferTable(ctx, "filago_exports")
+	publish := func() {
+		if trackDB {
+			_ = updateExportProgress(ctx, jobID, evt, "")
+		}
+		if reporter != nil {
+			reporter(ctx, evt)
+		}
+	}
+	fail := func(err error) (wire.JobProgressEvent, error) {
+		evt.Status = "failed"
+		publish()
+		return evt, err
+	}
+
+	for {
+		page, err := repo.Paginate(ctx, spec, nil)
+		if err != nil {
+			return fail(fmt.Errorf("filago/action: export page %d: %w", spec.Page, err))
+		}
+		evt.TotalRows = page.Total
+		for _, rec := range page.Items {
+			if err := sink.writeRow(exportRow(columns, rec)); err != nil {
+				return fail(fmt.Errorf("filago/action: write export row: %w", err))
+			}
+			evt.ProcessedRows++
+			evt.SuccessfulRows++
+		}
+		if err := sink.endPage(); err != nil {
+			return fail(fmt.Errorf("filago/action: write export page %d: %w", spec.Page, err))
+		}
+		publish()
+		if len(page.Items) == 0 || evt.ProcessedRows >= evt.TotalRows {
+			break
+		}
+		spec.Page++
+	}
+
+	if err := sink.close(); err != nil {
+		return fail(fmt.Errorf("filago/action: finish export: %w", err))
+	}
+	evt.Status = "completed"
+	publish()
+	return evt, nil
+}
+
 // ExportCSV streams records matching spec from repo into w as CSV in bounded page chunks,
 // invoking reporter after each chunk and upon completion.
 func ExportCSV[T any](
@@ -50,101 +161,22 @@ func ExportCSV[T any](
 	reporter ProgressReporter,
 ) (wire.JobProgressEvent, error) {
 	if jobID == "" {
-		jobID = "exp_" + uuid.NewString()[:8]
+		jobID = newTransferID("exp")
 	}
 
 	cw := csv.NewWriter(w)
-	headers := make([]string, len(columns))
-	for i, c := range columns {
-		if c.Label != "" {
-			headers[i] = c.Label
-		} else {
-			headers[i] = c.Key
-		}
-	}
-	if err := cw.Write(headers); err != nil {
+	if err := cw.Write(exportHeaders(columns)); err != nil {
 		return wire.JobProgressEvent{}, fmt.Errorf("filago/action: write CSV header: %w", err)
 	}
-
-	if spec.PerPage <= 0 {
-		spec.PerPage = 500
-	}
-	spec.Page = 1
-
-	evt := wire.JobProgressEvent{
-		WireVersion: wire.Version,
-		Event:       "filago.job.progress",
-		JobID:       jobID,
-		Kind:        "export",
-		Label:       label,
-		Status:      "running",
-	}
-	trackDB := hasTransferTable(ctx, "filago_exports")
-
-	for {
-		pageRes, err := repo.Paginate(ctx, spec, nil)
-		if err != nil {
-			evt.Status = "failed"
-			if trackDB {
-				_ = updateExportProgress(ctx, jobID, evt, "")
-			}
-			if reporter != nil {
-				reporter(ctx, evt)
-			}
-			return evt, fmt.Errorf("filago/action: export page %d: %w", spec.Page, err)
-		}
-		evt.TotalRows = pageRes.Total
-
-		rowBuf := make([]string, len(columns))
-		for _, rec := range pageRes.Items {
-			for i, col := range columns {
-				if col.Format != nil {
-					rowBuf[i] = col.Format(rec)
-				} else if val, ok := data.ReadPath(rec, col.Key); ok && val != nil {
-					rowBuf[i] = fmt.Sprint(val)
-				} else {
-					rowBuf[i] = ""
-				}
-			}
-			if err := cw.Write(rowBuf); err != nil {
-				evt.Status = "failed"
-				if trackDB {
-					_ = updateExportProgress(ctx, jobID, evt, "")
-				}
-				return evt, fmt.Errorf("filago/action: write CSV row: %w", err)
-			}
-			evt.ProcessedRows++
-			evt.SuccessfulRows++
-		}
+	flush := func() error {
 		cw.Flush()
-		if err := cw.Error(); err != nil {
-			evt.Status = "failed"
-			if trackDB {
-				_ = updateExportProgress(ctx, jobID, evt, "")
-			}
-			return evt, err
-		}
-		if trackDB {
-			_ = updateExportProgress(ctx, jobID, evt, "")
-		}
-		if reporter != nil {
-			reporter(ctx, evt)
-		}
-
-		if len(pageRes.Items) == 0 || evt.ProcessedRows >= evt.TotalRows {
-			break
-		}
-		spec.Page++
+		return cw.Error()
 	}
-
-	evt.Status = "completed"
-	if trackDB {
-		_ = updateExportProgress(ctx, jobID, evt, "")
-	}
-	if reporter != nil {
-		reporter(ctx, evt)
-	}
-	return evt, nil
+	return runExport(ctx, jobID, label, repo, spec, columns, reporter, exportSink{
+		writeRow: cw.Write,
+		endPage:  flush,
+		close:    flush,
+	})
 }
 
 // ImportColumn defines one expected CSV import column and validation rules.
@@ -179,11 +211,7 @@ func SampleCSV(columns []ImportColumn) []byte {
 	examples := make([]string, len(columns))
 	hasExamples := false
 	for i, c := range columns {
-		if c.Label != "" {
-			headers[i] = c.Label
-		} else {
-			headers[i] = c.Key
-		}
+		headers[i] = cmp.Or(c.Label, c.Key)
 		examples[i] = c.Example
 		if c.Example != "" {
 			hasExamples = true
@@ -208,11 +236,7 @@ func WriteFailedRowsCSV(w io.Writer, errs []ImportRowError) error {
 			keySet[k] = struct{}{}
 		}
 	}
-	dataKeys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		dataKeys = append(dataKeys, k)
-	}
-	sort.Strings(dataKeys)
+	dataKeys := slices.Sorted(maps.Keys(keySet))
 
 	header := make([]string, 0, 2+len(dataKeys))
 	header = append(header, "row", "error")
@@ -265,7 +289,7 @@ func ImportCSVWithMapping(
 	reporter ProgressReporter,
 ) (ImportResult, error) {
 	if jobID == "" {
-		jobID = "imp_" + uuid.NewString()[:8]
+		jobID = newTransferID("imp")
 	}
 
 	cr := csv.NewReader(r)
@@ -273,6 +297,9 @@ func ImportCSVWithMapping(
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("filago/action: read CSV header: %w", err)
 	}
+
+	// Excel saves UTF-8 CSV files with a byte order mark before the first header.
+	headerRow[0] = strings.TrimPrefix(headerRow[0], "\ufeff")
 
 	headerIndex := make(map[string]int, len(headerRow))
 	for i, h := range headerRow {
@@ -313,32 +340,46 @@ func ImportCSVWithMapping(
 		Status:      "running",
 	}
 	trackDB := hasTransferTable(ctx, "filago_imports")
+	publish := func() {
+		if trackDB {
+			_ = updateImportProgress(ctx, jobID, evt)
+		}
+		if reporter != nil {
+			reporter(ctx, evt)
+		}
+	}
 	var rowErrors []ImportRowError
+	finish := func(status string, err error) (ImportResult, error) {
+		evt.Status = status
+		if evt.FailedRows > 0 {
+			u := failedRowsURL(jobID)
+			evt.FailedRowsURL = &u
+		}
+		publish()
+		return ImportResult{Event: evt, Errors: rowErrors}, err
+	}
 	rowNum := 1 // 1-based data row index (excluding header)
 
 	for {
 		if err := ctx.Err(); err != nil {
-			evt.Status = "failed"
-			if evt.FailedRows > 0 {
-				u := failedRowsURL(jobID)
-				evt.FailedRowsURL = &u
-			}
-			if trackDB {
-				_ = updateImportProgress(ctx, jobID, evt)
-			}
-			return ImportResult{Event: evt, Errors: rowErrors}, err
+			return finish("failed", err)
 		}
 
 		record, err := cr.Read()
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
+		var parseErr *csv.ParseError
+		if errors.As(err, &parseErr) {
 			evt.FailedRows++
 			evt.TotalRows++
 			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Message: err.Error()})
 			rowNum++
 			continue
+		}
+		if err != nil {
+			// The source itself failed, so each later read fails in the same way.
+			return finish("failed", fmt.Errorf("filago/action: read CSV row %d: %w", rowNum, err))
 		}
 
 		rowMap := make(map[string]string, len(columns))
@@ -372,49 +413,60 @@ func ImportCSVWithMapping(
 		}
 		evt.TotalRows++
 		if evt.TotalRows%50 == 0 {
-			if trackDB {
-				_ = updateImportProgress(ctx, jobID, evt)
-			}
-			if reporter != nil {
-				reporter(ctx, evt)
-			}
+			publish()
 		}
 		rowNum++
 	}
 
-	evt.Status = "completed"
-	if evt.FailedRows > 0 {
-		u := failedRowsURL(jobID)
-		evt.FailedRowsURL = &u
-	}
-	if trackDB {
-		_ = updateImportProgress(ctx, jobID, evt)
-	}
-	if reporter != nil {
-		reporter(ctx, evt)
-	}
-	return ImportResult{Event: evt, Errors: rowErrors}, nil
+	return finish("completed", nil)
 }
 
 func failedRowsURL(jobID string) string {
 	return fmt.Sprintf("/_imports/%s/failed-rows", jobID)
 }
 
+func transferAction(
+	name, label, icon string,
+	bp *schema.Blueprint,
+	modal wire.ModalConfig,
+	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
+) *Action {
+	modal.Heading = label
+	modal.CancelLabel = "Cancel"
+	act := New(name).WithLabel(label).WithIcon(icon).WithColor("gray").AsHeader()
+	if bp != nil {
+		act.WithSchema(bp)
+	}
+	return act.WithModal(modal).WithRun(dispatch)
+}
+
+func exportColumnsField(cols []wire.SelectOption, helperText string) *schema.Field {
+	defaults := make([]string, 0, len(cols))
+	for _, c := range cols {
+		defaults = append(defaults, c.Value)
+	}
+	return schema.CheckboxList("columns").
+		Label("Columns").
+		HelperText(helperText).
+		Options(cols...).
+		Default(defaults).
+		Required()
+}
+
+func importFileField() *schema.Field {
+	return schema.FileUpload("file").
+		Label("CSV File").
+		AcceptedFileTypes("text/csv", "application/vnd.ms-excel").
+		Required()
+}
+
 // ExportAction builds a standard Filament-style Export header Action with modal confirmation.
 func ExportAction(name, label string, dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error)) *Action {
-	return New(name).
-		WithLabel(label).
-		WithIcon("heroicon-o-arrow-down-tray").
-		WithColor("gray").
-		AsHeader().
-		WithModal(wire.ModalConfig{
-			Heading:     label,
-			Description: "Export matching records as a CSV file.",
-			Width:       "md",
-			SubmitLabel: "Start Export",
-			CancelLabel: "Cancel",
-		}).
-		WithRun(dispatch)
+	return transferAction(name, label, "heroicon-o-arrow-down-tray", nil, wire.ModalConfig{
+		Description: "Export matching records as a CSV file.",
+		Width:       "md",
+		SubmitLabel: "Start Export",
+	}, dispatch)
 }
 
 // ExportActionWithColumns builds an Export header Action whose modal presents a
@@ -424,31 +476,12 @@ func ExportActionWithColumns(
 	cols []wire.SelectOption,
 	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
 ) *Action {
-	defaults := make([]string, 0, len(cols))
-	for _, c := range cols {
-		defaults = append(defaults, c.Value)
-	}
-	return New(name).
-		WithLabel(label).
-		WithIcon("heroicon-o-arrow-down-tray").
-		WithColor("gray").
-		AsHeader().
-		WithSchema(schema.NewBlueprint(
-			schema.CheckboxList("columns").
-				Label("Columns").
-				HelperText("Choose the columns to include in the exported CSV.").
-				Options(cols...).
-				Default(defaults).
-				Required(),
-		)).
-		WithModal(wire.ModalConfig{
-			Heading:     label,
-			Description: "Choose columns and export matching records as a CSV file.",
-			Width:       "md",
-			SubmitLabel: "Start Export",
-			CancelLabel: "Cancel",
-		}).
-		WithRun(dispatch)
+	bp := schema.NewBlueprint(exportColumnsField(cols, "Choose the columns to include in the exported CSV."))
+	return transferAction(name, label, "heroicon-o-arrow-down-tray", bp, wire.ModalConfig{
+		Description: "Choose columns and export matching records as a CSV file.",
+		Width:       "md",
+		SubmitLabel: "Start Export",
+	}, dispatch)
 }
 
 // ExportActionWithFormat builds an Export header Action letting users choose both
@@ -458,39 +491,22 @@ func ExportActionWithFormat(
 	cols []wire.SelectOption,
 	dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error),
 ) *Action {
-	defaults := make([]string, 0, len(cols))
-	for _, c := range cols {
-		defaults = append(defaults, c.Value)
-	}
-	return New(name).
-		WithLabel(label).
-		WithIcon("heroicon-o-arrow-down-tray").
-		WithColor("gray").
-		AsHeader().
-		WithSchema(schema.NewBlueprint(
-			schema.Select("format").
-				Label("Format").
-				Options(
-					wire.SelectOption{Value: ExportFormatCSV, Label: "CSV (.csv)"},
-					wire.SelectOption{Value: ExportFormatXLSX, Label: "Excel (.xlsx)"},
-				).
-				Default(ExportFormatCSV).
-				Required(),
-			schema.CheckboxList("columns").
-				Label("Columns").
-				HelperText("Choose the columns to include in the export.").
-				Options(cols...).
-				Default(defaults).
-				Required(),
-		)).
-		WithModal(wire.ModalConfig{
-			Heading:     label,
-			Description: "Choose format and columns to export matching records.",
-			Width:       "md",
-			SubmitLabel: "Start Export",
-			CancelLabel: "Cancel",
-		}).
-		WithRun(dispatch)
+	bp := schema.NewBlueprint(
+		schema.Select("format").
+			Label("Format").
+			Options(
+				wire.SelectOption{Value: ExportFormatCSV, Label: "CSV (.csv)"},
+				wire.SelectOption{Value: ExportFormatXLSX, Label: "Excel (.xlsx)"},
+			).
+			Default(ExportFormatCSV).
+			Required(),
+		exportColumnsField(cols, "Choose the columns to include in the export."),
+	)
+	return transferAction(name, label, "heroicon-o-arrow-down-tray", bp, wire.ModalConfig{
+		Description: "Choose format and columns to export matching records.",
+		Width:       "md",
+		SubmitLabel: "Start Export",
+	}, dispatch)
 }
 
 // Export streams records in either CSV ("csv") or Excel ("xlsx") format into w.
@@ -513,25 +529,11 @@ func Export[T any](
 
 // ImportAction builds a standard Filament-style Import header Action with a CSV FileUpload field.
 func ImportAction(name, label string, dispatch func(ec *schema.EvalContext, formData map[string]any) (Outcome, error)) *Action {
-	return New(name).
-		WithLabel(label).
-		WithIcon("heroicon-o-arrow-up-tray").
-		WithColor("gray").
-		AsHeader().
-		WithSchema(schema.NewBlueprint(
-			schema.FileUpload("file").
-				Label("CSV File").
-				AcceptedFileTypes("text/csv", "application/vnd.ms-excel").
-				Required(),
-		)).
-		WithModal(wire.ModalConfig{
-			Heading:     label,
-			Description: "Upload a CSV file to import records in the background.",
-			Width:       "lg",
-			SubmitLabel: "Start Import",
-			CancelLabel: "Cancel",
-		}).
-		WithRun(dispatch)
+	return transferAction(name, label, "heroicon-o-arrow-up-tray", schema.NewBlueprint(importFileField()), wire.ModalConfig{
+		Description: "Upload a CSV file to import records in the background.",
+		Width:       "lg",
+		SubmitLabel: "Start Import",
+	}, dispatch)
 }
 
 // ImportActionWithMapping builds an Import header Action presenting a CSV FileUpload field,
@@ -551,23 +553,11 @@ func ImportActionWithMapping(
 		)
 	}
 
-	nodes = append(nodes,
-		schema.FileUpload("file").
-			Label("CSV File").
-			AcceptedFileTypes("text/csv", "application/vnd.ms-excel").
-			Required(),
-	)
+	nodes = append(nodes, importFileField())
 
 	targetCols := make([]wire.SelectOption, 0, len(cols))
 	for _, c := range cols {
-		lbl := c.Label
-		if lbl == "" {
-			lbl = c.Key
-		}
-		targetCols = append(targetCols, wire.SelectOption{
-			Value: c.Key,
-			Label: lbl,
-		})
+		targetCols = append(targetCols, wire.SelectOption{Value: c.Key, Label: cmp.Or(c.Label, c.Key)})
 	}
 	mappingField := schema.KeyValue("column_map").
 		Label("Column Mapping").
@@ -582,20 +572,11 @@ func ImportActionWithMapping(
 			Collapsible(true),
 	)
 
-	act := New(name).
-		WithLabel(label).
-		WithIcon("heroicon-o-arrow-up-tray").
-		WithColor("gray").
-		AsHeader().
-		WithSchema(schema.NewBlueprint(nodes...)).
-		WithModal(wire.ModalConfig{
-			Heading:     label,
-			Description: "Upload a CSV file and optionally map column headers before importing.",
-			Width:       "lg",
-			SubmitLabel: "Start Import",
-			CancelLabel: "Cancel",
-		}).
-		WithRun(dispatch)
+	act := transferAction(name, label, "heroicon-o-arrow-up-tray", schema.NewBlueprint(nodes...), wire.ModalConfig{
+		Description: "Upload a CSV file and optionally map column headers before importing.",
+		Width:       "lg",
+		SubmitLabel: "Start Import",
+	}, dispatch)
 
 	if sampleURL != "" {
 		act.WithExtraModalFooterActions(wire.ActionDescriptor{
@@ -612,27 +593,13 @@ func ImportActionWithMapping(
 // ExtractColumnMap converts formData["column_map"] (map[string]string or map[string]any)
 // into a clean map[string]string suitable for ImportCSVWithMapping.
 func ExtractColumnMap(formData map[string]any) map[string]string {
-	if formData == nil {
-		return nil
-	}
-	raw, ok := formData["column_map"]
-	if !ok || raw == nil {
-		return nil
-	}
-	switch m := raw.(type) {
+	switch m := formData["column_map"].(type) {
 	case map[string]string:
 		if len(m) == 0 {
 			return nil
 		}
-		out := make(map[string]string, len(m))
-		for k, v := range m {
-			out[k] = v
-		}
-		return out
+		return maps.Clone(m)
 	case map[string]any:
-		if len(m) == 0 {
-			return nil
-		}
 		out := make(map[string]string, len(m))
 		for k, v := range m {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {

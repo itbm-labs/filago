@@ -9,8 +9,8 @@ Register all Filago commands via `filago.Package(panel).WithCommands(commands.Al
 | `make:filago-panel <id>` | Scaffolds a new `*filago.Panel` constructor. |
 | `make:filago-resource <Name>` | Scaffolds a generic `Resource[T]` (supports `--model`, `--cluster`). |
 | `make:filago-page <Name>` | Scaffolds a custom Inertia `Page` (supports `--cluster`). |
-| `make:filago-widget <Name>` | Scaffolds a dashboard/resource `Widget` (supports `--type=stats\|chart\|table\|custom`). |
-| `make:filago-relation <Name>` | Scaffolds a typed `RelationManager[Parent, Child]`. |
+| `make:filago-widget <Name>` | Scaffolds a dashboard/resource `Widget` (supports `--type=stats\|chart\|custom`; another type is an error). |
+| `make:filago-relation <Name>` | Scaffolds a typed `RelationManager[Parent, Child]` (`--parent`, `--child`; without a flag, that type becomes a type parameter). |
 | `make:filago-cluster <Name>` | Scaffolds a `filago.Cluster`. |
 | `make:filago-exporter <Name>` | Scaffolds a streaming CSV/XLSX exporter using `action.ExportCSV` / `action.ExportXLSX`. |
 | `make:filago-importer <Name>` | Scaffolds a streaming CSV importer using `action.ImportCSV`. |

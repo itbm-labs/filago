@@ -16,7 +16,11 @@ export const filago = createFilagoReactApp({
   widgets: { LiveMapWidget },
   pages: { CustomAnalyticsPage },
   icons: { 'brand-mark': BrandMarkIcon },
-  hooks: { 'panels::topbar.end': EnvironmentBadge },
+  hooks: {
+    // A component name (for a server-side p.RenderHook entry) or a slot name.
+    EnvironmentBadge,
+    'panels::footer': SupportLinks,
+  },
   router,
 });
 ```
@@ -37,6 +41,6 @@ Wrap your Inertia root app in `<FilagoProvider registry={filago}>` and resolve p
 ## UI Runtime, Accessibility & Design Tokens
 
 - **Shell (`PanelLayout`):** Dynamic full 50–950 `panel.colors` CSS custom properties (`buildThemeVariables`), `dark_mode_brand_logo`, `brand_logo_height`, `font`, `max_content_width`, `layout.topbar` / `layout.navigation` visibility toggles, `"system"` / `"light"` / `"dark"` mode toggle synced to `document.documentElement.classList`, collapsible desktop sidebar & responsive mobile drawer, `FilagoIcon` (outline + solid/mini built-in geometric icons + custom icon registry), `GlobalSearch` (configurable key bindings + result actions), per-toast-timed global toast stack, 9 Render Hook slots, `translations` i18n helper (`translateUI`), and unread `NotificationDrawer` bell.
-- **Accessibility & Security Utilities:** `useFocusTrap`, `useOutsideClick`, `useDetailsOutsideClose`, `sanitizeHtml`, and `safeExtraAttributes`.
+- **Accessibility & Security Utilities:** `useFocusTrap`, `useEscapeKey`, `useOutsideClick`, `useDetailsOutsideClose`, `matchesKeyBinding`, `useActionKeyBindings`, `sanitizeHtml`, `isSafeUrl`, and `safeExtraAttributes`.
 - **Widgets (`WidgetGrid`):** KPI cards with SVG sparklines (`StatsOverview`), all 5 native SVG chart types (`line`, `bar`, `area`, `pie`, `doughnut`) with interactive hover tooltips, embedded `TableWidget`, and custom widgets.
 - **Styling:** Import `@filago/react/styles.css` for standalone `:root` CSS custom properties (`--fg-primary-50..950`, `--fg-danger-*`, `--fg-success-*`, `--fg-warning-*`, `--fg-info-*`, `--fg-gray-50..950`, `--fg-font-family`, `--fg-max-content-width`), semantic `.fg-*` classes, `:focus-visible` rings, dark mode (`color-scheme: dark`), and RTL logical mirroring (`dir="rtl"`). For Tailwind CSS v4 utility integration, also `@import "@filago/react/theme.css";` in your CSS stylesheet.

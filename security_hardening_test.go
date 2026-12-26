@@ -563,6 +563,23 @@ func TestSecurityRequireMFAEnrollmentEmailOTPAndFailClosed(t *testing.T) {
 
 	ft2 := filagotest.New(t, panel)
 	ft2.Visit("").AssertForbidden()
+
+	// A session that has passed only the password step cannot replace the enabled factor.
+	ft2.Client().PostJSON("/admin/mfa/setup", map[string]any{}).AssertForbidden()
+	attackerSecret, err := security.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatalf("GenerateTOTPSecret: %v", err)
+	}
+	attackerCode, err := security.GenerateTOTP(attackerSecret, time.Now(), security.TOTPConfig{})
+	if err != nil {
+		t.Fatalf("GenerateTOTP: %v", err)
+	}
+	ft2.Client().PostJSON("/admin/mfa/enable", map[string]any{
+		"secret": attackerSecret,
+		"code":   attackerCode,
+	}).AssertForbidden()
+	ft2.Visit("").AssertForbidden()
+
 	ft2.Client().PostJSON("/admin/mfa/email-otp/send", map[string]any{}).AssertOK()
 	prov.mu.Lock()
 	emailed := prov.emailCode

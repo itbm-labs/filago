@@ -8,6 +8,7 @@ Table rows only serialize lightweight `wire.ActionDescriptor` objects—never in
 
 1. Clicking an action triggers `POST /{panel}/_action/mount` with `mount_stack` (e.g., `[{action: "edit", record_key: "ord_104"}, {action: "createOption", component_path: "customer_id"}]`).
 2. The server verifies `Visible`, `Authorize`, and `Disabled`, executes `FillForm`, evaluates `Action.Schema`, signs a scoped `action_token`, and returns `wire.ActionMountResponse`.
+   When the action has neither a URL nor a modal, `@filago/react` submits it immediately after the mount.
 3. Submitting the modal calls `POST /{panel}/_action/submit` (`action.Submit` or `action.SubmitWithOptions`). The server verifies `action_token`, re-evaluates schema visibility/validation (discarding untrusted state keys when `Action.Schema == nil`), promotes staged `FileUpload` tokens ONLY after authorization and validation succeed (`SubmitOptions.CommitUploads`), resolves all matching keys across pages (`SubmitOptions.ResolveBulkKeys` when `SelectAll` is true) and filters client-submitted bulk keys against authorization & tenant boundaries (`SubmitOptions.ValidateBulkKeys`), runs `Before` → `Run` (or `RunBulkChunk`) → `After`, and returns an `action.Outcome`:
    - `action.Close()` (optionally `.PatchParentState(k, v)`, `.PatchParentNode(id, patch)`, `.WithReload("table")`, `.WithNotification(...)`)
    - `action.Halt()` — keeps the modal open (matching Filament's `Action::halt()`)
@@ -18,6 +19,7 @@ Table rows only serialize lightweight `wire.ActionDescriptor` objects—never in
 
 Fluent modifiers on `*action.Action`:
 - Button metadata: `.WithLabel`, `.WithLabelFn`, `.WithIcon`, `.WithColor`, `.WithURL`, `.WithKeyBindings("mod+s")`, `.WithVisible`, `.WithAuthorize`, `.WithDisabled`, `.WithBadge`, `.WithBadgeColor`.
+- Key bindings: `mod`, `cmd`, and `command` accept Cmd or Ctrl. A binding that is only a character, such as `n`, does nothing while the user types in a field. Header action bindings work on every page.
 - Modal presentation: `.WithModal(cfg)`, `.SlideOver()`, `.WithModalIcon(icon, color)`, `.WithModalSubmitColor(color)`, `.WithCloseByEscape(enabled)`, `.WithStickyModalHeader()`, `.WithStickyModalFooter()`, `.WithExtraModalFooterActions(...)`, `.RequiresConfirmation(heading, description)`, and `.RequiresPasswordConfirmation()` (injects a required `current_password` field verified against `filago.PasswordVerifier`, failing closed if no verifier is configured).
 
 ## Nested Sub-Actions (e.g., Select `createOption` / `editOption`)
@@ -35,10 +37,10 @@ Fluent modifiers on `*action.Action`:
 ## Streaming & Queued CSV / XLSX Import & Export (`action/transfer.go`, `action/xlsx.go`, `action/jobs.go`)
 
 - **Streaming helpers:**
-  - `action.ExportCSV`: streams paginated chunks from any `data.Repository[T]` directly into an `io.Writer`, emitting `wire.JobProgressEvent` updates via `action.ReverbProgressReporter(channel)`.
+  - `action.ExportCSV`: streams offset-paginated chunks (also for cursor-paginated tables) from any `data.Repository[T]` directly into an `io.Writer`, emitting `wire.JobProgressEvent` updates via `action.ReverbProgressReporter(channel)`.
   - `action.ExportXLSX` & `action.WriteXLSX`: pure-Go OOXML `.xlsx` workbook generator with zero external dependencies, supporting styled header rows, valid worksheet XML, and progress reporting.
   - `action.Export`: unified dispatcher accepting `action.ExportFormatCSV` (`"csv"`) or `action.ExportFormatXLSX` (`"xlsx"`).
-  - `action.ImportCSV` and `action.ImportCSVWithMapping`: stream CSV rows (with optional header-to-column mapping via `action.ExtractColumnMap(formData)`), validate per-column rules without aborting valid rows, populate `SuccessfulRows` and `FailedRowsURL`, and return `action.ImportResult` (`Event`, `Errors`).
+  - `action.ImportCSV` and `action.ImportCSVWithMapping`: stream CSV rows (with optional header-to-column mapping via `action.ExtractColumnMap(formData)`), skip a UTF-8 byte order mark, validate per-column rules without aborting valid rows, stop with an error when the source cannot be read, populate `SuccessfulRows` and `FailedRowsURL`, and return `action.ImportResult` (`Event`, `Errors`).
   - `action.SampleCSV(columns)` generates a downloadable template CSV with headers and optional `ImportColumn.Example` row; `action.WriteFailedRowsCSV(w, errs)` writes a downloadable CSV report of failed rows.
 - **Modal Action factories:**
   - `action.ExportAction`, `action.ExportActionWithColumns` (presents a `CheckboxList` for column selection), and `action.ExportActionWithFormat` (presents both a format selector for CSV/XLSX and column selection).

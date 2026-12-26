@@ -1,35 +1,112 @@
+const ALLOWED_TAGS: Record<string, readonly string[]> = {
+  p: [],
+  br: [],
+  hr: [],
+  strong: [],
+  b: [],
+  em: [],
+  i: [],
+  u: [],
+  s: [],
+  del: [],
+  mark: [],
+  sub: [],
+  sup: [],
+  code: ['class'],
+  pre: ['class'],
+  blockquote: [],
+  ul: [],
+  ol: ['start'],
+  li: [],
+  h1: [],
+  h2: [],
+  h3: [],
+  h4: [],
+  h5: [],
+  h6: [],
+  a: ['href', 'title', 'target', 'rel'],
+  img: ['src', 'alt', 'title', 'width', 'height'],
+  table: [],
+  thead: [],
+  tbody: [],
+  tr: [],
+  th: ['colspan', 'rowspan'],
+  td: ['colspan', 'rowspan'],
+  span: ['data-merge-tag'],
+  div: ['data-block-type'],
+};
+
+const VOID_TAGS = new Set(['br', 'hr', 'img']);
+
+/** Browsers write <strike> for the strikethrough command. The server accepts only <s>. */
+const TAG_ALIASES: Record<string, string> = { strike: 's' };
+
+const DROPPED_CONTENT =
+  /<!--[\s\S]*?-->|<(script|style|iframe|object|embed|svg|math|template|noscript)\b[\s\S]*?<\/\1\s*>/gi;
+const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:"[^"]*"|'[^']*'|[^'"<>])*)>/gi;
+const ATTRIBUTE = /([a-z][a-z0-9-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"']+))?/gi;
+
+/** True for http, https, and mailto links, root-relative paths, and fragments. */
+export function isSafeUrl(raw: string): boolean {
+  return /^(https?:|mailto:|\/(?!\/)|#)/i.test(raw.trim());
+}
+
+function escapeText(text: string): string {
+  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function safeAttributes(tag: string, raw: string): string {
+  const attrs = new Map<string, string>();
+  for (const [, rawName, rawValue = ''] of raw.matchAll(ATTRIBUTE)) {
+    const name = rawName.toLowerCase();
+    const value = rawValue.replace(/^(["'])([\s\S]*)\1$/, '$2');
+    if (attrs.has(name) || !ALLOWED_TAGS[tag].includes(name)) continue;
+    if ((name === 'href' || name === 'src') && !isSafeUrl(value)) continue;
+    if (name === 'target' && value !== '_blank' && value !== '_self') continue;
+    attrs.set(name, value);
+  }
+  if (attrs.get('target') === '_blank') attrs.set('rel', 'noopener noreferrer');
+  return Array.from(
+    attrs,
+    ([name, value]) => ` ${name}="${escapeText(value).replace(/"/g, '&quot;')}"`,
+  ).join('');
+}
+
 /**
- * Defence-in-depth client-side HTML sanitizer complementing Go's server-side schema.SanitizeHTML.
- * Works safely in both browser and SSR/Node environments with zero external dependencies.
+ * Defence-in-depth client-side HTML sanitizer. It keeps the same tags and attributes as
+ * schema.SanitizeHTML on the server. The output contains only tags that this function
+ * writes itself, so malformed input cannot pass through. It does not need a DOM, so the
+ * result is the same during server-side rendering.
  */
 export function sanitizeHtml(input: string): string {
   if (!input) return '';
-  let out = input;
+  const source = input.replace(DROPPED_CONTENT, '');
+  const open: string[] = [];
+  let out = '';
+  let last = 0;
 
-  // Strip dangerous executable/embedded tags along with their bodies.
-  out = out.replace(
-    /<\s*(script|iframe|object|embed|applet|style|link|meta|base|form|svg|math)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
-    '',
-  );
-  // Strip self-closing or unclosed dangerous tags.
-  out = out.replace(
-    /<\s*\/?\s*(script|iframe|object|embed|applet|style|link|meta|base|form|input|textarea|select|button)\b[^>]*>/gi,
-    '',
-  );
-  // Strip inline event handlers (on*=...).
-  out = out.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  // Neutralise javascript:, vbscript:, and data:text/html URLs in href/src/action/formaction.
-  out = out.replace(
-    /(\s(?:href|src|xlink:href|action|formaction)\s*=\s*)(["']?)\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"'\s>]*\2/gi,
-    '$1$2#$2',
-  );
-  // Strip CSS expression() / url(javascript:...) inside style attributes.
-  out = out.replace(
-    /\sstyle\s*=\s*(?:"[^"]*(?:expression\s*\(|javascript:|behavior\s*:|@import)[^"]*"|'[^']*(?:expression\s*\(|javascript:|behavior\s*:|@import)[^']*')/gi,
-    '',
-  );
+  for (const match of source.matchAll(TAG)) {
+    out += escapeText(source.slice(last, match.index));
+    last = match.index + match[0].length;
 
-  return out;
+    const name = match[2].toLowerCase();
+    const tag = TAG_ALIASES[name] ?? name;
+    if (!Object.hasOwn(ALLOWED_TAGS, tag)) continue;
+    if (VOID_TAGS.has(tag)) {
+      if (!match[1]) out += `<${tag}${safeAttributes(tag, match[3])}>`;
+    } else if (!match[1]) {
+      open.push(tag);
+      out += `<${tag}${safeAttributes(tag, match[3])}>`;
+    } else if (open.includes(tag)) {
+      let closed: string | undefined;
+      do {
+        closed = open.pop();
+        out += `</${closed}>`;
+      } while (closed !== tag);
+    }
+  }
+  out += escapeText(source.slice(last));
+  return out + open.reverse().map((tag) => `</${tag}>`).join('');
 }
 
 /**

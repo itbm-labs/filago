@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -938,19 +939,10 @@ func (b *boundResource[T]) actionDescriptors(ctx context.Context, target action.
 // actionDescriptorsForRecord evaluates the action registry for target with an already-loaded
 // record attached to ec.Record so row-level policies avoid N+1 repo.Find queries.
 func (b *boundResource[T]) actionDescriptorsForRecord(ctx context.Context, target action.ActionTarget, recordKey string, record any) []wire.ActionDescriptor {
-	ec := schema.NewEvalContext(ctx)
-	ec.Operation = "table"
+	ec := newEvalContext(ctx, "table")
 	ec.RecordKey = recordKey
 	ec.Record = record
 	ec.TenantID = b.scopedTenantID(ctx)
-	if p, ok := CurrentPanel(ctx); ok {
-		ec.PanelID = p.ID()
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-	}
-	if u, ok := CurrentUser(ctx); ok {
-		ec.UserID = u.FilagoID()
-	}
 
 	isTrashed := false
 	if target == action.TargetRow && record != nil {
@@ -978,19 +970,10 @@ func (b *boundResource[T]) actionDescriptorsForRecord(ctx context.Context, targe
 
 // pageHeaderActions evaluates actions eligible to appear in the page header of Create, View, or Edit pages.
 func (b *boundResource[T]) pageHeaderActions(ctx context.Context, op string, recordKey string, record any) []wire.ActionDescriptor {
-	ec := schema.NewEvalContext(ctx)
-	ec.Operation = op
+	ec := newEvalContext(ctx, op)
 	ec.RecordKey = recordKey
 	ec.Record = record
 	ec.TenantID = b.scopedTenantID(ctx)
-	if p, ok := CurrentPanel(ctx); ok {
-		ec.PanelID = p.ID()
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-	}
-	if u, ok := CurrentUser(ctx); ok {
-		ec.UserID = u.FilagoID()
-	}
 
 	var out []wire.ActionDescriptor
 	for _, act := range b.actionRegistry.List() {
@@ -1325,10 +1308,7 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 	ec := b.newEvalContext(r, "create", "", nil, incoming)
 	allowed, errs := schema.ValidateAndCollectDehydratable(b.formBP, ec)
 	if len(errs) > 0 {
-		return web.JSON(map[string]any{
-			"wire_version": wire.Version,
-			"errors":       errs,
-		}).WithStatus(http.StatusUnprocessableEntity)
+		return validationErrorResponse(errs)
 	}
 
 	filtered := filterAllowedState(ec.State, allowed)
@@ -1339,10 +1319,7 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 	}
 	committed, uploadErrs := schema.CommitUploadsWithExisting(r.Context(), b.formBP, stager, user.FilagoID(), filtered, nil)
 	if len(uploadErrs) > 0 {
-		return web.JSON(map[string]any{
-			"wire_version": wire.Version,
-			"errors":       uploadErrs,
-		}).WithStatus(http.StatusUnprocessableEntity)
+		return validationErrorResponse(uploadErrs)
 	}
 	var created T
 	err = b.withTransaction(r.Context(), func(txCtx context.Context) error {
@@ -1356,9 +1333,7 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 	}
 
 	key := b.repository(r.Context()).KeyOf(created)
-	if panel != nil && panel.broadcaster != nil {
-		panel.broadcaster.SendFlash(r, notify.Success("Created successfully").Build())
-	}
+	panel.flashSuccess(r, "Created successfully")
 
 	baseURL := "/" + b.slug
 	if panel != nil {
@@ -1369,7 +1344,7 @@ func (b *boundResource[T]) HandleStore(r *web.Request) *web.Response {
 		dest = baseURL + "/create"
 	}
 
-	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+	if wantsPlainJSON(r) {
 		respBody := map[string]any{
 			"wire_version": wire.Version,
 			"key":          key,
@@ -1413,8 +1388,9 @@ func (b *boundResource[T]) HandleView(r *web.Request) *web.Response {
 	}
 
 	relations := b.evaluateRelations(r, rec, key)
-	headerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.HeaderWidgets("view"), map[string]any{"record_key": key})
-	footerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.FooterWidgets("view"), map[string]any{"record_key": key})
+	wFilters := map[string]any{"record_key": key, "tenant_id": b.scopedTenantID(r.Context())}
+	headerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.HeaderWidgets("view"), wFilters)
+	footerWidgets, _ := widget.EvaluateAll(r.Context(), b.res.FooterWidgets("view"), wFilters)
 
 	panel, _ := CurrentPanel(r.Context())
 	panelURL := "/" + b.slug
@@ -1537,10 +1513,7 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 	ec := b.newEvalContext(r, "edit", key, rec, incoming)
 	allowed, errs := schema.ValidateAndCollectDehydratable(b.formBP, ec)
 	if len(errs) > 0 {
-		return web.JSON(map[string]any{
-			"wire_version": wire.Version,
-			"errors":       errs,
-		}).WithStatus(http.StatusUnprocessableEntity)
+		return validationErrorResponse(errs)
 	}
 
 	filtered := filterAllowedState(ec.State, allowed)
@@ -1551,10 +1524,7 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 	}
 	committed, uploadErrs := schema.CommitUploadsWithExisting(r.Context(), b.formBP, stager, user.FilagoID(), filtered, existingState)
 	if len(uploadErrs) > 0 {
-		return web.JSON(map[string]any{
-			"wire_version": wire.Version,
-			"errors":       uploadErrs,
-		}).WithStatus(http.StatusUnprocessableEntity)
+		return validationErrorResponse(uploadErrs)
 	}
 	var updated T
 	err = b.withTransaction(r.Context(), func(txCtx context.Context) error {
@@ -1567,10 +1537,8 @@ func (b *boundResource[T]) HandleUpdate(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if panel != nil && panel.broadcaster != nil {
-		panel.broadcaster.SendFlash(r, notify.Success("Saved changes").Build())
-	}
-	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+	panel.flashSuccess(r, "Saved changes")
+	if wantsPlainJSON(r) {
 		return web.JSON(map[string]any{
 			"wire_version": wire.Version,
 			"key":          key,
@@ -1607,10 +1575,8 @@ func (b *boundResource[T]) HandleDelete(r *web.Request) *web.Response {
 	}
 
 	panel, _ := CurrentPanel(r.Context())
-	if panel != nil && panel.broadcaster != nil {
-		panel.broadcaster.SendFlash(r, notify.Success("Deleted successfully").Build())
-	}
-	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+	panel.flashSuccess(r, "Deleted successfully")
+	if wantsPlainJSON(r) {
 		return web.NoContent()
 	}
 	dest := "/" + b.slug
@@ -1630,12 +1596,7 @@ func (b *boundResource[T]) ResolveSchema(ctx context.Context, op string, recordK
 func (b *boundResource[T]) ResolveSchemaWithRecord(ctx context.Context, op string, recordKey string) (*schema.Blueprint, map[string]any, any, error) {
 	// Check if op refers to a mounted Action schema (e.g. "edit.createOption" or "refund").
 	if op != "create" && op != "edit" && op != "view" {
-		parts := strings.Split(op, ".")
-		frames := make([]wire.MountFrame, 0, len(parts))
-		for _, p := range parts {
-			frames = append(frames, wire.MountFrame{Action: p, RecordKey: recordKey})
-		}
-		if act, err := b.ResolveAction(ctx, frames); err == nil && act.Schema != nil {
+		if act, err := b.ResolveAction(ctx, mountFramesForOperation(op, recordKey)); err == nil && act.Schema != nil {
 			var rec any
 			if recordKey != "" {
 				if loaded, _, err := data.FindIncludingTrashed(ctx, b.repository(ctx), recordKey, b.scopedTenantID(ctx)); err == nil {
@@ -1938,22 +1899,11 @@ func (b *boundResource[T]) recordKeyFromRequest(r *web.Request) string {
 }
 
 func (b *boundResource[T]) newEvalContext(r *web.Request, op, recordKey string, record any, state map[string]any) *schema.EvalContext {
-	ec := schema.NewEvalContext(r.Context())
-	ec.Operation = op
+	ec := newEvalContext(r.Context(), op)
 	ec.RecordKey = recordKey
 	ec.Record = record
 	ec.State = schema.CloneState(state)
 	ec.TenantID = b.scopedTenantID(r.Context())
-	if p, ok := CurrentPanel(r.Context()); ok {
-		ec.PanelID = p.id
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-		ec.Translate = p.translateFunc()
-		ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
-	}
-	if u, ok := CurrentUser(r.Context()); ok {
-		ec.UserID = u.FilagoID()
-	}
 	return ec
 }
 
@@ -1974,6 +1924,7 @@ func (b *boundResource[T]) signContextToken(r *web.Request, op, recordKey string
 		SessionID: CurrentSessionID(r.Context()),
 		Resource:  b.slug,
 		RecordKey: recordKey,
+		ParentKey: CurrentParentKey(r.Context()),
 		Operation: op,
 	})
 	if err != nil {
@@ -2587,21 +2538,9 @@ func (b *boundRelationManager[Parent, Child]) ResolveTable(_ context.Context, _ 
 }
 
 func (b *boundRelationManager[Parent, Child]) relationActionDescriptors(ctx context.Context, target action.ActionTarget, recordKey string, record any) []wire.ActionDescriptor {
-	ec := schema.NewEvalContext(ctx)
-	ec.Operation = "relation:" + b.rm.RelationKey
+	ec := newEvalContext(ctx, "relation:"+b.rm.RelationKey)
 	ec.RecordKey = recordKey
 	ec.Record = record
-	ec.TenantID = CurrentTenantID(ctx)
-	if p, ok := CurrentPanel(ctx); ok {
-		ec.PanelID = p.ID()
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-		ec.Translate = p.translateFunc()
-		ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
-	}
-	if u, ok := CurrentUser(ctx); ok {
-		ec.UserID = u.FilagoID()
-	}
 
 	var out []wire.ActionDescriptor
 	for _, act := range b.actionRegistry.List() {
@@ -2646,12 +2585,7 @@ func (b *boundRelationManager[Parent, Child]) ResolveSchema(ctx context.Context,
 	if parentKey != "" {
 		ctx = context.WithValue(ctx, ctxKeyParentKey, parentKey)
 	}
-	parts := strings.Split(op, ".")
-	frames := make([]wire.MountFrame, 0, len(parts))
-	for _, part := range parts {
-		frames = append(frames, wire.MountFrame{Action: part, RecordKey: recordKey})
-	}
-	act, err := b.actionRegistry.Resolve(frames)
+	act, err := b.actionRegistry.Resolve(mountFramesForOperation(op, recordKey))
 	if err != nil || act.Schema == nil {
 		return nil, nil, nil, action.ErrActionNotFound
 	}
@@ -2875,7 +2809,7 @@ func (r *parentScopedRepo[T]) Reorder(ctx context.Context, col string, keys []st
 }
 
 func (r *parentScopedRepo[T]) Paginate(ctx context.Context, spec data.QuerySpec, aggs []data.AggregateRequest) (data.PageResult[T], error) {
-	spec.Filters = append(spec.Filters, data.FilterClause{
+	spec.Filters = append(slices.Clip(spec.Filters), data.FilterClause{
 		Key:      r.foreignKey,
 		Operator: "eq",
 		Value:    r.parentKey,
@@ -3050,16 +2984,6 @@ func parseHiddenColumnsParam(raw string) map[string]bool {
 		}
 	}
 	return out
-}
-
-func humanizeSlug(slug string) string {
-	words := strings.FieldsFunc(slug, func(r rune) bool { return r == '-' || r == '_' || r == '/' })
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 func csrfToken(r *web.Request) string {

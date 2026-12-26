@@ -56,8 +56,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Panel` now emits breadcrumbs derived from the active cluster, resource, record title, and page.
 - `GET /{panel}/_relation/table` now requires a valid parent-bound HMAC `context_token`, and table-scoped tokens are rejected on `/_schema/*`.
 - Disabling MFA on `/profile/mfa` now requires confirming the user's current password.
+- `CellMutationOutcome.previousCell` in `@filago/core` is now optional, because the server does not always send `previous_cell`.
+- `SchemaEvaluatorClient` in `@filago/core` keeps the last evaluated state (`initialState`, `resetState`) and sends it as `prev_state`. A superseded or cancelled `evaluate` call now resolves with `null` instead of never settling.
+- `make:filago-widget` reports an error for an unknown `--type` instead of generating a stats widget.
 
 ### Fixed
+- **Security:**
+  - `/mfa/setup` and `/mfa/enable` no longer let a user who has only the password replace an existing TOTP secret. They return `403` until the session passes the MFA challenge.
+  - Context tokens for nested resources now contain the signed parent key (`pk`). Reactive forms, inline cells, reordering, and actions (including "select all" bulk actions) stay limited to the authorised parent record. Before this fix, they could reach the records of other parents.
+  - A record key that cannot be loaded now returns `404` instead of running the action without a record.
+  - `data/laravelgo` `Update` limits the write to the tenant of the record.
+  - `sanitizeHtml` in `@filago/react` now parses the HTML against an allow-list. Malformed tags, such as `<img/onerror=…>`, can no longer bypass it.
+- **Data:**
+  - Repeater items keep their order when a record is loaded for editing.
+  - CSV and XLSX exports of cursor-paginated tables no longer repeat the first page.
+  - `ImportCSV` stops when the source cannot be read, instead of looping forever, and ignores a UTF-8 byte order mark.
+  - Searches that contain `%`, `_`, or `\` no longer cause a syntax error on MySQL.
+  - `DateRangeFilter` includes the whole last day.
+  - Summaries of no rows are empty instead of `<nil>`.
+  - `CompileAccessor` no longer recurses forever for a struct that refers to its own type.
+  - `MemoryRepository` no longer overwrites seeded records that have numeric keys.
+- **Reactive forms:** Removed props (such as a cleared badge) disappear from the page. Changes from cancelled or debounced evaluations are no longer lost. A wizard with a hidden step validates the correct step.
+- **Navigation:** An item is active only when the whole path segment matches, so `/shop` is no longer active on `/shopping`.
+- **Generators:** `make:filago-relation` uses `--parent` and `--child`, and generated labels are readable.
+- **Tables in `@filago/react`:**
+  - An inline text cell saves once on Enter, and Escape discards the change.
+  - Clearing the sort order, the grouping, or one part of a filter also clears it in the saved session.
+  - Relation tables keep hidden columns and show load errors.
+- **Actions in `@filago/react`:**
+  - An action that has neither a URL nor a modal now runs. Before, it did nothing.
+  - A modal closes when its download starts, and mount errors are shown.
+  - Key bindings that are one character do not run while the user types, and header action bindings work on every page.
+- **Forms in `@filago/react`:**
+  - "Create another" resets the whole form.
+  - Repeater and builder items keep their values when they move.
+  - A failed file no longer discards the other uploads of the same batch.
+  - The profile page shows password errors next to the fields.
+- **Dark mode in `@filago/react`:** Active items and badges use the panel colours instead of fixed amber, red, green, and blue tints.
+- **Reverb in `@filago/core`:** Unsubscribing no longer removes the listeners of other components on the same channel.
 - **Resource forms now submit working JSON** with PUT/POST method support, CSRF headers, 422 field-error mapping, create/edit redirects, and server-side upload commit-on-save.
 - **Reactive `Live()` fields are wired into the form runtime** via `SchemaEvaluatorClient` (with `PrevState` forwarding); `state_patch`, `node_patches`, and ARIA announcements are applied in place.
 - **Resource tables now expose and mount real actions** (view/edit/delete/restore/force-delete/replicate plus registry actions), inline cell mutations with rollback, search/sort/tab/page/filter navigation, column visibility, grouping headers, per-page and cursor controls.

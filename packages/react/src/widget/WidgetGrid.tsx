@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   subscribeChannelEvents,
   type ChartDataset,
@@ -11,18 +11,22 @@ import {
 import { useFilagoRegistry, useFilagoRouter } from '../registry.js';
 import { TableRenderer } from '../table/TableRenderer.js';
 import { FilagoIcon } from '../components/Icon.js';
+import { SpaLink } from '../components/primitives.js';
 import {
-  parsePollIntervalMs,
   resolveColumnSpanStyle,
   semanticColorSolid,
   semanticColorText,
 } from '../utils/helpers.js';
+import { useLatest, usePolling } from '../utils/hooks.js';
 
 export interface WidgetGridProps {
   widgets: WidgetPayload[];
   reverbChannel?: string;
   onReloadWidget?: (widgetId: string) => void;
 }
+
+/** Page props that carry widgets on dashboards, resource pages, and custom pages. */
+const WIDGET_PROPS = ['widgets', 'header_widgets', 'footer_widgets'];
 
 const CHART_PALETTE = [
   'var(--fg-success-500)',
@@ -118,7 +122,7 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
   const datasets = chart.datasets ?? [];
   const labels = chart.labels ?? [];
   const type = chart.type ?? 'line';
-  const [hovered, setHovered] = React.useState<{
+  const [hovered, setHovered] = useState<{
     label: string;
     series?: string;
     value: string;
@@ -280,8 +284,7 @@ function SvgChart({ chart, title }: { chart: ChartPayload; title: string }) {
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        height="auto"
-        style={{ display: 'block', maxHeight: '15rem' }}
+        style={{ display: 'block', height: 'auto', maxHeight: '15rem' }}
         role="img"
         aria-label={title}
       >
@@ -465,31 +468,26 @@ function WidgetCard({
 
   const triggerReload = () => {
     if (onReloadWidget) onReloadWidget(w.id);
-    else router.reload({ only: [w.id, 'widgets'], preserveState: true, preserveScroll: true });
+    else router.reload({ only: [w.id, ...WIDGET_PROPS], preserveState: true, preserveScroll: true });
   };
 
-  // Honor widget.poll_interval
-  useEffect(() => {
-    const ms = parsePollIntervalMs(w.poll_interval);
-    if (!ms) return;
-    const timer = setInterval(triggerReload, ms);
-    return () => clearInterval(timer);
-  }, [w.poll_interval, w.id]);
+  usePolling(w.poll_interval, triggerReload);
 
   // Honor widget.live_events via Reverb private channel subscription
+  const triggerReloadRef = useLatest(triggerReload);
+  const liveEvents = (w.live_events ?? []).join('\n');
   useEffect(() => {
-    if (!w.live_events || w.live_events.length === 0 || !reverbChannel) return;
     const echo = (globalThis as { Echo?: EchoLike }).Echo;
-    if (!echo) return;
-    return subscribeChannelEvents(echo, reverbChannel, w.live_events, () => {
-      triggerReload();
-    });
-  }, [w.live_events, reverbChannel, w.id]);
+    if (!liveEvents || !reverbChannel || !echo) return;
+    return subscribeChannelEvents(echo, reverbChannel, liveEvents.split('\n'), () =>
+      triggerReloadRef.current(),
+    );
+  }, [liveEvents, reverbChannel, triggerReloadRef]);
 
-  const spanStyle = resolveColumnSpanStyle(
-    w.column_span ?? { default: 12 },
-    12,
-  );
+  const spanStyle = resolveColumnSpanStyle(w.column_span ?? { default: 12 }, 12);
+  const chart = w.data as ChartPayload | undefined;
+  const CustomComp =
+    w.kind === 'custom' && w.component ? registry.widgets[w.component] : undefined;
 
   // Skeleton fallback for deferred widgets still hydrating
   if (w.defer && (w.data === undefined || w.data === null)) {
@@ -550,19 +548,14 @@ function WidgetCard({
 
             if (stat.url) {
               return (
-                <a
+                <SpaLink
                   key={`${stat.label}-${idx}`}
                   href={stat.url}
                   className="fg-fo-section fg-stat-card fg-stat-link"
-                  onClick={(e) => {
-                    if (!e.metaKey && !e.ctrlKey && e.button === 0) {
-                      e.preventDefault();
-                      router.visit(stat.url!);
-                    }
-                  }}
+                  onVisit={(url) => router.visit(url)}
                 >
                   {cardBody}
-                </a>
+                </SpaLink>
               );
             }
 
@@ -575,19 +568,16 @@ function WidgetCard({
         </div>
       )}
 
-      {w.kind === 'chart' && (() => {
-        const chart = w.data as ChartPayload | undefined;
-        return (
-          <div className="fg-fo-section" style={{ height: '100%' }}>
-            {w.heading && <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>{w.heading}</h3>}
-            {chart ? (
-              <SvgChart chart={chart} title={w.heading ?? w.id} />
-            ) : (
-              <p style={{ opacity: 0.7, fontSize: '0.875rem', margin: 0 }}>No chart data.</p>
-            )}
-          </div>
-        );
-      })()}
+      {w.kind === 'chart' && (
+        <div className="fg-fo-section" style={{ height: '100%' }}>
+          {w.heading && <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>{w.heading}</h3>}
+          {chart ? (
+            <SvgChart chart={chart} title={w.heading ?? w.id} />
+          ) : (
+            <p style={{ opacity: 0.7, fontSize: '0.875rem', margin: 0 }}>No chart data.</p>
+          )}
+        </div>
+      )}
 
       {w.kind === 'table' && w.data ? (
         <div>
@@ -596,12 +586,7 @@ function WidgetCard({
         </div>
       ) : null}
 
-      {w.kind === 'custom' && w.component ? (
-        (() => {
-          const CustomComp = registry.widgets[w.component];
-          return CustomComp ? <CustomComp widget={w} /> : null;
-        })()
-      ) : null}
+      {CustomComp && <CustomComp widget={w} />}
     </section>
   );
 }
