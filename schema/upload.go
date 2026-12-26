@@ -10,10 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -538,6 +539,31 @@ func sanitizeFilename(name string) string {
 	return base
 }
 
+// uploadUserError is an upload failure whose text is safe to show to the user.
+type uploadUserError string
+
+func (e uploadUserError) Error() string { return string(e) }
+
+// uploadErrorMessage returns the validation message for an upload failure without
+// exposing internal error text.
+func uploadErrorMessage(err error) string {
+	var userErr uploadUserError
+	switch {
+	case errors.As(err, &userErr):
+		return userErr.Error()
+	case errors.Is(err, ErrUploadTokenInvalid), errors.Is(err, ErrUploadOwnerMismatch):
+		return "Invalid or unauthorized file reference."
+	case errors.Is(err, ErrUploadExpired):
+		return "This upload has expired. Upload the file again."
+	case errors.Is(err, ErrUploadTooLarge):
+		return "The file is too large."
+	case errors.Is(err, ErrUploadDisallowedMIME):
+		return "This file type is not allowed."
+	default:
+		return "The file could not be saved. Try again."
+	}
+}
+
 // CommittedUpload identifies a file newly promoted from temporary staging to final storage
 // so callers can roll back (delete) orphaned files if a subsequent DB transaction fails.
 type CommittedUpload struct {
@@ -624,30 +650,46 @@ func CommitUploadsWithExisting(
 	return committed, errs
 }
 
+// uploadPaths returns the trimmed file references held by an upload field value,
+// which is a single string or a list of strings. The result is false for any other
+// type of value.
+func uploadPaths(value any) ([]string, bool) {
+	switch v := value.(type) {
+	case nil:
+		return nil, true
+	case string:
+		return []string{strings.TrimSpace(v)}, true
+	case []string:
+		paths := make([]string, len(v))
+		for i, s := range v {
+			paths[i] = strings.TrimSpace(s)
+		}
+		return paths, true
+	case []any:
+		paths := make([]string, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			paths[i] = strings.TrimSpace(s)
+		}
+		return paths, true
+	default:
+		return nil, false
+	}
+}
+
 func collectExistingPaths(existingEC *EvalContext, localPath, fullPath string) map[string]struct{} {
 	out := make(map[string]struct{})
 	if existingEC == nil || existingEC.State == nil {
 		return out
 	}
 	addVal := func(v any) {
-		switch tv := v.(type) {
-		case string:
-			if s := strings.TrimSpace(tv); s != "" {
-				out[s] = struct{}{}
-			}
-		case []string:
-			for _, s := range tv {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					out[trimmed] = struct{}{}
-				}
-			}
-		case []any:
-			for _, item := range tv {
-				if s, ok := item.(string); ok {
-					if trimmed := strings.TrimSpace(s); trimmed != "" {
-						out[trimmed] = struct{}{}
-					}
-				}
+		paths, _ := uploadPaths(v)
+		for _, p := range paths {
+			if p != "" {
+				out[p] = struct{}{}
 			}
 		}
 	}
@@ -731,11 +773,11 @@ func commitUploadsWalk(
 						return
 					}
 					itemState, childItemPrefix := builderItemStateAndPrefix(fullPath, key, itemMap)
-					itemEC := f.itemContextAt(currEC, itemState, localPath)
+					itemEC := currEC.itemContext(itemState, localPath)
 					commitUploadsWalk(ctx, block.Children, itemEC, rootEC, existingItemEC, stager, ownerID, childItemPrefix, "", errs, committed)
 					return
 				}
-				itemEC := f.itemContextAt(currEC, itemMap, localPath)
+				itemEC := currEC.itemContext(itemMap, localPath)
 				childItemPrefix := fullPath + "." + key
 				commitUploadsWalk(ctx, f.children, itemEC, rootEC, existingItemEC, stager, ownerID, childItemPrefix, "", errs, committed)
 			})
@@ -754,21 +796,20 @@ func commitUploadsWalk(
 				inspector, hasInspector = stager.(UploadInspector)
 			}
 			commitOne := func(token string) (string, error) {
-				trimmed := strings.TrimSpace(token)
-				if trimmed == "" {
+				if token == "" {
 					return "", nil
 				}
-				if !strings.HasPrefix(trimmed, "up_") {
-					if _, ok := allowedExisting[trimmed]; ok {
-						return trimmed, nil
+				if !strings.HasPrefix(token, "up_") {
+					if _, ok := allowedExisting[token]; ok {
+						return token, nil
 					}
-					return "", errors.New("Invalid or unauthorized file reference.")
+					return "", uploadUserError("Invalid or unauthorized file reference.")
 				}
 				if stager == nil {
-					return "", errors.New("Upload staging is not configured.")
+					return "", uploadUserError("Upload staging is not configured.")
 				}
 				if hasInspector {
-					meta, err := inspector.Inspect(ownerID, trimmed)
+					meta, err := inspector.Inspect(ownerID, token)
 					if err != nil {
 						return "", err
 					}
@@ -776,7 +817,7 @@ func commitUploadsWalk(
 						return "", err
 					}
 				}
-				finalPath, err := stager.Commit(ctx, ownerID, trimmed, disk, directory)
+				finalPath, err := stager.Commit(ctx, ownerID, token, disk, directory)
 				if err != nil {
 					return "", err
 				}
@@ -793,63 +834,31 @@ func commitUploadsWalk(
 				}
 			}
 
-			switch value := raw.(type) {
-			case string:
-				if strings.TrimSpace(value) == "" {
-					continue
-				}
-				final, err := commitOne(value)
-				if err != nil {
-					errs[fullPath] = append(errs[fullPath], err.Error())
-					continue
-				}
-				writeFinal(final)
-			case []string:
-				if len(value) == 0 {
-					continue
-				}
-				final := make([]string, 0, len(value))
-				for _, token := range value {
-					committedPath, err := commitOne(token)
-					if err != nil {
-						errs[fullPath] = append(errs[fullPath], err.Error())
-						final = nil
-						break
-					}
-					if committedPath != "" {
-						final = append(final, committedPath)
-					}
-				}
-				if final != nil {
-					writeFinal(final)
-				}
-			case []any:
-				if len(value) == 0 {
-					continue
-				}
-				final := make([]string, 0, len(value))
-				for _, item := range value {
-					token, ok := item.(string)
-					if !ok {
-						errs[fullPath] = append(errs[fullPath], "Invalid file upload entry.")
-						final = nil
-						break
-					}
-					committedPath, err := commitOne(token)
-					if err != nil {
-						errs[fullPath] = append(errs[fullPath], err.Error())
-						final = nil
-						break
-					}
-					if committedPath != "" {
-						final = append(final, committedPath)
-					}
-				}
-				if final != nil {
-					writeFinal(final)
-				}
-			default:
+			tokens, ok := uploadPaths(raw)
+			if !ok {
 				errs[fullPath] = append(errs[fullPath], "Invalid file upload value.")
+				continue
+			}
+			final := make([]string, 0, len(tokens))
+			failed := false
+			for _, token := range tokens {
+				finalPath, err := commitOne(token)
+				if err != nil {
+					errs[fullPath] = append(errs[fullPath], uploadErrorMessage(err))
+					failed = true
+					break
+				}
+				if finalPath != "" {
+					final = append(final, finalPath)
+				}
+			}
+			if failed || len(tokens) == 0 {
+				continue
+			}
+			if _, single := raw.(string); !single {
+				writeFinal(final)
+			} else if len(final) == 1 {
+				writeFinal(final[0])
 			}
 			continue
 		}
@@ -886,11 +895,7 @@ func findCommitItemByKey(container any, key string) map[string]any {
 func forEachCommitItem(container any, fn func(key string, item map[string]any)) {
 	switch items := container.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(items))
-		for k := range items {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(items))
 		for _, k := range keys {
 			if m, ok := items[k].(map[string]any); ok && m != nil {
 				fn(k, m)

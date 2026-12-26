@@ -2,8 +2,9 @@ package schema
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -83,11 +84,7 @@ func hydrateBlueprintState(nodes []Node, ec *EvalContext, relPrefix string, runF
 			if f.isItemContainer() {
 				if effPath != "" && ec.Get(effPath) != nil {
 					items := f.normalizeItemsAt(ec, effPath)
-					keys := make([]string, 0, len(items))
-					for k := range items {
-						keys = append(keys, k)
-					}
-					sort.Strings(keys)
+					keys := slices.Sorted(maps.Keys(items))
 					for _, key := range keys {
 						itemMap, ok := items[key].(map[string]any)
 						if !ok || itemMap == nil {
@@ -100,10 +97,10 @@ func hydrateBlueprintState(nodes []Node, ec *EvalContext, relPrefix string, runF
 								continue
 							}
 							itemState, _ := builderItemStateAndPrefix(effPath, key, itemMap)
-							itemEC := f.itemContextAt(ec, itemState, effPath)
+							itemEC := ec.itemContext(itemState, effPath)
 							hydrateBlueprintState(block.Children, itemEC, "", runFormatters)
 						} else {
-							itemEC := f.itemContextAt(ec, itemMap, effPath)
+							itemEC := ec.itemContext(itemMap, effPath)
 							hydrateBlueprintState(f.children, itemEC, "", runFormatters)
 						}
 					}
@@ -224,7 +221,8 @@ func EvaluatePatch(bp *Blueprint, ec *EvalContext, req wire.SchemaEvalRequest, p
 
 	patches := make(map[string]wire.NodePatch)
 	var announcements []string
-	for id, after := range afterNodes {
+	for _, id := range slices.Sorted(maps.Keys(afterNodes)) {
+		after := afterNodes[id]
 		before, existed := beforeNodes[id]
 		if !existed {
 			continue
@@ -311,9 +309,9 @@ func dispatchNestedTrigger(
 						childItemPrefix = joinStatePath(itemPrefix, containerPath+"."+itemKey)
 					}
 
-					itemEC := f.itemContextAt(currEC, itemState, containerPath)
+					itemEC := currEC.itemContext(itemState, containerPath)
 					populateItemDirty(itemEC, rootEC, childItemPrefix)
-					beforeItemEC := f.itemContextAt(beforeCurrEC, beforeState, containerPath)
+					beforeItemEC := beforeCurrEC.itemContext(beforeState, containerPath)
 
 					handled, err := dispatchNestedTrigger(block.Children, itemEC, beforeItemEC, fullTriggerPath, nextRest, childItemPrefix, "", rootEC, resp)
 					if handled && err == nil {
@@ -324,9 +322,9 @@ func dispatchNestedTrigger(
 
 				// Repeater item dispatch.
 				childItemPrefix := joinStatePath(itemPrefix, containerPath+"."+itemKey)
-				itemEC := f.itemContextAt(currEC, itemMap, containerPath)
+				itemEC := currEC.itemContext(itemMap, containerPath)
 				populateItemDirty(itemEC, rootEC, childItemPrefix)
-				beforeItemEC := f.itemContextAt(beforeCurrEC, beforeItemMap, containerPath)
+				beforeItemEC := beforeCurrEC.itemContext(beforeItemMap, containerPath)
 
 				handled, err := dispatchNestedTrigger(f.children, itemEC, beforeItemEC, fullTriggerPath, rest, childItemPrefix, "", rootEC, resp)
 				if handled && err == nil {
@@ -568,11 +566,7 @@ func walkRepeaterItems(f *Field, ec *EvalContext, parentVisible bool, itemPrefix
 		allowed[fullPath] = struct{}{}
 	}
 
-	keys := make([]string, 0, len(items))
-	for key := range items {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(items))
 
 	for _, key := range keys {
 		item, ok := items[key].(map[string]any)
@@ -589,12 +583,12 @@ func walkRepeaterItems(f *Field, ec *EvalContext, parentVisible bool, itemPrefix
 				allowed[fullPath+"."+key+".type"] = struct{}{}
 			}
 			itemState, childPrefix := builderItemStateAndPrefix(fullPath, key, item)
-			itemEC := f.itemContextAt(ec, itemState, localPath)
+			itemEC := ec.itemContext(itemState, localPath)
 			walkDehydratablePrefixed(block.Children, itemEC, true, childPrefix, "", allowed, errs)
 			continue
 		}
 
-		itemEC := f.itemContextAt(ec, item, localPath)
+		itemEC := ec.itemContext(item, localPath)
 		childPrefix := fullPath + "." + key
 		walkDehydratablePrefixed(f.children, itemEC, true, childPrefix, "", allowed, errs)
 	}
@@ -627,10 +621,6 @@ func SearchOptions(bp *Blueprint, ec *EvalContext, path string, search string) (
 		return nil, fmt.Errorf("filago/schema: field %q is not accessible", path)
 	}
 	return rn.SearchOptions(ec, search)
-}
-
-func evaluateNodes(nodes []Node, ec *EvalContext) ([]wire.SchemaNode, error) {
-	return evaluateNodesWithPrefix(nodes, ec, "")
 }
 
 func evaluateNodesWithPrefix(nodes []Node, ec *EvalContext, relPrefix string) ([]wire.SchemaNode, error) {
@@ -735,20 +725,21 @@ func diffSchemaNode(before, after wire.SchemaNode) (wire.NodePatch, bool, string
 		}
 	}
 
-	if len(after.Props) > 0 {
-		propsDiff := make(map[string]any)
-		for k, v := range after.Props {
-			if k == "options" {
-				continue
-			}
-			if !reflect.DeepEqual(before.Props[k], v) {
-				propsDiff[k] = v
-			}
+	// Clients merge props_patch into the current props, so a removed prop is sent as nil.
+	propsDiff := make(map[string]any)
+	for k, v := range after.Props {
+		if k != "options" && !reflect.DeepEqual(before.Props[k], v) {
+			propsDiff[k] = v
 		}
-		if len(propsDiff) > 0 {
-			patch.PropsPatch = propsDiff
-			changed = true
+	}
+	for k := range before.Props {
+		if _, kept := after.Props[k]; !kept && k != "options" {
+			propsDiff[k] = nil
 		}
+	}
+	if len(propsDiff) > 0 {
+		patch.PropsPatch = propsDiff
+		changed = true
 	}
 
 	// Emit Children replacement when dynamic item containers add/remove/reorder items.

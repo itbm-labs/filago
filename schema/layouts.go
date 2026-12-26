@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -163,11 +164,7 @@ func (l *LayoutNode) VisibleFn(fn func(*EvalContext) bool) *LayoutNode {
 
 // Hidden hides the layout statically.
 func (l *LayoutNode) Hidden(h ...bool) *LayoutNode {
-	v := true
-	if len(h) > 0 {
-		v = h[0]
-	}
-	return l.Visible(!v)
+	return l.Visible(!optional.Bool(h))
 }
 
 // HiddenFn hides the layout dynamically per request.
@@ -184,11 +181,7 @@ func (l *LayoutNode) StartOnStep(step int) *LayoutNode {
 
 // Skippable permits jumping across Wizard steps without strict sequential completion.
 func (l *LayoutNode) Skippable(enabled ...bool) *LayoutNode {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	l.props["skippable"] = v
+	l.props["skippable"] = optional.Bool(enabled)
 	return l
 }
 
@@ -226,11 +219,7 @@ func (l *LayoutNode) ActiveTab(index int) *LayoutNode {
 
 // Contained toggles the outer card container styling on Tabs or Sections.
 func (l *LayoutNode) Contained(enabled ...bool) *LayoutNode {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	l.props["contained"] = v
+	l.props["contained"] = optional.Bool(enabled)
 	return l
 }
 
@@ -254,21 +243,13 @@ func (l *LayoutNode) BadgeColor(color string) *LayoutNode {
 
 // Aside renders a Section heading and description alongside its content in a two-column split.
 func (l *LayoutNode) Aside(enabled ...bool) *LayoutNode {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	l.props["aside"] = v
+	l.props["aside"] = optional.Bool(enabled)
 	return l
 }
 
 // Compact reduces internal padding on a Section or container.
 func (l *LayoutNode) Compact(enabled ...bool) *LayoutNode {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	l.props["compact"] = v
+	l.props["compact"] = optional.Bool(enabled)
 	return l
 }
 

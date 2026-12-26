@@ -2,14 +2,17 @@ package schema
 
 import (
 	"fmt"
-	"math"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/naming"
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -47,7 +50,7 @@ func newEntry(kind, path string) *Entry {
 		id:    "entry_" + slugifyID(path),
 		kind:  kind,
 		path:  path,
-		label: humanizePath(path),
+		label: naming.HumanizePath(path),
 		props: make(map[string]any),
 	}
 }
@@ -116,11 +119,7 @@ func (e *Entry) VisibleFn(fn func(*EvalContext) bool) *Entry {
 }
 
 func (e *Entry) Hidden(h ...bool) *Entry {
-	v := true
-	if len(h) > 0 {
-		v = h[0]
-	}
-	return e.Visible(!v)
+	return e.Visible(!optional.Bool(h))
 }
 
 func (e *Entry) HiddenFn(fn func(*EvalContext) bool) *Entry {
@@ -196,7 +195,7 @@ func (e *Entry) Words(n int) *Entry {
 func (e *Entry) Since() *Entry {
 	e.props["since"] = true
 	e.formatFn = func(_ *EvalContext, val any) string {
-		t, ok := parseDateTime(val)
+		t, ok := convert.Time(val)
 		if !ok {
 			return fmt.Sprint(val)
 		}
@@ -207,20 +206,13 @@ func (e *Entry) Since() *Entry {
 
 // Markdown marks the text entry for Markdown rendering on the frontend.
 func (e *Entry) Markdown(enabled ...bool) *Entry {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	e.props["markdown"] = v
+	e.props["markdown"] = optional.Bool(enabled)
 	return e
 }
 
 // HTML marks the text entry as HTML and sanitizes its formatted output via SanitizeHTML.
 func (e *Entry) HTML(enabled ...bool) *Entry {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
+	v := optional.Bool(enabled)
 	e.html = v
 	e.props["html"] = v
 	return e
@@ -228,21 +220,13 @@ func (e *Entry) HTML(enabled ...bool) *Entry {
 
 // ListWithLineBreaks renders multi-value slices separated by line breaks.
 func (e *Entry) ListWithLineBreaks(enabled ...bool) *Entry {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	e.props["list_with_line_breaks"] = v
+	e.props["list_with_line_breaks"] = optional.Bool(enabled)
 	return e
 }
 
 // Bulleted renders multi-value slices as a bulleted list.
 func (e *Entry) Bulleted(enabled ...bool) *Entry {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	e.props["bulleted"] = v
+	e.props["bulleted"] = optional.Bool(enabled)
 	return e
 }
 
@@ -255,11 +239,11 @@ func (e *Entry) Numeric(decimalPlaces ...int) *Entry {
 		e.props["decimal_places"] = places
 	}
 	e.formatFn = func(_ *EvalContext, val any) string {
-		n, ok := asFloat(val)
+		n, ok := convert.Float(val)
 		if !ok {
 			return fmt.Sprint(val)
 		}
-		return formatNumeric(n, places)
+		return convert.FormatNumber(n, places)
 	}
 	return e
 }
@@ -276,32 +260,28 @@ func (e *Entry) Money(symbol string, divideBy float64) *Entry {
 		divideBy = 100
 	}
 	e.formatFn = func(_ *EvalContext, val any) string {
-		n, ok := asFloat(val)
+		n, ok := convert.Float(val)
 		if !ok {
 			return fmt.Sprint(val)
 		}
-		return symbol + formatNumeric(n/divideBy, 2)
+		return convert.FormatMoney(symbol, n, divideBy)
 	}
 	return e
 }
 
-// DateTime formats time.Time or RFC3339 strings using the supplied Go layout.
+// DateTime formats time.Time, *time.Time, or date strings using the supplied Go layout.
+// Strings that are not a recognized date are shown unchanged.
 func (e *Entry) DateTime(layout string) *Entry {
 	if layout == "" {
 		layout = "02 Jan 2006 15:04"
 	}
 	e.formatFn = func(_ *EvalContext, val any) string {
-		switch t := val.(type) {
-		case time.Time:
-			if t.IsZero() {
-				return ""
-			}
+		if t, ok := convert.Time(val); ok {
 			return t.Format(layout)
-		case string:
-			if parsed, err := time.Parse(time.RFC3339, t); err == nil {
-				return parsed.Format(layout)
-			}
-			return t
+		}
+		switch val.(type) {
+		case nil, time.Time, *time.Time:
+			return ""
 		default:
 			return fmt.Sprint(val)
 		}
@@ -337,11 +317,7 @@ func (e *Entry) Size(px int) *Entry {
 }
 
 func (e *Entry) Stacked(enabled ...bool) *Entry {
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	e.props["stacked"] = v
+	e.props["stacked"] = optional.Bool(enabled)
 	return e
 }
 
@@ -531,19 +507,7 @@ func (e *Entry) evaluateRepeatableItems(ec *EvalContext, effPath string, raw any
 	}
 	out := make([]wire.SchemaNode, 0, len(items))
 	for _, it := range items {
-		itemEC := NewEvalContext(ec.Ctx)
-		itemEC.Operation = ec.Operation
-		itemEC.PanelID = ec.PanelID
-		itemEC.TenantID = ec.TenantID
-		itemEC.UserID = ec.UserID
-		itemEC.RecordKey = ec.RecordKey
-		itemEC.Locale = ec.Locale
-		itemEC.Record = ec.Record
-		itemEC.UploadStager = ec.UploadStager
-		itemEC.Parent = ec
-		itemEC.State = it.data
-
-		nodes, err := evaluateNodesWithPrefix(e.children, itemEC, "")
+		nodes, err := evaluateNodesWithPrefix(e.children, ec.itemContext(it.data, effPath), "")
 		if err != nil {
 			return nil, err
 		}
@@ -570,11 +534,7 @@ func normalizeEntryItems(raw any) []repeatableEntryItem {
 	}
 	switch v := raw.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(v))
 		out := make([]repeatableEntryItem, 0, len(keys))
 		for _, k := range keys {
 			if m, ok := entryItemAsMap(v[k]); ok {
@@ -728,33 +688,6 @@ func sliceAsStrings(val any) ([]string, bool) {
 func boolProp(props map[string]any, key string) bool {
 	v, _ := props[key].(bool)
 	return v
-}
-
-func formatNumeric(n float64, decimalPlaces int) string {
-	neg := n < 0
-	absVal := math.Abs(n)
-	raw := strconv.FormatFloat(absVal, 'f', decimalPlaces, 64)
-	intPart, fracPart, hasFrac := strings.Cut(raw, ".")
-
-	var grouped strings.Builder
-	rem := len(intPart) % 3
-	if rem > 0 {
-		grouped.WriteString(intPart[:rem])
-	}
-	for i := rem; i < len(intPart); i += 3 {
-		if grouped.Len() > 0 {
-			grouped.WriteByte(',')
-		}
-		grouped.WriteString(intPart[i : i+3])
-	}
-	out := grouped.String()
-	if hasFrac {
-		out += "." + fracPart
-	}
-	if neg {
-		return "-" + out
-	}
-	return out
 }
 
 func formatRelativeTime(t time.Time, now time.Time) string {
