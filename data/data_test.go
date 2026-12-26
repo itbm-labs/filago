@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -487,4 +488,45 @@ func TestMemoryRepositoryConcurrentReadsAndWrites(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+type treeNode struct {
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	Parent *treeNode `json:"parent"`
+}
+
+func TestAccessorSkipsSelfReferentialFields(t *testing.T) {
+	acc := data.CompileAccessor[treeNode]()
+	state, err := acc.Hydrate(treeNode{ID: "1", Name: "Leaf", Parent: &treeNode{ID: "0"}})
+	if err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	if state["name"] != "Leaf" {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+	if _, ok := data.StructColumns[treeNode]()["parent"]; ok {
+		t.Fatal("expected the self-referential field to be left out of the columns")
+	}
+}
+
+type eventRecord struct {
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+}
+
+func TestMemoryRepositorySeedKeysAndLargePages(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryRepository(data.MemoryConfig[eventRecord]{}, eventRecord{ID: "1"}, eventRecord{})
+	created := &eventRecord{}
+	if err := repo.Create(ctx, created); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if created.ID != "3" {
+		t.Fatalf("expected the next free key 3, got %q", created.ID)
+	}
+	page, err := repo.Paginate(ctx, data.QuerySpec{Page: math.MaxInt, PerPage: 25}, nil)
+	if err != nil || page.Total != 3 || len(page.Items) != 0 {
+		t.Fatalf("expected an empty page of 3 records, got %+v, %v", page, err)
+	}
 }

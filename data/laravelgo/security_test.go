@@ -82,6 +82,19 @@ func TestSecurityLikeWildcardEscapingAndFailClosedValidation(t *testing.T) {
 		t.Fatalf("expected ErrInvalidColumn for malformed between filter, got %v", err)
 	}
 
+	// The escape character itself is also literal.
+	bang := Invoice{TenantID: "t1", Number: "SALE!_2", Status: "paid", TotalCents: 4000}
+	if err := repo.Create(ctx, &bang); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	res3, err := repo.Paginate(ctx, data.QuerySpec{TenantID: "t1", Search: "!_", Page: 1, PerPage: 10}, nil)
+	if err != nil {
+		t.Fatalf("paginate search: %v", err)
+	}
+	if len(res3.Items) != 1 || res3.Items[0].Number != "SALE!_2" {
+		t.Fatalf("expected only literal !_ match, got %+v", res3.Items)
+	}
+
 	// Explicitly empty AllowedColumns MUST fail closed!
 	lockedRepo := laravelgo.New(laravelgo.Config[Invoice]{
 		KeyOf:          func(inv Invoice) string { return strconv.FormatInt(inv.ID, 10) },
@@ -92,5 +105,32 @@ func TestSecurityLikeWildcardEscapingAndFailClosedValidation(t *testing.T) {
 	}, nil)
 	if !errors.Is(err, data.ErrInvalidColumn) {
 		t.Fatalf("expected fail-closed ErrInvalidColumn on empty AllowedColumns, got %v", err)
+	}
+}
+
+func TestSecurityUpdateVerifiesTenantOwnership(t *testing.T) {
+	client := newTestClient(t)
+	ctx := client.Context()
+	repo := laravelgo.New(laravelgo.Config[Invoice]{TenantColumn: "tenant_id"})
+
+	inv := Invoice{TenantID: "t1", Number: "INV-1", Status: "paid", TotalCents: 1000}
+	if err := repo.Create(ctx, &inv); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	stolen := inv
+	stolen.TenantID = "t2"
+	stolen.Status = "void"
+	if err := repo.Update(ctx, &stolen); !errors.Is(err, data.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for a record of another tenant, got %v", err)
+	}
+
+	inv.Status = "sent"
+	if err := repo.Update(ctx, &inv); err != nil {
+		t.Fatalf("update in the same tenant: %v", err)
+	}
+	got, err := repo.Find(ctx, strconv.FormatInt(inv.ID, 10), "t1")
+	if err != nil || got.Status != "sent" {
+		t.Fatalf("expected the same-tenant update only, got %+v, %v", got, err)
 	}
 }

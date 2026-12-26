@@ -158,9 +158,8 @@ func NewRelated[Parent, Child any](cfg RelatedConfig[Parent, Child]) *RelatedRep
 // ForParent returns an immutable shallow copy scoped to parent so it can be used directly
 // as a data.Repository[Child] and data.TrashedFinder[Child].
 func (r *RelatedRepository[Parent, Child]) ForParent(parent Parent) *RelatedRepository[Parent, Child] {
-	p := parent
 	clone := *r
-	clone.parent = &p
+	clone.parent = &parent
 	return &clone
 }
 
@@ -271,21 +270,9 @@ func (r *RelatedRepository[Parent, Child]) Update(ctx context.Context, record *C
 	if err := r.requireBoundParent(); err != nil {
 		return err
 	}
-	q, err := r.baseQuery(r.parentTenantID(*r.parent), "with")
-	if err != nil {
-		return err
-	}
 	key := r.KeyOf(*record)
-	parsedKey, ok := parseModelKey(r.childKeyType, key)
-	if !ok {
-		return data.ErrNotFound
-	}
-	exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: verify related update %s(%s): %w", r.cfg.Relation, key, err)
-	}
-	if !exists {
-		return data.ErrNotFound
+	if _, err := r.memberKey(ctx, r.parentTenantID(*r.parent), "with", "update", key); err != nil {
+		return err
 	}
 	if err := model.Save(ctx, record); err != nil {
 		return fmt.Errorf("filago/data/laravelgo: update related %s(%s): %w", r.cfg.Relation, key, err)
@@ -297,20 +284,9 @@ func (r *RelatedRepository[Parent, Child]) Update(ctx context.Context, record *C
 // belonging to the bound parent.
 func (r *RelatedRepository[Parent, Child]) Delete(ctx context.Context, key string, tenantID string) error {
 	if r.cfg.SoftDeleteColumn != "" {
-		q, err := r.baseQuery(tenantID, "")
+		parsedKey, err := r.memberKey(ctx, tenantID, "", "delete", key)
 		if err != nil {
 			return err
-		}
-		parsedKey, ok := parseModelKey(r.childKeyType, key)
-		if !ok {
-			return data.ErrNotFound
-		}
-		exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
-		if err != nil {
-			return fmt.Errorf("filago/data/laravelgo: verify related delete %s(%s): %w", r.cfg.Relation, key, err)
-		}
-		if !exists {
-			return data.ErrNotFound
 		}
 		now := date.Now(ctx)
 		affected, err := r.directChildQuery(tenantID, "").WhereEq(r.cfg.KeyColumn, parsedKey).Update(ctx, db.Values{
@@ -332,20 +308,9 @@ func (r *RelatedRepository[Parent, Child]) Restore(ctx context.Context, key stri
 	if r.cfg.SoftDeleteColumn == "" {
 		return nil
 	}
-	q, err := r.baseQuery(tenantID, "only")
+	parsedKey, err := r.memberKey(ctx, tenantID, "only", "restore", key)
 	if err != nil {
 		return err
-	}
-	parsedKey, ok := parseModelKey(r.childKeyType, key)
-	if !ok {
-		return data.ErrNotFound
-	}
-	exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: verify related restore %s(%s): %w", r.cfg.Relation, key, err)
-	}
-	if !exists {
-		return data.ErrNotFound
 	}
 	affected, err := r.directChildQuery(tenantID, "only").WhereEq(r.cfg.KeyColumn, parsedKey).Update(ctx, db.Values{
 		r.cfg.SoftDeleteColumn: nil,
@@ -362,20 +327,9 @@ func (r *RelatedRepository[Parent, Child]) Restore(ctx context.Context, key stri
 // ForceDelete permanently removes a child belonging to the bound parent (detaching its
 // join row first for many-to-many relations inside a transaction).
 func (r *RelatedRepository[Parent, Child]) ForceDelete(ctx context.Context, key string, tenantID string) error {
-	q, err := r.baseQuery(tenantID, "with")
+	parsedKey, err := r.memberKey(ctx, tenantID, "with", "force delete", key)
 	if err != nil {
 		return err
-	}
-	parsedKey, ok := parseModelKey(r.childKeyType, key)
-	if !ok {
-		return data.ErrNotFound
-	}
-	exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: verify related force delete %s(%s): %w", r.cfg.Relation, key, err)
-	}
-	if !exists {
-		return data.ErrNotFound
 	}
 	return db.Transaction(ctx, func(txCtx context.Context) error {
 		if r.isPivotRelation() {
@@ -404,20 +358,12 @@ func (r *RelatedRepository[Parent, Child]) Reorder(ctx context.Context, column s
 	}
 	return db.Transaction(ctx, func(txCtx context.Context) error {
 		for idx, key := range orderedKeys {
-			parsedKey, ok := parseModelKey(r.childKeyType, key)
-			if !ok {
+			parsedKey, err := r.memberKey(txCtx, tenantID, "", "reorder", key)
+			if errors.Is(err, data.ErrNotFound) {
 				continue
 			}
-			q, err := r.baseQuery(tenantID, "")
 			if err != nil {
 				return err
-			}
-			exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(txCtx)
-			if err != nil {
-				return fmt.Errorf("filago/data/laravelgo: verify related reorder %s(%s): %w", r.cfg.Relation, key, err)
-			}
-			if !exists {
-				continue
 			}
 			if _, err := r.directChildQuery(tenantID, "").WhereEq(r.cfg.KeyColumn, parsedKey).Update(txCtx, db.Values{
 				column: idx + 1,
@@ -568,21 +514,10 @@ func (r *RelatedRepository[Parent, Child]) Dissociate(ctx context.Context, paren
 	if r.foreignKey == "" {
 		return fmt.Errorf("%w: foreign key for relation %q", data.ErrInvalidColumn, r.cfg.Relation)
 	}
-	parsedKey, ok := parseModelKey(r.childKeyType, childKey)
-	if !ok {
-		return data.ErrNotFound
-	}
 	tenantID := r.parentTenantID(parent)
-	scoped, err := r.ForParent(parent).baseQuery(tenantID, "")
+	parsedKey, err := r.ForParent(parent).memberKey(ctx, tenantID, "", "dissociate", childKey)
 	if err != nil {
 		return err
-	}
-	exists, err := scoped.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/data/laravelgo: verify dissociate %s(%s): %w", r.cfg.Relation, childKey, err)
-	}
-	if !exists {
-		return data.ErrNotFound
 	}
 	clearVals := db.Values{r.foreignKey: nil}
 	if r.kind == "morph_many" || r.kind == "morph_one" {
@@ -654,24 +589,15 @@ func (r *RelatedRepository[Parent, Child]) baseQuery(tenantID string, trashed st
 	if r.cfg.BaseScope != nil {
 		q = r.cfg.BaseScope(q)
 	}
-	if r.cfg.TenantColumn != "" && tenantID != "" {
-		q = q.WhereEq(r.cfg.TenantColumn, tenantID)
-	}
-	if r.cfg.SoftDeleteColumn != "" {
-		switch trashed {
-		case "with":
-			// Include active and trashed rows.
-		case "only":
-			q = q.WhereNotNull(r.cfg.SoftDeleteColumn)
-		default:
-			q = q.WhereNull(r.cfg.SoftDeleteColumn)
-		}
-	}
-	return q, nil
+	return r.scopeRows(q, tenantID, trashed), nil
 }
 
 func (r *RelatedRepository[Parent, Child]) directChildQuery(tenantID string, trashed string) *model.Builder[Child] {
-	q := model.Query[Child]()
+	return r.scopeRows(model.Query[Child](), tenantID, trashed)
+}
+
+// scopeRows limits q to tenantID and to the requested soft-delete state.
+func (r *RelatedRepository[Parent, Child]) scopeRows(q *model.Builder[Child], tenantID, trashed string) *model.Builder[Child] {
 	if r.cfg.TenantColumn != "" && tenantID != "" {
 		q = q.WhereEq(r.cfg.TenantColumn, tenantID)
 	}
@@ -686,6 +612,27 @@ func (r *RelatedRepository[Parent, Child]) directChildQuery(tenantID string, tra
 		}
 	}
 	return q
+}
+
+// memberKey parses key and confirms that it identifies a child of the bound parent.
+// It returns data.ErrNotFound for a key that is malformed or belongs elsewhere.
+func (r *RelatedRepository[Parent, Child]) memberKey(ctx context.Context, tenantID, trashed, operation, key string) (any, error) {
+	q, err := r.baseQuery(tenantID, trashed)
+	if err != nil {
+		return nil, err
+	}
+	parsedKey, ok := parseModelKey(r.childKeyType, key)
+	if !ok {
+		return nil, data.ErrNotFound
+	}
+	exists, err := q.WhereEq(r.cfg.KeyColumn, parsedKey).Exists(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("filago/data/laravelgo: verify related %s %s(%s): %w", operation, r.cfg.Relation, key, err)
+	}
+	if !exists {
+		return nil, data.ErrNotFound
+	}
+	return parsedKey, nil
 }
 
 // UniqueCheck returns a validation callback compatible with schema.UniqueCheckFunc

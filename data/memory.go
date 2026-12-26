@@ -1,16 +1,20 @@
 package data
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/itbm-labs/filago/internal/convert"
 )
 
 // MemoryConfig configures optional hooks on MemoryRepository[T].
@@ -55,20 +59,36 @@ func NewMemoryRepository[T any](cfg MemoryConfig[T], initial ...T) *MemoryReposi
 		order:   make([]string, 0, len(initial)),
 	}
 	for _, rec := range initial {
-		key := r.cfg.KeyOf(rec)
-		if key == "" {
-			r.nextSeq++
-			key = strconv.FormatInt(r.nextSeq, 10)
-			if r.cfg.SetKey != nil {
-				r.cfg.SetKey(&rec, key)
-			}
-		}
-		if _, exists := r.entries[key]; !exists {
-			r.order = append(r.order, key)
-		}
-		r.entries[key] = &memoryEntry[T]{record: rec}
+		r.insertLocked(&rec)
 	}
 	return r
+}
+
+// insertLocked stores record. It first assigns the next free sequence number as the key
+// when the record has no key.
+func (r *MemoryRepository[T]) insertLocked(record *T) {
+	key := r.cfg.KeyOf(*record)
+	if key == "" {
+		for taken := true; taken; _, taken = r.entries[key] {
+			r.nextSeq++
+			key = strconv.FormatInt(r.nextSeq, 10)
+		}
+		if r.cfg.SetKey != nil {
+			r.cfg.SetKey(record, key)
+		} else {
+			_ = WritePath(record, "id", key)
+		}
+	}
+	if _, exists := r.entries[key]; !exists {
+		r.order = append(r.order, key)
+	}
+	r.entries[key] = &memoryEntry[T]{record: *record}
+}
+
+// inTenant reports whether record belongs to tenantID. An empty tenantID, or a
+// repository without TenantOf, applies no tenant scope.
+func (r *MemoryRepository[T]) inTenant(record T, tenantID string) bool {
+	return tenantID == "" || r.cfg.TenantOf == nil || r.cfg.TenantOf(record) == tenantID
 }
 
 func defaultKeyOf[T any](record T) string {
@@ -96,7 +116,7 @@ func (r *MemoryRepository[T]) Find(_ context.Context, key string, tenantID strin
 	if !ok || entry.deletedAt != nil {
 		return zero, ErrNotFound
 	}
-	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+	if !r.inTenant(entry.record, tenantID) {
 		return zero, ErrNotFound
 	}
 	return entry.record, nil
@@ -112,7 +132,7 @@ func (r *MemoryRepository[T]) FindTrashed(_ context.Context, key string, tenantI
 	if !ok {
 		return zero, false, ErrNotFound
 	}
-	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+	if !r.inTenant(entry.record, tenantID) {
 		return zero, false, ErrNotFound
 	}
 	return entry.record, entry.deletedAt != nil, nil
@@ -143,20 +163,7 @@ func (r *MemoryRepository[T]) Create(_ context.Context, record *T) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	key := r.cfg.KeyOf(*record)
-	if key == "" {
-		r.nextSeq++
-		key = strconv.FormatInt(r.nextSeq, 10)
-		if r.cfg.SetKey != nil {
-			r.cfg.SetKey(record, key)
-		} else {
-			_ = WritePath(record, "id", key)
-		}
-	}
-	if _, exists := r.entries[key]; !exists {
-		r.order = append(r.order, key)
-	}
-	r.entries[key] = &memoryEntry[T]{record: *record}
+	r.insertLocked(record)
 	return nil
 }
 
@@ -183,7 +190,7 @@ func (r *MemoryRepository[T]) Delete(_ context.Context, key string, tenantID str
 	if !ok {
 		return ErrNotFound
 	}
-	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+	if !r.inTenant(entry.record, tenantID) {
 		return ErrNotFound
 	}
 	if r.cfg.SoftDelete {
@@ -206,7 +213,7 @@ func (r *MemoryRepository[T]) Restore(_ context.Context, key string, tenantID st
 	if !ok {
 		return ErrNotFound
 	}
-	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+	if !r.inTenant(entry.record, tenantID) {
 		return ErrNotFound
 	}
 	entry.deletedAt = nil
@@ -223,7 +230,7 @@ func (r *MemoryRepository[T]) ForceDelete(_ context.Context, key string, tenantI
 	if !ok {
 		return ErrNotFound
 	}
-	if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+	if !r.inTenant(entry.record, tenantID) {
 		return ErrNotFound
 	}
 	delete(r.entries, key)
@@ -232,16 +239,7 @@ func (r *MemoryRepository[T]) ForceDelete(_ context.Context, key string, tenantI
 }
 
 func (r *MemoryRepository[T]) removeOrderKeyLocked(key string) {
-	out := r.order[:0]
-	for _, k := range r.order {
-		if k != key {
-			out = append(out, k)
-		}
-	}
-	for i := len(out); i < len(r.order); i++ {
-		r.order[i] = ""
-	}
-	r.order = out
+	r.order = slices.DeleteFunc(r.order, func(k string) bool { return k == key })
 }
 
 // Reorder updates column on every listed record key to its 1-based position.
@@ -257,7 +255,7 @@ func (r *MemoryRepository[T]) Reorder(_ context.Context, column string, orderedK
 		if !ok {
 			continue
 		}
-		if tenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != tenantID {
+		if !r.inTenant(entry.record, tenantID) {
 			continue
 		}
 		if err := WritePath(&entry.record, column, idx+1); err != nil {
@@ -286,7 +284,7 @@ func (r *MemoryRepository[T]) Paginate(_ context.Context, spec QuerySpec, aggreg
 		if !matchesTrashed(entry, spec.Trashed) {
 			continue
 		}
-		if spec.TenantID != "" && r.cfg.TenantOf != nil && r.cfg.TenantOf(entry.record) != spec.TenantID {
+		if !r.inTenant(entry.record, spec.TenantID) {
 			continue
 		}
 		if spec.TabKey != "" && r.cfg.TabPredicates != nil {
@@ -308,14 +306,14 @@ func (r *MemoryRepository[T]) Paginate(_ context.Context, spec QuerySpec, aggreg
 			for _, s := range spec.Sorts {
 				vi, _ := ReadPath(matched[i], s.Column)
 				vj, _ := ReadPath(matched[j], s.Column)
-				cmp := compareValues(vi, vj)
-				if cmp == 0 {
+				order := compareValues(vi, vj)
+				if order == 0 {
 					continue
 				}
 				if strings.EqualFold(s.Direction, "desc") {
-					return cmp > 0
+					return order > 0
 				}
-				return cmp < 0
+				return order < 0
 			}
 			return r.cfg.KeyOf(matched[i]) < r.cfg.KeyOf(matched[j])
 		})
@@ -328,24 +326,20 @@ func (r *MemoryRepository[T]) Paginate(_ context.Context, spec QuerySpec, aggreg
 	if perPage <= 0 {
 		perPage = 25
 	}
-	page := spec.Page
-	if page <= 0 {
-		page = 1
-	}
+	page := max(spec.Page, 1)
 
-	start := (page - 1) * perPage
+	// Compare in pages before multiplying, so that a huge page number cannot overflow.
+	start := len(matched)
+	if page-1 <= len(matched)/perPage {
+		start = (page - 1) * perPage
+	}
 	if spec.Cursor != "" {
 		if decoded, err := decodeOffsetCursor(spec.Cursor); err == nil && decoded >= 0 {
 			start = decoded
 		}
 	}
-	if start > len(matched) {
-		start = len(matched)
-	}
-	end := start + perPage
-	if end > len(matched) {
-		end = len(matched)
-	}
+	start = min(start, len(matched))
+	end := start + min(perPage, len(matched)-start)
 
 	items := make([]T, end-start)
 	copy(items, matched[start:end])
@@ -552,41 +546,11 @@ func matchClause(record any, c FilterClause) bool {
 }
 
 func extractDateString(v any) (string, bool) {
-	if isNilValue(v) {
+	t, ok := convert.Time(v)
+	if !ok {
 		return "", false
 	}
-	switch d := v.(type) {
-	case time.Time:
-		if d.IsZero() {
-			return "", false
-		}
-		return d.Format(time.DateOnly), true
-	case *time.Time:
-		if d == nil || d.IsZero() {
-			return "", false
-		}
-		return d.Format(time.DateOnly), true
-	case string:
-		s := strings.TrimSpace(d)
-		if s == "" {
-			return "", false
-		}
-		for _, layout := range []string{
-			time.DateOnly,
-			time.RFC3339Nano,
-			time.RFC3339,
-			"2006-01-02 15:04:05",
-			"2006-01-02T15:04:05",
-			"2006-01-02T15:04",
-		} {
-			if parsed, err := time.Parse(layout, s); err == nil {
-				return parsed.Format(time.DateOnly), true
-			}
-		}
-		return "", false
-	default:
-		return "", false
-	}
+	return t.Format(time.DateOnly), true
 }
 
 func asBoolValue(v any) (bool, bool) {
@@ -632,6 +596,14 @@ func valueInSlice(target any, list any) bool {
 	return false
 }
 
+func isTimeValue(v any) bool {
+	switch v.(type) {
+	case time.Time, *time.Time:
+		return true
+	}
+	return false
+}
+
 func compareValues(a, b any) int {
 	if isNilValue(a) && isNilValue(b) {
 		return 0
@@ -643,22 +615,18 @@ func compareValues(a, b any) int {
 		return 1
 	}
 
-	if ta, ok := a.(time.Time); ok {
-		if tb, ok := b.(time.Time); ok {
+	if isTimeValue(a) || isTimeValue(b) {
+		ta, okA := convert.Time(a)
+		tb, okB := convert.Time(b)
+		if okA && okB {
 			return ta.Compare(tb)
 		}
 	}
 
-	fa, erra := toFloat64(a)
-	fb, errb := toFloat64(b)
-	if erra == nil && errb == nil {
-		if fa < fb {
-			return -1
-		}
-		if fa > fb {
-			return 1
-		}
-		return 0
+	fa, okA := convert.Float(a)
+	fb, okB := convert.Float(b)
+	if okA && okB {
+		return cmp.Compare(fa, fb)
 	}
 
 	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
@@ -689,8 +657,8 @@ func computeMemorySummaries[T any](items []T, aggregates []AggregateRequest) map
 				if !exists || isNilValue(val) {
 					continue
 				}
-				f, err := toFloat64(val)
-				if err != nil {
+				f, ok := convert.Float(val)
+				if !ok {
 					continue
 				}
 				sum += f
