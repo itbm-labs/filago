@@ -305,21 +305,27 @@ func (p *Panel) resourceHandler(child RegisteredResource) func(func(*web.Request
 			return p.wrap(next)
 		}
 		return p.wrap(func(r *web.Request) *web.Response {
-			parent, ok := p.resourceMap[strings.Trim(child.ParentSlug(), "/")]
-			if !ok {
-				return web.Abort(http.StatusNotFound)
-			}
 			parentKey := r.PathValue("parent")
-			if parentKey == "" {
-				return web.Abort(http.StatusNotFound)
-			}
-			user, _ := CurrentUser(r.Context())
-			if !parent.CanAccess(r.Context(), user, "view", parentKey) {
-				return web.Abort(http.StatusForbidden)
+			if status := p.authorizeParent(r.Context(), child, parentKey); status != http.StatusOK {
+				return web.Abort(status)
 			}
 			return next(withParentKey(r, parentKey))
 		})
 	}
+}
+
+// authorizeParent checks that the current user may view the parent record of a
+// nested resource. It returns http.StatusOK when access is granted.
+func (p *Panel) authorizeParent(ctx context.Context, child RegisteredResource, parentKey string) int {
+	parent, ok := p.resourceMap[strings.Trim(child.ParentSlug(), "/")]
+	if !ok || parentKey == "" {
+		return http.StatusNotFound
+	}
+	user, _ := CurrentUser(ctx)
+	if !parent.CanAccess(ctx, user, "view", parentKey) {
+		return http.StatusForbidden
+	}
+	return http.StatusOK
 }
 
 func (p *Panel) resourceBaseURL(ctx context.Context, r RegisteredResource) string {
@@ -424,11 +430,7 @@ func (p *Panel) wrapPreMFA(handler func(*web.Request) *web.Response) web.Handler
 		r = withRequestContext(r, p, user, nil, sessionID)
 		return handler(r)
 	}
-	wrapped := core
-	for i := len(p.middleware) - 1; i >= 0; i-- {
-		wrapped = p.middleware[i](wrapped)
-	}
-	return wrapped
+	return p.applyMiddleware(core)
 }
 
 // wrapAuthenticated enforces user authentication, panel access, email verification,
@@ -444,11 +446,7 @@ func (p *Panel) wrapAuthenticated(handler func(*web.Request) *web.Response) web.
 		shareFilagoPropsSafely(r, p.buildSharedProps(r, user, nil))
 		return handler(r)
 	}
-	wrapped := core
-	for i := len(p.middleware) - 1; i >= 0; i-- {
-		wrapped = p.middleware[i](wrapped)
-	}
-	return wrapped
+	return p.applyMiddleware(core)
 }
 
 func (p *Panel) wrap(handler func(*web.Request) *web.Response) web.Handler {
@@ -483,11 +481,7 @@ func (p *Panel) wrap(handler func(*web.Request) *web.Response) web.Handler {
 		return handler(r)
 	}
 
-	wrapped := core
-	for i := len(p.middleware) - 1; i >= 0; i-- {
-		wrapped = p.middleware[i](wrapped)
-	}
-	return wrapped
+	return p.applyMiddleware(core)
 }
 
 // shareFilagoPropsSafely calls inertia.Share only when Inertia middleware is active
@@ -636,7 +630,7 @@ func (p *Panel) buildNavigation(r *web.Request, user PanelUser, baseURL string) 
 			Icon:   c.Icon,
 			Group:  c.Group,
 			Sort:   c.Sort,
-			Active: strings.HasPrefix(currentPath, clusterURL),
+			Active: pathWithin(currentPath, clusterURL),
 		}
 		grouped[item.Group] = append(grouped[item.Group], item)
 		seenClusters[slug] = true
@@ -678,7 +672,7 @@ func (p *Panel) buildNavigation(r *web.Request, user PanelUser, baseURL string) 
 			continue
 		}
 		item := res.Navigation(r.Context(), baseURL)
-		item.Active = strings.HasPrefix(currentPath, strings.TrimSuffix(item.URL, "/"))
+		item.Active = pathWithin(currentPath, item.URL)
 		grouped[item.Group] = append(grouped[item.Group], item)
 	}
 
@@ -743,7 +737,7 @@ func (p *Panel) matchResourceForPath(r *web.Request, baseURL string) (res Regist
 				prefix += "/" + candidate.Cluster()
 			}
 			prefix += "/" + strings.Trim(candidate.ParentSlug(), "/") + "/" + pKey + "/" + strings.Trim(candidate.Slug(), "/")
-			if currentPath == prefix || strings.HasPrefix(currentPath, prefix+"/") {
+			if pathWithin(currentPath, prefix) {
 				return candidate, p.resourceMap[strings.Trim(candidate.ParentSlug(), "/")], pKey, recKey
 			}
 		}
@@ -755,7 +749,7 @@ func (p *Panel) matchResourceForPath(r *web.Request, baseURL string) (res Regist
 			continue
 		}
 		url := strings.TrimSuffix(candidate.Navigation(r.Context(), baseURL).URL, "/")
-		if url != "" && (currentPath == url || strings.HasPrefix(currentPath, url+"/")) && len(url) > bestLen {
+		if url != "" && pathWithin(currentPath, url) && len(url) > bestLen {
 			bestLen = len(url)
 			res = candidate
 		}
@@ -835,7 +829,7 @@ func (p *Panel) buildSubNavigation(r *web.Request, user PanelUser, baseURL strin
 			Label:  childNav.Label,
 			URL:    childURL,
 			Icon:   childNav.Icon,
-			Active: currentPath == childURL || strings.HasPrefix(currentPath, childURL+"/"),
+			Active: pathWithin(currentPath, childURL),
 		})
 	}
 
@@ -906,7 +900,7 @@ func (p *Panel) buildBreadcrumbs(r *web.Request, baseURL string) []wire.Breadcru
 	for _, page := range p.pages {
 		item := page.Navigation(r.Context(), baseURL)
 		url := strings.TrimSuffix(item.URL, "/")
-		if url != "" && (currentPath == url || strings.HasPrefix(currentPath, url+"/")) && len(url) > len(bestURL) {
+		if url != "" && pathWithin(currentPath, url) && len(url) > len(bestURL) {
 			bestPage = page
 			bestURL, bestLabel = url, item.Label
 		}
@@ -997,7 +991,7 @@ func (p *Panel) buildActiveCluster(r *web.Request, user PanelUser, baseURL strin
 	for _, c := range p.clusters {
 		slug := strings.Trim(c.Slug, "/")
 		prefix := baseURL + "/" + slug
-		if !strings.HasPrefix(currentPath, prefix) {
+		if !pathWithin(currentPath, prefix) {
 			continue
 		}
 		var items []wire.NavItem
@@ -1011,7 +1005,7 @@ func (p *Panel) buildActiveCluster(r *web.Request, user PanelUser, baseURL strin
 		for _, res := range p.resources {
 			if res.Cluster() == slug && res.CanAccess(r.Context(), user, "viewAny", "") {
 				item := res.Navigation(r.Context(), baseURL)
-				item.Active = strings.HasPrefix(currentPath, strings.TrimSuffix(item.URL, "/"))
+				item.Active = pathWithin(currentPath, item.URL)
 				items = append(items, item)
 			}
 		}
@@ -1032,16 +1026,7 @@ func (p *Panel) buildActiveCluster(r *web.Request, user PanelUser, baseURL strin
 func (p *Panel) handleTenantRegistrationPage(tr TenantRegistrar) func(*web.Request) *web.Response {
 	return func(r *web.Request) *web.Response {
 		bp := tr.RegisterTenantSchema()
-		ec := schema.NewEvalContext(r.Context())
-		ec.Operation = "create"
-		ec.PanelID = p.id
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-		ec.Translate = p.translateFunc()
-		ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
-		if u, ok := CurrentUser(r.Context()); ok {
-			ec.UserID = u.FilagoID()
-		}
+		ec := newEvalContext(r.Context(), "create")
 		tok := signPageContextToken(r, "_tenant_registration", "create")
 		payload, err := schema.Evaluate(bp, ec, tok, 1)
 		if err != nil {
@@ -1069,30 +1054,17 @@ func (p *Panel) handleTenantRegistrationStore(tr TenantRegistrar) func(*web.Requ
 		filtered := incoming
 		var committed []schema.CommittedUpload
 		if bp != nil {
-			ec := schema.NewEvalContext(r.Context())
-			ec.Operation = "create"
-			ec.PanelID = p.id
-			ec.UserID = user.FilagoID()
-			ec.Locale = p.locale
-			ec.UploadStager = p.uploadStager
-			ec.Translate = p.translateFunc()
-			ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
+			ec := newEvalContext(r.Context(), "create")
 			ec.State = schema.CloneState(incoming)
 			allowed, errs := schema.ValidateAndCollectDehydratable(bp, ec)
 			if len(errs) > 0 {
-				return web.JSON(map[string]any{
-					"wire_version": wire.Version,
-					"errors":       errs,
-				}).WithStatus(http.StatusUnprocessableEntity)
+				return validationErrorResponse(errs)
 			}
 			filtered = filterAllowedState(ec.State, allowed)
 			var uploadErrs map[string][]string
 			committed, uploadErrs = schema.CommitUploadsWithExisting(r.Context(), bp, p.uploadStager, user.FilagoID(), filtered, nil)
 			if len(uploadErrs) > 0 {
-				return web.JSON(map[string]any{
-					"wire_version": wire.Version,
-					"errors":       uploadErrs,
-				}).WithStatus(http.StatusUnprocessableEntity)
+				return validationErrorResponse(uploadErrs)
 			}
 		}
 
@@ -1104,11 +1076,9 @@ func (p *Panel) handleTenantRegistrationStore(tr TenantRegistrar) func(*web.Requ
 				"error":        err.Error(),
 			}).WithStatus(http.StatusUnprocessableEntity)
 		}
-		if p.broadcaster != nil {
-			p.broadcaster.SendFlash(r, notify.Success("Workspace created").Build())
-		}
+		p.flashSuccess(r, "Workspace created")
 		dest := p.activeBaseURL(created)
-		if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+		if wantsPlainJSON(r) {
 			return web.Created(map[string]any{
 				"wire_version": wire.Version,
 				"slug":         created.TenantSlug(),
@@ -1135,18 +1105,10 @@ func (p *Panel) handleTenantProfileShow(tpp TenantProfileProvider) func(*web.Req
 			return web.Fail(err)
 		}
 		bp := tpp.TenantProfileSchema()
-		ec := schema.NewEvalContext(r.Context())
-		ec.Operation = "edit"
-		ec.PanelID = p.id
-		ec.TenantID = tenant.TenantID()
+		ec := newEvalContext(r.Context(), "edit")
 		ec.RecordKey = tenant.TenantID()
 		ec.Record = tenant
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
 		ec.State = schema.CloneState(state)
-		if u, ok := CurrentUser(r.Context()); ok {
-			ec.UserID = u.FilagoID()
-		}
 		tok := signPageContextToken(r, "_tenant_profile", "edit")
 		payload, err := schema.Evaluate(bp, ec, tok, 1)
 		if err != nil {
@@ -1188,33 +1150,19 @@ func (p *Panel) handleTenantProfileUpdate(tpp TenantProfileProvider) func(*web.R
 			if err != nil {
 				return web.Fail(err)
 			}
-			ec := schema.NewEvalContext(r.Context())
-			ec.Operation = "edit"
-			ec.PanelID = p.id
-			ec.TenantID = tenant.TenantID()
-			ec.UserID = user.FilagoID()
+			ec := newEvalContext(r.Context(), "edit")
 			ec.RecordKey = tenant.TenantID()
 			ec.Record = tenant
-			ec.Locale = p.locale
-			ec.UploadStager = p.uploadStager
-			ec.Translate = p.translateFunc()
-			ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 			ec.State = schema.CloneState(incoming)
 			allowed, errs := schema.ValidateAndCollectDehydratable(bp, ec)
 			if len(errs) > 0 {
-				return web.JSON(map[string]any{
-					"wire_version": wire.Version,
-					"errors":       errs,
-				}).WithStatus(http.StatusUnprocessableEntity)
+				return validationErrorResponse(errs)
 			}
 			filtered = filterAllowedState(ec.State, allowed)
 			var uploadErrs map[string][]string
 			committed, uploadErrs = schema.CommitUploadsWithExisting(r.Context(), bp, p.uploadStager, user.FilagoID(), filtered, existingState)
 			if len(uploadErrs) > 0 {
-				return web.JSON(map[string]any{
-					"wire_version": wire.Version,
-					"errors":       uploadErrs,
-				}).WithStatus(http.StatusUnprocessableEntity)
+				return validationErrorResponse(uploadErrs)
 			}
 		}
 
@@ -1225,10 +1173,8 @@ func (p *Panel) handleTenantProfileUpdate(tpp TenantProfileProvider) func(*web.R
 				"error":        err.Error(),
 			}).WithStatus(http.StatusUnprocessableEntity)
 		}
-		if p.broadcaster != nil {
-			p.broadcaster.SendFlash(r, notify.Success("Workspace settings saved").Build())
-		}
-		if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+		p.flashSuccess(r, "Workspace settings saved")
+		if wantsPlainJSON(r) {
 			return web.JSON(map[string]any{
 				"wire_version": wire.Version,
 				"ok":           true,
@@ -1318,16 +1264,37 @@ func (p *Panel) verifyRequestToken(r *web.Request, token string) (security.Conte
 	return claims, nil
 }
 
+// authorizeSubProtocol verifies a sub-protocol token. For a nested resource it
+// also authorizes the parent record in the token and scopes the returned request
+// to that parent. The status is http.StatusOK when the call may continue.
+func (p *Panel) authorizeSubProtocol(r *web.Request, token string) (*web.Request, security.ContextClaims, int) {
+	claims, err := p.verifyRequestToken(r, token)
+	if err != nil {
+		return r, security.ContextClaims{}, http.StatusForbidden
+	}
+	res, ok := p.resourceMap[strings.Trim(claims.Resource, "/")]
+	if !ok || res.ParentSlug() == "" {
+		return r, claims, http.StatusOK
+	}
+	if claims.ParentKey == "" {
+		return r, security.ContextClaims{}, http.StatusForbidden
+	}
+	if status := p.authorizeParent(r.Context(), res, claims.ParentKey); status != http.StatusOK {
+		return r, security.ContextClaims{}, status
+	}
+	return withParentKey(r, claims.ParentKey), claims, http.StatusOK
+}
+
 func parseRelationPageClaim(pageClaim string) (relKey, parentKey string, ok bool) {
-	if !strings.HasPrefix(pageClaim, "relation:") {
+	rest, ok := strings.CutPrefix(pageClaim, "relation:")
+	if !ok {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(pageClaim, "relation:")
-	parts := strings.SplitN(rest, ":", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	relKey, parentKey, ok = strings.Cut(rest, ":")
+	if !ok || relKey == "" || parentKey == "" {
 		return "", "", false
 	}
-	return parts[0], parts[1], true
+	return relKey, parentKey, true
 }
 
 func (p *Panel) relationshipOptionsLoader() schema.RelationshipOptionsFunc {
@@ -1430,22 +1397,12 @@ func (p *Panel) resolveSubProtocolSchema(r *web.Request, claims security.Context
 				return nil, nil, nil, relCtx, http.StatusNotFound
 			}
 			// Re-verify action authorization when resolving a relation action schema.
-			parts := strings.Split(claims.Operation, ".")
-			frames := make([]wire.MountFrame, 0, len(parts))
-			for _, part := range parts {
-				frames = append(frames, wire.MountFrame{Action: part, RecordKey: claims.RecordKey})
-			}
+			frames := mountFramesForOperation(claims.Operation, claims.RecordKey)
 			if act, aerr := irm.ResolveAction(relCtx, parentKey, frames); aerr == nil && act != nil {
-				ec := schema.NewEvalContext(relCtx)
-				ec.Operation = claims.Operation
-				ec.PanelID = p.id
-				ec.TenantID = CurrentTenantID(relCtx)
-				ec.UserID = claims.UserID
+				ec := newEvalContext(relCtx, claims.Operation)
 				ec.RecordKey = claims.RecordKey
 				ec.Record = rec
-				if (act.Visible != nil && !act.Visible(ec)) ||
-					(act.Authorize != nil && !act.Authorize(ec)) ||
-					(act.Disabled != nil && act.Disabled(ec)) {
+				if !act.Allowed(ec) {
 					return nil, nil, nil, relCtx, http.StatusForbidden
 				}
 			}
@@ -1475,11 +1432,7 @@ func (p *Panel) resolveSubProtocolSchema(r *web.Request, claims security.Context
 				return nil, nil, nil, ctx, http.StatusForbidden
 			}
 		default:
-			parts := strings.Split(claims.Operation, ".")
-			frames := make([]wire.MountFrame, 0, len(parts))
-			for _, part := range parts {
-				frames = append(frames, wire.MountFrame{Action: part, RecordKey: claims.RecordKey})
-			}
+			frames := mountFramesForOperation(claims.Operation, claims.RecordKey)
 			act, err := res.ResolveAction(ctx, frames)
 			if err != nil || act == nil {
 				return nil, nil, nil, ctx, http.StatusForbidden
@@ -1487,21 +1440,17 @@ func (p *Panel) resolveSubProtocolSchema(r *web.Request, claims security.Context
 			var loadedRec any
 			if claims.RecordKey != "" {
 				if loader, ok := res.(RecordLoader); ok {
-					if rec, lerr := loader.LoadRecord(ctx, claims.RecordKey); lerr == nil {
-						loadedRec = rec
+					rec, lerr := loader.LoadRecord(ctx, claims.RecordKey)
+					if lerr != nil {
+						return nil, nil, nil, ctx, http.StatusNotFound
 					}
+					loadedRec = rec
 				}
 			}
-			ec := schema.NewEvalContext(ctx)
-			ec.Operation = claims.Operation
-			ec.PanelID = p.id
-			ec.TenantID = CurrentTenantID(ctx)
-			ec.UserID = claims.UserID
+			ec := newEvalContext(ctx, claims.Operation)
 			ec.RecordKey = claims.RecordKey
 			ec.Record = loadedRec
-			if (act.Visible != nil && !act.Visible(ec)) ||
-				(act.Authorize != nil && !act.Authorize(ec)) ||
-				(act.Disabled != nil && act.Disabled(ec)) {
+			if !act.Allowed(ec) {
 				return nil, nil, nil, ctx, http.StatusForbidden
 			}
 		}
@@ -1548,9 +1497,9 @@ func (p *Panel) handleSchemaEvaluate(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ContextToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ContextToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 
 	bp, prevState, rec, evalCtx, status := p.resolveSubProtocolSchema(r, claims)
@@ -1558,17 +1507,9 @@ func (p *Panel) handleSchemaEvaluate(r *web.Request) *web.Response {
 		return web.Abort(status)
 	}
 
-	ec := schema.NewEvalContext(evalCtx)
-	ec.Operation = claims.Operation
-	ec.PanelID = p.id
-	ec.TenantID = CurrentTenantID(evalCtx)
-	ec.UserID = claims.UserID
+	ec := newEvalContext(evalCtx, claims.Operation)
 	ec.RecordKey = claims.RecordKey
 	ec.Record = rec
-	ec.Locale = p.locale
-	ec.UploadStager = p.uploadStager
-	ec.Translate = p.translateFunc()
-	ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 
 	resp, err := schema.EvaluatePatch(bp, ec, req, prevState)
 	if err != nil {
@@ -1582,9 +1523,9 @@ func (p *Panel) handleSchemaOptions(r *web.Request) *web.Response {
 	fieldPath := r.URL.Query().Get("path")
 	search := r.URL.Query().Get("search")
 
-	claims, err := p.verifyRequestToken(r, tok)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, tok)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 
 	bp, state, rec, evalCtx, status := p.resolveSubProtocolSchema(r, claims)
@@ -1592,17 +1533,9 @@ func (p *Panel) handleSchemaOptions(r *web.Request) *web.Response {
 		return web.Abort(status)
 	}
 
-	ec := schema.NewEvalContext(evalCtx)
-	ec.Operation = claims.Operation
-	ec.PanelID = p.id
-	ec.TenantID = CurrentTenantID(evalCtx)
-	ec.UserID = claims.UserID
+	ec := newEvalContext(evalCtx, claims.Operation)
 	ec.RecordKey = claims.RecordKey
 	ec.Record = rec
-	ec.Locale = p.locale
-	ec.UploadStager = p.uploadStager
-	ec.Translate = p.translateFunc()
-	ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 	ec.State = state
 
 	opts, err := schema.SearchOptions(bp, ec, fieldPath, search)
@@ -1623,9 +1556,9 @@ func (p *Panel) handleSchemaValidateStep(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ContextToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ContextToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 
 	bp, _, rec, evalCtx, status := p.resolveSubProtocolSchema(r, claims)
@@ -1633,17 +1566,9 @@ func (p *Panel) handleSchemaValidateStep(r *web.Request) *web.Response {
 		return web.Abort(status)
 	}
 
-	ec := schema.NewEvalContext(evalCtx)
-	ec.Operation = claims.Operation
-	ec.PanelID = p.id
-	ec.TenantID = CurrentTenantID(evalCtx)
-	ec.UserID = claims.UserID
+	ec := newEvalContext(evalCtx, claims.Operation)
 	ec.RecordKey = claims.RecordKey
 	ec.Record = rec
-	ec.Locale = p.locale
-	ec.UploadStager = p.uploadStager
-	ec.Translate = p.translateFunc()
-	ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 	ec.State = schema.CloneState(req.State)
 
 	errs := schema.ValidateWizardStepByID(bp, req.WizardID, req.StepIndex, ec)
@@ -1666,9 +1591,9 @@ func (p *Panel) handleRelationTable(r *web.Request) *web.Response {
 	if tok == "" {
 		return web.Abort(http.StatusForbidden)
 	}
-	claims, err := p.verifyRequestToken(r, tok)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, tok)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 
 	resourceSlug := strings.Trim(claims.Resource, "/")
@@ -1698,6 +1623,7 @@ func (p *Panel) handleRelationTable(r *web.Request) *web.Response {
 		SessionID: CurrentSessionID(relCtx),
 		Resource:  resourceSlug,
 		RecordKey: recordKey,
+		ParentKey: claims.ParentKey,
 		Operation: "relation:" + relationKey,
 	})
 	if err != nil {
@@ -1720,14 +1646,13 @@ func (p *Panel) handleTableCellMutation(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ContextToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ContextToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 	user, _ := CurrentUser(r.Context())
 
-	if strings.HasPrefix(claims.Operation, "relation:") {
-		relKey := strings.TrimPrefix(claims.Operation, "relation:")
+	if relKey, ok := strings.CutPrefix(claims.Operation, "relation:"); ok {
 		parentKey := claims.RecordKey
 		relCtx, irm, status := p.loadRelationContext(r.Context(), user, claims.Resource, relKey, parentKey)
 		if status != http.StatusOK {
@@ -1763,14 +1688,13 @@ func (p *Panel) handleTableReorder(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ContextToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ContextToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 	user, _ := CurrentUser(r.Context())
 
-	if strings.HasPrefix(claims.Operation, "relation:") {
-		relKey := strings.TrimPrefix(claims.Operation, "relation:")
+	if relKey, ok := strings.CutPrefix(claims.Operation, "relation:"); ok {
 		parentKey := claims.RecordKey
 		relCtx, irm, status := p.loadRelationContext(r.Context(), user, claims.Resource, relKey, parentKey)
 		if status != http.StatusOK {
@@ -1846,12 +1770,14 @@ func (p *Panel) resolveActionTarget(r *web.Request, claims security.ContextClaim
 				if cl, ok := irm.(interface {
 					LoadChild(context.Context, string, string) (any, error)
 				}); ok {
-					if rec, err := cl.LoadChild(relCtx, parentKey, childKey); err == nil {
-						childRec = rec
-						if hyd, ok := irm.(RecordStateHydrator); ok {
-							if st, herr := hyd.HydrateRecordState(relCtx, rec); herr == nil {
-								existingState = st
-							}
+					rec, err := cl.LoadChild(relCtx, parentKey, childKey)
+					if err != nil {
+						return resolvedActionTarget{}, http.StatusNotFound
+					}
+					childRec = rec
+					if hyd, ok := irm.(RecordStateHydrator); ok {
+						if st, herr := hyd.HydrateRecordState(relCtx, rec); herr == nil {
+							existingState = st
 						}
 					}
 				}
@@ -1930,12 +1856,14 @@ func (p *Panel) resolveActionTarget(r *web.Request, claims security.ContextClaim
 	var existingState map[string]any
 	if targetRecordKey != "" {
 		if loader, ok := res.(RecordLoader); ok {
-			if rec, err := loader.LoadRecord(ctx, targetRecordKey); err == nil {
-				loadedRec = rec
-				if hyd, ok := res.(RecordStateHydrator); ok {
-					if st, herr := hyd.HydrateRecordState(ctx, rec); herr == nil {
-						existingState = st
-					}
+			rec, err := loader.LoadRecord(ctx, targetRecordKey)
+			if err != nil {
+				return resolvedActionTarget{}, http.StatusNotFound
+			}
+			loadedRec = rec
+			if hyd, ok := res.(RecordStateHydrator); ok {
+				if st, herr := hyd.HydrateRecordState(ctx, rec); herr == nil {
+					existingState = st
 				}
 			}
 		}
@@ -1971,9 +1899,9 @@ func (p *Panel) handleActionMount(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ContextToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ContextToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 
 	target, status := p.resolveActionTarget(r, claims, req.MountStack, false)
@@ -1981,15 +1909,8 @@ func (p *Panel) handleActionMount(r *web.Request) *web.Response {
 		return web.Abort(status)
 	}
 
-	ec := schema.NewEvalContext(target.ctx)
-	ec.PanelID = p.id
-	ec.TenantID = CurrentTenantID(target.ctx)
-	ec.UserID = claims.UserID
+	ec := newEvalContext(target.ctx, "")
 	ec.Record = target.record
-	ec.Locale = p.locale
-	ec.UploadStager = p.uploadStager
-	ec.Translate = p.translateFunc()
-	ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 	if claims.RecordKey != "" && !strings.HasPrefix(claims.Operation, "relation:") {
 		ec.RecordKey = claims.RecordKey
 	}
@@ -2006,9 +1927,9 @@ func (p *Panel) handleActionSubmit(r *web.Request) *web.Response {
 	if err := r.JSONInto(&req); err != nil {
 		return web.Abort(http.StatusBadRequest)
 	}
-	claims, err := p.verifyRequestToken(r, req.ActionToken)
-	if err != nil {
-		return web.Abort(http.StatusForbidden)
+	r, claims, status := p.authorizeSubProtocol(r, req.ActionToken)
+	if status != http.StatusOK {
+		return web.Abort(status)
 	}
 	if claims.Operation != action.OperationName(req.MountStack) {
 		return web.Abort(http.StatusForbidden)
@@ -2049,16 +1970,9 @@ func (p *Panel) handleActionSubmit(r *web.Request) *web.Response {
 		}
 	}
 
-	ec := schema.NewEvalContext(target.ctx)
-	ec.PanelID = p.id
-	ec.TenantID = CurrentTenantID(target.ctx)
-	ec.UserID = claims.UserID
+	ec := newEvalContext(target.ctx, "")
 	ec.RecordKey = claims.RecordKey
 	ec.Record = target.record
-	ec.Locale = p.locale
-	ec.UploadStager = p.uploadStager
-	ec.Translate = p.translateFunc()
-	ec.LoadRelationshipOptions = p.relationshipOptionsLoader()
 
 	// Commit staged uploads ONLY AFTER Visible, Authorize, Disabled, and schema validation succeed.
 	var committed []schema.CommittedUpload
@@ -2109,10 +2023,12 @@ func (p *Panel) handleUploadStage(r *web.Request) *web.Response {
 
 	user, _ := CurrentUser(r.Context())
 	tok, meta, err := p.uploadStager.Stage(r.Context(), user.FilagoID(), input.File.Name, input.File.ContentType(), f)
-	if err != nil {
-		if errors.Is(err, schema.ErrUploadTooLarge) || errors.Is(err, schema.ErrUploadDisallowedMIME) {
-			return web.JSON(map[string]any{"wire_version": wire.Version, "error": err.Error()}).WithStatus(http.StatusUnprocessableEntity)
-		}
+	switch {
+	case errors.Is(err, schema.ErrUploadTooLarge):
+		return uploadRejected("The file is too large.")
+	case errors.Is(err, schema.ErrUploadDisallowedMIME):
+		return uploadRejected("This file type is not allowed.")
+	case err != nil:
 		return web.Fail(err)
 	}
 
@@ -2121,6 +2037,10 @@ func (p *Panel) handleUploadStage(r *web.Request) *web.Response {
 		Token:       tok,
 		Meta:        meta,
 	})
+}
+
+func uploadRejected(message string) *web.Response {
+	return web.JSON(map[string]any{"wire_version": wire.Version, "error": message}).WithStatus(http.StatusUnprocessableEntity)
 }
 
 func isActiveScriptableMIME(mime string) bool {

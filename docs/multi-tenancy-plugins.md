@@ -70,10 +70,19 @@ export const registry = createFilagoReactApp({
   widgets: { LiveMapWidget },
   pages: { CustomAnalyticsPage },
   icons: { 'brand-mark': BrandMarkIcon },
-  hooks: { EnvironmentBadge },
+  hooks: {
+    // Rendered where a server-side p.RenderHook returns Component: "EnvironmentBadge".
+    EnvironmentBadge,
+    // Always rendered in this slot, without a server-side hook.
+    'panels::footer': SupportLinks,
+  },
   router,
 });
 ```
+
+`hooks` accepts two types of key:
+- **A component name:** the component renders when `p.RenderHook` returns an entry with that `Component`, and receives the entry's `Props`.
+- **A slot name:** the component always renders in that slot, and the server is not involved.
 
 - Access the active registry with `useFilagoRegistry()` and the SPA router with `useFilagoRouter()`.
 - Render built-in geometric SVG icons (outline & solid/mini variants) or registered custom icons with `<FilagoIcon name="heroicon-o-home" />`.

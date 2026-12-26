@@ -10,11 +10,14 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
 	"github.com/itbm-labs/filago"
+	"github.com/itbm-labs/filago/action"
 	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/table"
+	"github.com/itbm-labs/filago/wire"
 )
 
 type nestedOrg struct {
@@ -143,6 +146,79 @@ func mustFindProject(t *testing.T, repo data.Repository[nestedProject], key stri
 		t.Fatalf("find created project: %v", err)
 	}
 	return rec
+}
+
+// nestedActionProjectResource adds an unguarded row action that records the
+// project it ran against.
+type nestedActionProjectResource struct {
+	nestedProjectResource
+	ran []string
+}
+
+func (r *nestedActionProjectResource) Actions() []*action.Action {
+	return []*action.Action{{
+		Name:   "archive",
+		Target: action.TargetRow,
+		Run: func(ec *schema.EvalContext, _ map[string]any) (action.Outcome, error) {
+			project, _ := schema.RecordAs[nestedProject](ec)
+			r.ran = append(r.ran, project.ID)
+			return action.Close(), nil
+		},
+	}}
+}
+
+func TestNestedResourceSubProtocolsKeepParentScope(t *testing.T) {
+	orgRepo := data.NewMemoryRepository(data.MemoryConfig[nestedOrg]{
+		KeyOf: func(o nestedOrg) string { return o.ID },
+	}, nestedOrg{ID: "org_1", Name: "Acme"}, nestedOrg{ID: "org_2", Name: "Globex"})
+	projectRepo := data.NewMemoryRepository(data.MemoryConfig[nestedProject]{
+		KeyOf: func(p nestedProject) string { return p.ID },
+	},
+		nestedProject{ID: "prj_1", OrgID: "org_1", Name: "Alpha"},
+		nestedProject{ID: "prj_2", OrgID: "org_2", Name: "Beta"},
+	)
+	projects := &nestedActionProjectResource{nestedProjectResource: nestedProjectResource{repo: projectRepo}}
+
+	panel := filago.NewPanel("admin").
+		SetPath("/admin").
+		UserResolver(func(*web.Request) (filago.PanelUser, bool) { return nestedUser{}, true }).
+		Resources(
+			filago.BindResource(&nestedOrgResource{repo: orgRepo}),
+			filago.BindResource(projects),
+		)
+	client := laraveltest.New(t, laravel.Options{
+		Config:   laraveltest.Config(),
+		Packages: []laravel.Package{filago.Package(panel).WithoutMigrations()},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(inertia.Middleware{})
+		},
+	})
+
+	index := client.WithHeader("X-Inertia", "true").Get("/admin/orgs/org_1/projects")
+	index.AssertOK()
+	token := index.Prop[string]("table.context_token")
+	mount := func(action, key string) *webtest.Response {
+		return client.PostJSON("/admin/_action/mount", wire.ActionMountRequest{
+			WireVersion:  wire.Version,
+			ContextToken: token,
+			MountStack:   []wire.MountFrame{{Action: action, RecordKey: key}},
+		})
+	}
+
+	// A token for org_1 cannot reach a project of org_2, or a project that does not exist.
+	mount("archive", "prj_2").AssertNotFound()
+	mount("archive", "prj_missing").AssertNotFound()
+
+	mounted := mount("archive", "prj_1")
+	mounted.AssertOK()
+	client.PostJSON("/admin/_action/submit", wire.ActionSubmitRequest{
+		WireVersion: wire.Version,
+		ActionToken: mounted.JSON[wire.ActionMountResponse]().ActionToken,
+		MountStack:  []wire.MountFrame{{Action: "archive", RecordKey: "prj_1"}},
+	}).AssertOK()
+	if len(projects.ran) != 1 || projects.ran[0] != "prj_1" {
+		t.Fatalf("expected the action to run once for prj_1, got %v", projects.ran)
+	}
 }
 
 type clusteredOrgResource struct {

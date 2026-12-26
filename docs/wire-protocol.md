@@ -61,10 +61,11 @@ Every authenticated panel response shares `wire.SharedProps` under Inertia prop 
 
 ## Schema & Reactive Evaluation Payloads
 
+- **Context token claims:** a `context_token` is opaque to the client. For a nested resource, it also contains the key of the parent record (`pk`). All sub-protocol endpoints use the signed parent key to authorise the parent and to limit the query to its children.
 - **`wire.SchemaPayload`**: `context_token`, `revision`, `state`, and `nodes` (`[]SchemaNode`).
-- **`wire.SchemaEvalRequest`**: `wire_version`, `context_token`, `revision`, `trigger_path`, `trigger_event` (`"change"` | `"blur"`), `dirty_paths`, optional `prev_state` (used to compute accurate `oldVal` in `AfterStateUpdated`), and `state`.
+- **`wire.SchemaEvalRequest`**: `wire_version`, `context_token`, `revision`, `trigger_path`, `trigger_event` (`"change"` | `"blur"`), `dirty_paths`, optional `prev_state`, and `state`. `prev_state` is the state of the last evaluation that the client applied, not the state before the last keystroke. The server uses it for `oldVal` in `AfterStateUpdated` and sends only the nodes that differ between the two states.
 - **`wire.SchemaEvalResponse`**: `wire_version`, `revision`, `state_patch`, `node_patches`, `errors`, and `a11y_announcements`.
-- **`wire.NodePatch`**: `visible`, `disabled`, `required`, `label`, `helper_text`, `options`, `options_append`, `clear_options`, `props_patch`, and `children` (for dynamic container/repeater updates).
+- **`wire.NodePatch`**: `visible`, `disabled`, `required`, `label`, `helper_text`, `options`, `options_append`, `clear_options`, `props_patch`, and `children` (for dynamic container/repeater updates). A `null` value in `props_patch` removes that prop from the node.
 - **`wire.WizardValidateRequest` / `wire.WizardValidateResponse`**: sends `context_token`, `wizard_id`, `step_index`, and `state`; returns `{ wire_version, valid, errors? }`.
 - **`wire.SchemaOptionsResponse`**: `{ wire_version, options }`.
 
@@ -74,7 +75,7 @@ Every authenticated panel response shares `wire.SharedProps` under Inertia prop 
 - **`wire.TableColumn`**: `key`, `kind` (`"text"` | `"icon"` | `"image"` | `"color"` | `"split"` | `"stack"` | `"panel"` | `"custom"` | `"select_inline"` | `"toggle_inline"` | `"text_input_inline"` | `"checkbox_inline"`), `label`, `sortable`, `toggleable`, `visible`, `copyable`, `align` (`"start"` | `"center"` | `"end"`), `wrap`, `props`, and `children` (nested columns inside `split`/`stack`/`panel`).
 - **`wire.TableRow`**: `key`, `group`, `url` (row navigation URL), `record_action` (row click action name), `classes` (per-row CSS classes from `RecordClasses`), `trashed`, `cells`, and `actions`.
 - **`wire.CellValue`**: `value`, `formatted`, `badge_color`, `icon`, `url`, `open_in_new_tab`, `tooltip`, `description`, `description_above`, `description_below`, and `extra`.
-- **Inline mutations & reorder**: `TableCellMutationRequest`, `TableCellMutationResponse` (`cell`, `notifications`), `TableCellMutationError` (`error`, `previous_cell`), and `TableReorderRequest`.
+- **Inline mutations & reorder**: `TableCellMutationRequest`, `TableCellMutationResponse` (`cell`, `notifications`), `TableCellMutationError` (`error`, `previous_cell`; the client restores its own copy when `previous_cell` is absent), and `TableReorderRequest`.
 
 ## Lazy Action & Stacked Modal Payloads
 

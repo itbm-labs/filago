@@ -59,17 +59,7 @@ func evaluatePageActionDescriptors(ctx context.Context, acts []*action.Action, o
 	if len(acts) == 0 {
 		return nil
 	}
-	ec := schema.NewEvalContext(ctx)
-	ec.Operation = op
-	ec.TenantID = CurrentTenantID(ctx)
-	if p, ok := CurrentPanel(ctx); ok {
-		ec.PanelID = p.ID()
-		ec.Locale = p.locale
-		ec.UploadStager = p.uploadStager
-	}
-	if u, ok := CurrentUser(ctx); ok {
-		ec.UserID = u.FilagoID()
-	}
+	ec := newEvalContext(ctx, op)
 	out := make([]wire.ActionDescriptor, 0, len(acts))
 	for _, a := range acts {
 		if a == nil {
@@ -87,12 +77,7 @@ func resolveActionSchemaByOp(acts []*action.Action, op string) (*schema.Blueprin
 		return nil, false
 	}
 	reg := action.NewRegistry(acts...)
-	parts := strings.Split(op, ".")
-	frames := make([]wire.MountFrame, 0, len(parts))
-	for _, part := range parts {
-		frames = append(frames, wire.MountFrame{Action: part})
-	}
-	if act, err := reg.Resolve(frames); err == nil && act.Schema != nil {
+	if act, err := reg.Resolve(mountFramesForOperation(op, "")); err == nil && act.Schema != nil {
 		return act.Schema, true
 	}
 	return nil, false
@@ -245,20 +230,8 @@ func (p *CustomPageBuilder) Handle(r *web.Request) *web.Response {
 				return web.Fail(err)
 			}
 		}
-		ec := schema.NewEvalContext(r.Context())
-		ec.Operation = "page"
+		ec := newEvalContext(r.Context(), "page")
 		ec.State = schema.CloneState(state)
-		ec.TenantID = CurrentTenantID(r.Context())
-		if panel, ok := CurrentPanel(r.Context()); ok {
-			ec.PanelID = panel.ID()
-			ec.Locale = panel.locale
-			ec.UploadStager = panel.uploadStager
-			ec.Translate = panel.translateFunc()
-			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
-		}
-		if u, ok := CurrentUser(r.Context()); ok {
-			ec.UserID = u.FilagoID()
-		}
 		payload, err := schema.Evaluate(p.schemaBP, ec, pageTok, 1)
 		if err != nil {
 			return web.Fail(err)
@@ -329,36 +302,17 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 				return web.Fail(err)
 			}
 		}
-		ec := schema.NewEvalContext(r.Context())
-		ec.Operation = "page"
+		ec := newEvalContext(r.Context(), "page")
 		ec.State = schema.CloneState(incoming)
-		ec.TenantID = CurrentTenantID(r.Context())
-		ec.UploadStager = stager
-		if panel != nil {
-			ec.PanelID = panel.ID()
-			ec.Locale = panel.locale
-			ec.Translate = panel.translateFunc()
-			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
-		}
-		if user != nil {
-			ec.UserID = user.FilagoID()
-		}
-
 		allowed, errs := schema.ValidateAndCollectDehydratable(p.schemaBP, ec)
 		if len(errs) > 0 {
-			return web.JSON(map[string]any{
-				"wire_version": wire.Version,
-				"errors":       errs,
-			}).WithStatus(http.StatusUnprocessableEntity)
+			return validationErrorResponse(errs)
 		}
 		filtered = filterAllowedState(ec.State, allowed)
 		var uploadErrs map[string][]string
 		committed, uploadErrs = schema.CommitUploadsWithExisting(r.Context(), p.schemaBP, stager, ec.UserID, filtered, existingState)
 		if len(uploadErrs) > 0 {
-			return web.JSON(map[string]any{
-				"wire_version": wire.Version,
-				"errors":       uploadErrs,
-			}).WithStatus(http.StatusUnprocessableEntity)
+			return validationErrorResponse(uploadErrs)
 		}
 	}
 
@@ -372,10 +326,8 @@ func (p *CustomPageBuilder) HandleSubmit(r *web.Request) *web.Response {
 		}
 	}
 
-	if panel != nil && panel.broadcaster != nil {
-		panel.broadcaster.SendFlash(r, notify.Success("Saved successfully").Build())
-	}
-	if r.ExpectsJSON() && r.Header.Get("X-Inertia") == "" {
+	panel.flashSuccess(r, "Saved successfully")
+	if wantsPlainJSON(r) {
 		return web.JSON(map[string]any{
 			"wire_version": wire.Version,
 			"ok":           true,
@@ -489,20 +441,8 @@ func (d *DashboardPage) Handle(r *web.Request) *web.Response {
 	}
 
 	if d.filtersSchema != nil {
-		ec := schema.NewEvalContext(r.Context())
-		ec.Operation = "filters"
-		ec.TenantID = tid
+		ec := newEvalContext(r.Context(), "filters")
 		ec.State = filters
-		if panel, ok := CurrentPanel(r.Context()); ok {
-			ec.PanelID = panel.ID()
-			ec.Locale = panel.locale
-			ec.UploadStager = panel.uploadStager
-			ec.Translate = panel.translateFunc()
-			ec.LoadRelationshipOptions = panel.relationshipOptionsLoader()
-		}
-		if u, ok := CurrentUser(r.Context()); ok {
-			ec.UserID = u.FilagoID()
-		}
 		if payload, err := schema.Evaluate(d.filtersSchema, ec, pageTok, 1); err == nil {
 			props["filters_schema"] = payload
 		}
@@ -548,11 +488,7 @@ func RenderTable[T any](r *web.Request, bp *table.Blueprint, repo data.Repositor
 // RenderSchema evaluates a standalone schema.Blueprint against initialState and returns
 // a wire.SchemaPayload ready for any ordinary Laravel Go Inertia handler.
 func RenderSchema(r *web.Request, bp *schema.Blueprint, initialState map[string]any, contextToken string) (wire.SchemaPayload, error) {
-	ec := schema.NewEvalContext(r.Context())
+	ec := newEvalContext(r.Context(), "")
 	ec.State = schema.CloneState(initialState)
-	if u, ok := CurrentUser(r.Context()); ok {
-		ec.UserID = u.FilagoID()
-	}
-	ec.TenantID = CurrentTenantID(r.Context())
 	return schema.Evaluate(bp, ec, contextToken, 1)
 }

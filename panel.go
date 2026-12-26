@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/notify"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/security"
@@ -250,11 +251,7 @@ func (p *Panel) Translations(locale string, messages map[string]string) *Panel {
 // (matching Filament's ->strictAuthorization()).
 func (p *Panel) StrictAuthorization(enabled ...bool) *Panel {
 	p.assertMutable()
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	p.strictAuthorization = v
+	p.strictAuthorization = optional.Bool(enabled)
 	return p
 }
 
@@ -295,31 +292,19 @@ func (p *Panel) SidebarCollapsible(enabled bool) *Panel {
 
 func (p *Panel) SPA(enabled ...bool) *Panel {
 	p.assertMutable()
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	p.layout.SPAPrefetch = v
+	p.layout.SPAPrefetch = optional.Bool(enabled)
 	return p
 }
 
 func (p *Panel) UnsavedChangesAlerts(enabled ...bool) *Panel {
 	p.assertMutable()
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	p.unsavedChangesAlerts = v
+	p.unsavedChangesAlerts = optional.Bool(enabled)
 	return p
 }
 
 func (p *Panel) DatabaseTransactions(enabled ...bool) *Panel {
 	p.assertMutable()
-	v := true
-	if len(enabled) > 0 {
-		v = enabled[0]
-	}
-	p.databaseTransactions = v
+	p.databaseTransactions = optional.Bool(enabled)
 	return p
 }
 
