@@ -34,6 +34,8 @@ type ContextClaims struct {
 	Resource  string `json:"r,omitempty"`
 	Page      string `json:"pg,omitempty"`
 	RecordKey string `json:"k,omitempty"`
+	// ParentKey scopes a token for a nested resource to its parent record.
+	ParentKey string `json:"pk,omitempty"`
 	Operation string `json:"op"`
 	ExpiresAt int64  `json:"exp"`
 }
