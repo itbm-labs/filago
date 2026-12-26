@@ -68,6 +68,28 @@ export function formatHttpError(prefix: string, body: unknown, status: number): 
 }
 
 /**
+ * Sends body as JSON and returns the raw Response.
+ */
+export function sendJson(
+  fetchImpl: FetchFn,
+  url: string,
+  method: string,
+  body: unknown,
+  options: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+): Promise<Response> {
+  return fetchImpl(url, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...options.headers,
+    },
+    body: JSON.stringify(body),
+    signal: options.signal,
+  });
+}
+
+/**
  * Reads a dot-notation path (e.g. "shipping.city" or "items.<uuid>.qty") from state.
  */
 export function getStatePath(state: Record<string, unknown>, path: string): unknown {
@@ -148,7 +170,11 @@ export function applyNodePatches(
         nextProps.options = [...existing, ...patch.options_append];
       }
       if (patch.props_patch) {
-        Object.assign(nextProps, patch.props_patch);
+        for (const [key, value] of Object.entries(patch.props_patch)) {
+          // The server sends null for a prop that no longer applies.
+          if (value === null) delete nextProps[key];
+          else nextProps[key] = value;
+        }
       }
 
       updated = {
@@ -180,6 +206,8 @@ export interface SchemaEvaluatorOptions {
   validateStepUrl?: string;
   fetchImpl?: FetchFn;
   headers?: Record<string, string>;
+  /** State that the server used to evaluate the nodes currently on the page. */
+  initialState?: Record<string, unknown>;
 }
 
 /**
@@ -204,15 +232,7 @@ export async function validateWizardStep(params: {
     state: params.state,
   };
 
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...params.headers,
-    },
-    body: JSON.stringify(req),
-  });
+  const res = await sendJson(fetchImpl, url, 'POST', req, { headers: params.headers });
 
   const parsed = await safeParseJson<WizardValidateResponse>(res);
   if (!res.ok && res.status !== 422) {
@@ -232,17 +252,22 @@ export async function validateWizardStep(params: {
  * Revision-monotonic reactive client for POST /{panel}/_schema/evaluate.
  * Prevents rapid-typing race conditions via AbortController cancellation,
  * client debouncing, and discarding responses whose revision is stale.
+ *
+ * The server returns the difference between `prev_state` and `state`. The client
+ * therefore keeps the last evaluated state and sends it as `prev_state`, so that
+ * changes from superseded or unsent evaluations are not lost.
  */
 export class SchemaEvaluatorClient {
-  private revision = 1;
-  private latestDispatched = 1;
+  private revision: number;
+  private evaluatedState: Record<string, unknown> | undefined;
+  private settlePending: ((result: null) => void) | null = null;
   private controller: AbortController | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly fetchImpl: FetchFn;
 
   constructor(private readonly opts: SchemaEvaluatorOptions, initialRevision = 1) {
     this.revision = initialRevision;
-    this.latestDispatched = initialRevision;
+    this.evaluatedState = opts.initialState;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
@@ -251,13 +276,28 @@ export class SchemaEvaluatorClient {
   }
 
   /**
-   * Cancels any pending debounce timer or in-flight evaluation request.
+   * Replaces the baseline that the next evaluation is compared with. Call this when
+   * the page replaces both its state and its nodes.
    */
-  cancel(): void {
+  resetState(state: Record<string, unknown> | undefined): void {
+    this.cancel();
+    this.evaluatedState = state;
+  }
+
+  private clearDebounce(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    this.settlePending?.(null);
+    this.settlePending = null;
+  }
+
+  /**
+   * Cancels any pending debounce timer or in-flight evaluation request.
+   */
+  cancel(): void {
+    this.clearDebounce();
     if (this.controller) {
       this.controller.abort();
       this.controller = null;
@@ -266,7 +306,8 @@ export class SchemaEvaluatorClient {
 
   /**
    * Dispatches a reactive schema evaluation immediately or after debounceMs.
-   * Returns null if superseded/aborted by a newer revision.
+   * Resolves to null if superseded or cancelled. When prevState is omitted, the last
+   * evaluated state is sent.
    */
   evaluate(params: {
     contextToken: string;
@@ -277,10 +318,7 @@ export class SchemaEvaluatorClient {
     state: Record<string, unknown>;
     debounceMs?: number;
   }): Promise<SchemaEvalResponse | null> {
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
+    this.clearDebounce();
 
     const run = async (): Promise<SchemaEvalResponse | null> => {
       if (this.controller) {
@@ -290,7 +328,6 @@ export class SchemaEvaluatorClient {
       this.controller = ctrl;
 
       const rev = ++this.revision;
-      this.latestDispatched = rev;
 
       const body: SchemaEvalRequest = {
         wire_version: WIRE_VERSION,
@@ -299,19 +336,13 @@ export class SchemaEvaluatorClient {
         trigger_path: params.triggerPath,
         trigger_event: params.triggerEvent,
         dirty_paths: params.dirtyPaths,
-        prev_state: params.prevState,
+        prev_state: params.prevState ?? this.evaluatedState,
         state: params.state,
       };
 
       try {
-        const res = await this.fetchImpl(this.opts.evaluateUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            ...this.opts.headers,
-          },
-          body: JSON.stringify(body),
+        const res = await sendJson(this.fetchImpl, this.opts.evaluateUrl, 'POST', body, {
+          headers: this.opts.headers,
           signal: ctrl.signal,
         });
 
@@ -322,12 +353,13 @@ export class SchemaEvaluatorClient {
 
         const data = (await res.json()) as SchemaEvalResponse;
         // Guard against out-of-order responses clobbering newer user input.
-        if (data.revision < this.latestDispatched) {
+        if (ctrl.signal.aborted || data.revision < this.revision) {
           return null;
         }
+        this.evaluatedState = applyStatePatch(params.state, data.state_patch);
         return data;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') {
+        if (ctrl.signal.aborted || (err as Error)?.name === 'AbortError') {
           return null;
         }
         throw err;
@@ -337,8 +369,10 @@ export class SchemaEvaluatorClient {
     const delay = params.debounceMs ?? 0;
     if (delay > 0) {
       return new Promise<SchemaEvalResponse | null>((resolve, reject) => {
+        this.settlePending = resolve;
         this.debounceTimer = setTimeout(() => {
           this.debounceTimer = null;
+          this.settlePending = null;
           run().then(resolve, reject);
         }, delay);
       });

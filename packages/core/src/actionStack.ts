@@ -17,6 +17,7 @@ import {
   applyStatePatch,
   formatHttpError,
   safeParseJson,
+  sendJson,
   type FetchFn,
 } from './schemaClient.js';
 
@@ -145,14 +146,8 @@ export class ActionStackClient {
       table_query: params.tableQuery,
     };
 
-    const res = await this.fetchImpl(this.opts.mountUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...this.opts.headers,
-      },
-      body: JSON.stringify(req),
+    const res = await sendJson(this.fetchImpl, this.opts.mountUrl, 'POST', req, {
+      headers: this.opts.headers,
     });
 
     if (!res.ok) {
@@ -205,14 +200,8 @@ export class ActionStackClient {
       state: state ?? top.schema?.state,
     };
 
-    const res = await this.fetchImpl(this.opts.submitUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...this.opts.headers,
-      },
-      body: JSON.stringify(req),
+    const res = await sendJson(this.fetchImpl, this.opts.submitUrl, 'POST', req, {
+      headers: this.opts.headers,
     });
 
     const parsed = await safeParseJson<ActionSubmitResponse & { error?: string; message?: string }>(res);
@@ -237,10 +226,6 @@ export class ActionStackClient {
   }
 
   private applyOutcome(outcome: ActionOutcome): void {
-    if (outcome.type === 'halt') {
-      return;
-    }
-
     if (
       outcome.type === 'close' ||
       outcome.type === 'reload' ||

@@ -11,16 +11,19 @@ import {
   extractErrorMessage,
   formatHttpError,
   safeParseJson,
+  sendJson,
   type FetchFn,
 } from './schemaClient.js';
 
 export type CellMutationOutcome =
   | { ok: true; cell: CellValue; notifications?: Notification[] }
-  | { ok: false; status: number; error: string; previousCell: CellValue };
+  | { ok: false; status: number; error: string; previousCell?: CellValue };
 
 /**
  * Executes PATCH /{panel}/_table/cell and returns either the authoritative updated cell
- * or the authoritative previous_cell needed to roll back optimistic UI updates.
+ * or the authoritative previous_cell needed to roll back optimistic UI updates. The
+ * previous cell is absent when the request failed before the server loaded the record
+ * (for example 403 or 500), so callers must keep their own copy to roll back.
  */
 export async function mutateTableCell(params: {
   url: string;
@@ -40,21 +43,13 @@ export async function mutateTableCell(params: {
     value: params.value,
   };
 
-  const res = await fetchImpl(params.url, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...params.headers,
-    },
-    body: JSON.stringify(body),
-  });
+  const res = await sendJson(fetchImpl, params.url, 'PATCH', body, { headers: params.headers });
 
   if (res.ok) {
     const okBody = await safeParseJson<TableCellMutationResponse>(res);
     return {
       ok: true,
-      cell: okBody.cell ?? { value: null },
+      cell: okBody.cell ?? { value: params.value },
       notifications: okBody.notifications,
     };
   }
@@ -64,7 +59,7 @@ export async function mutateTableCell(params: {
     ok: false,
     status: res.status,
     error: extractErrorMessage(errBody, res.status),
-    previousCell: errBody.previous_cell ?? { value: null },
+    previousCell: errBody.previous_cell,
   };
 }
 
@@ -85,15 +80,7 @@ export async function reorderTableRows(params: {
     ordered_keys: params.orderedKeys,
   };
 
-  const res = await fetchImpl(params.url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...params.headers,
-    },
-    body: JSON.stringify(body),
-  });
+  const res = await sendJson(fetchImpl, params.url, 'POST', body, { headers: params.headers });
   if (!res.ok) {
     const errBody = await safeParseJson(res);
     throw new Error(formatHttpError('Filago table reorder failed', errBody, res.status));
