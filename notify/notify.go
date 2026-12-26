@@ -25,6 +25,8 @@ type Broadcaster interface {
 	SendBroadcast(ctx context.Context, panelID string, tenantID string, userID string, n wire.Notification) error
 }
 
+func newID() string { return "ntf_" + uuid.NewString() }
+
 // Builder fluently constructs a wire.Notification.
 type Builder struct {
 	n wire.Notification
@@ -34,7 +36,7 @@ type Builder struct {
 func New() *Builder {
 	return &Builder{
 		n: wire.Notification{
-			ID:         "ntf_" + uuid.NewString()[:8],
+			ID:         newID(),
 			Status:     "info",
 			DurationMS: 5000,
 		},
@@ -135,7 +137,7 @@ func (b *LaravelBroadcaster) SendFlash(r *web.Request, n wire.Notification) {
 		return
 	}
 	if n.ID == "" {
-		n.ID = "ntf_" + uuid.NewString()[:8]
+		n.ID = newID()
 	}
 	list := append(FlashNotifications(r), n)
 	if flashed, ok := r.Session().Value[map[string]string](inertiaFlashKey); ok {
@@ -150,7 +152,7 @@ func (b *LaravelBroadcaster) SendFlash(r *web.Request, n wire.Notification) {
 // SendDatabase persists n into the filago_notifications table for the notification bell drawer.
 func (b *LaravelBroadcaster) SendDatabase(ctx context.Context, userID string, tenantID string, n wire.Notification) error {
 	if n.ID == "" {
-		n.ID = "ntf_" + uuid.NewString()[:8]
+		n.ID = newID()
 	}
 	actionsJSON, err := json.Marshal(n.Actions)
 	if err != nil {
@@ -176,7 +178,7 @@ func (b *LaravelBroadcaster) SendDatabase(ctx context.Context, userID string, te
 // SendBroadcast pushes a real-time NotificationReceivedEvent over the user's private Reverb channel.
 func (b *LaravelBroadcaster) SendBroadcast(ctx context.Context, panelID string, tenantID string, userID string, n wire.Notification) error {
 	if n.ID == "" {
-		n.ID = "ntf_" + uuid.NewString()[:8]
+		n.ID = newID()
 	}
 	channelName := UserChannel(panelID, tenantID, userID)
 	evt := wire.NotificationReceivedEvent{

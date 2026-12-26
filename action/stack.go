@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/itbm-labs/filago/schema"
@@ -31,11 +32,7 @@ type Registry struct {
 // NewRegistry creates an immutable Action registry.
 func NewRegistry(actions ...*Action) *Registry {
 	reg := &Registry{actions: make(map[string]*Action, len(actions))}
-	for _, a := range actions {
-		if a != nil && a.Name != "" {
-			reg.actions[a.Name] = a
-		}
-	}
+	reg.Add(actions...)
 	return reg
 }
 
@@ -53,13 +50,8 @@ func (r *Registry) List() []*Action {
 	if r == nil || len(r.actions) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(r.actions))
-	for name := range r.actions {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	out := make([]*Action, 0, len(names))
-	for _, name := range names {
+	out := make([]*Action, 0, len(r.actions))
+	for _, name := range slices.Sorted(maps.Keys(r.actions)) {
 		out = append(out, r.actions[name])
 	}
 	return out
@@ -89,6 +81,13 @@ func (r *Registry) Resolve(stack []wire.MountFrame) (*Action, error) {
 		curr = next
 	}
 	return curr, nil
+}
+
+// Allowed reports whether the action is visible, authorized, and not disabled for ec.
+func (a *Action) Allowed(ec *schema.EvalContext) bool {
+	return (a.Visible == nil || a.Visible(ec)) &&
+		(a.Authorize == nil || a.Authorize(ec)) &&
+		(a.Disabled == nil || !a.Disabled(ec))
 }
 
 // OperationName formats a mount_stack into a canonical dotted operation string (e.g., "edit.createOption").
@@ -135,13 +134,7 @@ func Mount(
 		ec.RecordKey = rk
 	}
 
-	if act.Visible != nil && !act.Visible(ec) {
-		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
-	}
-	if act.Authorize != nil && !act.Authorize(ec) {
-		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
-	}
-	if act.Disabled != nil && act.Disabled(ec) {
+	if !act.Allowed(ec) {
 		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
 
@@ -238,13 +231,7 @@ func SubmitWithOptions(
 	}
 	ec.State = schema.CloneState(req.State)
 
-	if act.Visible != nil && !act.Visible(ec) {
-		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
-	}
-	if act.Authorize != nil && !act.Authorize(ec) {
-		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
-	}
-	if act.Disabled != nil && act.Disabled(ec) {
+	if !act.Allowed(ec) {
 		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
 
@@ -323,10 +310,7 @@ func SubmitWithOptions(
 				chunkSize = 100
 			}
 			for start := 0; start < len(bulkKeys); start += chunkSize {
-				end := start + chunkSize
-				if end > len(bulkKeys) {
-					end = len(bulkKeys)
-				}
+				end := min(start+chunkSize, len(bulkKeys))
 				if err := act.RunBulkChunk(ec, bulkKeys[start:end], sanitizedData); err != nil {
 					if errors.Is(err, ErrActionUnauthorized) {
 						return SubmitResult{Status: http.StatusForbidden, Err: err}

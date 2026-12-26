@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/broadcasttest"
@@ -842,5 +844,68 @@ func TestTransferDBTrackingAndLaravelQueueIntegration(t *testing.T) {
 	failedRec, err := action.FindImport(ctx, "imp_missing", "usr_7", "org_42")
 	if err != nil || failedRec.Status != "failed" || failedRec.CompletedAt == nil {
 		t.Fatalf("expected failed import record in DB, got %+v err=%v", failedRec, err)
+	}
+}
+
+type brokenReader struct {
+	head io.Reader
+	err  error
+}
+
+func (r *brokenReader) Read(p []byte) (int, error) {
+	n, err := r.head.Read(p)
+	if err == io.EOF {
+		return n, r.err
+	}
+	return n, err
+}
+
+func TestImportCSVStopsWhenTheSourceFails(t *testing.T) {
+	errSource := errors.New("connection reset")
+	src := &brokenReader{head: strings.NewReader("name\nAda\n"), err: errSource}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	res, err := action.ImportCSV(ctx, "imp_broken", "People", src,
+		[]action.ImportColumn{{Key: "name"}},
+		func(context.Context, map[string]string) error { return nil }, nil)
+	if !errors.Is(err, errSource) {
+		t.Fatalf("expected the source error, got %v", err)
+	}
+	if res.Event.Status != "failed" || res.Event.SuccessfulRows != 1 {
+		t.Fatalf("unexpected final event: %+v", res.Event)
+	}
+}
+
+func TestImportCSVIgnoresByteOrderMark(t *testing.T) {
+	var got string
+	_, err := action.ImportCSV(context.Background(), "imp_bom", "People", strings.NewReader("\ufeffname\nAda\n"),
+		[]action.ImportColumn{{Key: "name", Required: true}},
+		func(_ context.Context, row map[string]string) error {
+			got = row["name"]
+			return nil
+		}, nil)
+	if err != nil || got != "Ada" {
+		t.Fatalf("got name %q and error %v, want Ada", got, err)
+	}
+}
+
+func TestExportReadsAllPagesOfACursorTable(t *testing.T) {
+	type person struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	repo := data.NewMemoryRepository(data.MemoryConfig[person]{KeyOf: func(p person) string { return p.ID }},
+		person{"1", "Ada"}, person{"2", "Grace"}, person{"3", "Edsger"})
+
+	var out bytes.Buffer
+	evt, err := action.ExportCSV(context.Background(), "exp_cursor", "People", repo,
+		data.QuerySpec{Pagination: "cursor", PerPage: 1},
+		[]action.ExportColumn[person]{{Key: "name", Label: "Name"}}, &out, nil)
+	if err != nil {
+		t.Fatalf("ExportCSV: %v", err)
+	}
+	if got, want := out.String(), "Name\nAda\nGrace\nEdsger\n"; got != want || evt.ProcessedRows != 3 {
+		t.Fatalf("got %q with %d rows, want %q", got, evt.ProcessedRows, want)
 	}
 }

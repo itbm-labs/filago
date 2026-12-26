@@ -4,9 +4,10 @@
 package action
 
 import (
-	"fmt"
-	"strings"
+	"github.com/google/uuid"
 
+	"github.com/itbm-labs/filago/internal/naming"
+	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -126,23 +127,13 @@ type Action struct {
 
 // New creates a new Action with sensible modal defaults.
 func New(name string) *Action {
-	label := humanizeAction(name)
+	label := naming.Humanize(name, "-_")
 	return &Action{
 		Name:       name,
 		Target:     TargetRow,
 		Label:      func(*schema.EvalContext) string { return label },
 		SubActions: make(map[string]*Action),
 	}
-}
-
-func humanizeAction(name string) string {
-	words := strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '-' })
-	for i, w := range words {
-		if len(w) > 0 {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 func (a *Action) WithLabel(label string) *Action {
@@ -320,21 +311,13 @@ func (a *Action) WithModalIcon(icon, color string) *Action {
 
 // WithStickyModalHeader keeps the modal header pinned while modal content scrolls.
 func (a *Action) WithStickyModalHeader(v ...bool) *Action {
-	sticky := true
-	if len(v) > 0 {
-		sticky = v[0]
-	}
-	a.ensureModal().StickyHeader = sticky
+	a.ensureModal().StickyHeader = optional.Bool(v)
 	return a
 }
 
 // WithStickyModalFooter keeps the modal footer pinned while modal content scrolls.
 func (a *Action) WithStickyModalFooter(v ...bool) *Action {
-	sticky := true
-	if len(v) > 0 {
-		sticky = v[0]
-	}
-	a.ensureModal().StickyFooter = sticky
+	a.ensureModal().StickyFooter = optional.Bool(v)
 	return a
 }
 
@@ -355,9 +338,7 @@ func (a *Action) WithSchema(bp *schema.Blueprint) *Action {
 	if a.RequiresPasswordConfirm {
 		a.ensurePasswordField()
 	}
-	if a.Modal == nil {
-		a.WithModal(wire.ModalConfig{Heading: a.resolveLabel(nil)})
-	}
+	a.ensureModal()
 	return a
 }
 
@@ -471,7 +452,7 @@ func (a *Action) resolveLabel(ec *schema.EvalContext) string {
 	if a.Label != nil {
 		return a.Label(ec)
 	}
-	return humanizeAction(a.Name)
+	return naming.Humanize(a.Name, "-_")
 }
 
 // WithModalSubmitColor overrides the semantic color token of the modal's primary submit button.
@@ -482,8 +463,7 @@ func (a *Action) WithModalSubmitColor(color string) *Action {
 
 // WithCloseByEscape configures whether pressing Escape closes this action modal (default true).
 func (a *Action) WithCloseByEscape(enabled bool) *Action {
-	v := enabled
-	a.ensureModal().CloseByEscape = &v
+	a.ensureModal().CloseByEscape = &enabled
 	return a
 }
 
@@ -613,107 +593,65 @@ func DissociateAction() *Action {
 		RequiresConfirmation("Dissociate record", "Dissociate this related record?")
 }
 
-// BulkDeleteAction creates a chunked bulk delete action executing fn in batches.
-func BulkDeleteAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("bulk_delete").
-		WithLabel("Delete selected").
-		WithIcon("heroicon-m-trash").
-		WithColor("danger").
+// bulkAction builds a confirmed, chunked bulk action that reloads reloadTarget and
+// shows successTitle when every chunk has completed.
+func bulkAction(
+	name, label, icon, color string,
+	confirmHeading, confirmBody string,
+	reloadTarget, successTitle string,
+	chunkSize int,
+	fn func(ec *schema.EvalContext, keys []string) error,
+) *Action {
+	return New(name).
+		WithLabel(label).
+		WithIcon(icon).
+		WithColor(color).
 		AsBulk().
-		RequiresConfirmation("Delete selected records", "Are you sure you want to delete the selected records?").
+		RequiresConfirmation(confirmHeading, confirmBody).
 		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
 			return fn(ec, keys)
 		}).
-		WithRun(func(_ *schema.EvalContext, _ map[string]any) (Outcome, error) {
-			return Close().WithReload("table").WithNotification(wire.Notification{
-				ID:         fmt.Sprintf("bulk_del_%s", "ok"),
+		WithRun(func(*schema.EvalContext, map[string]any) (Outcome, error) {
+			return Close().WithReload(reloadTarget).WithNotification(wire.Notification{
+				ID:         "ntf_" + uuid.NewString(),
 				Status:     "success",
-				Title:      "Selected records deleted",
+				Title:      successTitle,
 				DurationMS: 4000,
 			}), nil
 		})
+}
+
+// BulkDeleteAction creates a chunked bulk delete action executing fn in batches.
+func BulkDeleteAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
+	return bulkAction("bulk_delete", "Delete selected", "heroicon-m-trash", "danger",
+		"Delete selected records", "Are you sure you want to delete the selected records?",
+		"table", "Selected records deleted", chunkSize, fn)
 }
 
 // BulkRestoreAction creates a chunked bulk restore action for soft-deleted records.
 func BulkRestoreAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("bulk_restore").
-		WithLabel("Restore selected").
-		WithIcon("heroicon-m-arrow-uturn-left").
-		WithColor("success").
-		AsBulk().
-		RequiresConfirmation("Restore selected records", "Restore all selected trashed records?").
-		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
-			return fn(ec, keys)
-		}).
-		WithRun(func(_ *schema.EvalContext, _ map[string]any) (Outcome, error) {
-			return Close().WithReload("table").WithNotification(wire.Notification{
-				ID:         "bulk_restore_ok",
-				Status:     "success",
-				Title:      "Selected records restored",
-				DurationMS: 4000,
-			}), nil
-		})
+	return bulkAction("bulk_restore", "Restore selected", "heroicon-m-arrow-uturn-left", "success",
+		"Restore selected records", "Restore all selected trashed records?",
+		"table", "Selected records restored", chunkSize, fn)
 }
 
 // BulkForceDeleteAction creates a chunked bulk permanent-delete action for soft-deleted records.
 func BulkForceDeleteAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("bulk_force_delete").
-		WithLabel("Force delete selected").
-		WithIcon("heroicon-m-trash").
-		WithColor("danger").
-		AsBulk().
-		RequiresConfirmation("Permanently delete selected records", "This action cannot be undone.").
-		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
-			return fn(ec, keys)
-		}).
-		WithRun(func(_ *schema.EvalContext, _ map[string]any) (Outcome, error) {
-			return Close().WithReload("table").WithNotification(wire.Notification{
-				ID:         "bulk_force_del_ok",
-				Status:     "success",
-				Title:      "Selected records permanently deleted",
-				DurationMS: 4000,
-			}), nil
-		})
+	return bulkAction("bulk_force_delete", "Force delete selected", "heroicon-m-trash", "danger",
+		"Permanently delete selected records", "This action cannot be undone.",
+		"table", "Selected records permanently deleted", chunkSize, fn)
 }
 
 // DetachBulkAction creates a chunked bulk detach action for pivot relation managers.
 func DetachBulkAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("bulk_detach").
-		WithLabel("Detach selected").
-		WithIcon("heroicon-m-link-slash").
-		WithColor("danger").
-		AsBulk().
-		RequiresConfirmation("Detach selected records", "Detach all selected related records?").
-		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
-			return fn(ec, keys)
-		}).
-		WithRun(func(_ *schema.EvalContext, _ map[string]any) (Outcome, error) {
-			return Close().WithReload("relation_managers").WithNotification(wire.Notification{
-				ID:         "bulk_detach_ok",
-				Status:     "success",
-				Title:      "Selected records detached",
-				DurationMS: 4000,
-			}), nil
-		})
+	return bulkAction("bulk_detach", "Detach selected", "heroicon-m-link-slash", "danger",
+		"Detach selected records", "Detach all selected related records?",
+		"relation_managers", "Selected records detached", chunkSize, fn)
 }
 
 // DissociateBulkAction creates a chunked bulk dissociate action for has-many/morph-many relation managers.
 func DissociateBulkAction(chunkSize int, fn func(ec *schema.EvalContext, keys []string) error) *Action {
-	return New("bulk_dissociate").
-		WithLabel("Dissociate selected").
-		WithIcon("heroicon-m-minus-circle").
-		WithColor("danger").
-		AsBulk().
-		RequiresConfirmation("Dissociate selected records", "Dissociate all selected related records?").
-		ChunkSelectedRecords(chunkSize, func(ec *schema.EvalContext, keys []string, _ map[string]any) error {
-			return fn(ec, keys)
-		}).
-		WithRun(func(_ *schema.EvalContext, _ map[string]any) (Outcome, error) {
-			return Close().WithReload("relation_managers").WithNotification(wire.Notification{
-				ID:         "bulk_dissociate_ok",
-				Status:     "success",
-				Title:      "Selected records dissociated",
-				DurationMS: 4000,
-			}), nil
-		})
+	return bulkAction("bulk_dissociate", "Dissociate selected", "heroicon-m-minus-circle", "danger",
+		"Dissociate selected records", "Dissociate all selected related records?",
+		"relation_managers", "Selected records dissociated", chunkSize, fn)
 }
