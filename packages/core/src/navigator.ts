@@ -16,6 +16,29 @@ export interface FilagoRouter {
   prefetch?(url: string): void;
 }
 
+const LINK_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'sms']);
+
+/**
+ * True for a URL that is safe as the target of a link: a relative URL, or one with the
+ * http, https, mailto, tel, or sms scheme. A `javascript:` URL runs code in the page. The
+ * rules are the same as in schema.SafeURL on the server.
+ */
+export function isSafeLink(url: string | null | undefined): url is string {
+  const trimmed = url?.trim();
+  // Browsers ignore some control characters, so "java\nscript:" is also a script URL.
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return false;
+  const scheme = /^([^:/?#]*):/.exec(trimmed)?.[1];
+  return scheme === undefined || LINK_SCHEMES.has(scheme.toLowerCase());
+}
+
+/** True for a URL that only the browser can open, because it is on another site. */
+function leavesTheSite(url: string): boolean {
+  if (typeof window === 'undefined' || !window.location?.origin) return false;
+  const { origin } = window.location;
+  return URL.canParse(url, origin) && new URL(url, origin).origin !== origin;
+}
+
 interface GlobalWithFilagoRouter {
   __filagoInertiaRouter?: Partial<FilagoRouter>;
 }
@@ -53,6 +76,11 @@ function appendQueryData(url: string, data?: Record<string, unknown>): string {
 export function createDefaultRouter(custom?: Partial<FilagoRouter>): FilagoRouter {
   return {
     visit(url: string, opts?: FilagoVisitOptions): void {
+      if (url && !isSafeLink(url)) return;
+      if (leavesTheSite(url)) {
+        window.location.assign(url);
+        return;
+      }
       if (custom?.visit) {
         custom.visit(url, opts);
         return;

@@ -4,6 +4,7 @@ import {
   type SchemaEvalRequest,
   type SchemaEvalResponse,
   type SchemaNode,
+  type SchemaOptionsRequest,
   type SchemaOptionsResponse,
   type SelectOption,
   type WizardValidateRequest,
@@ -38,33 +39,32 @@ export async function safeParseJson<T = Record<string, unknown>>(res: Response):
   }
 }
 
-/**
- * Extracts a human-readable error message from a parsed JSON body, falling back
- * to `HTTP <status>` when the payload has no error/message string.
- */
-export function extractErrorMessage(body: unknown, fallbackStatus: number): string {
-  if (body && typeof body === 'object') {
-    const rec = body as Record<string, unknown>;
-    if (typeof rec.error === 'string' && rec.error.trim().length > 0) {
-      return rec.error.trim();
-    }
-    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
-      return rec.message.trim();
-    }
+/** Returns the error text in a response body, or '' when it has none. */
+export function extractErrorMessage(body: unknown): string {
+  if (body === null || typeof body !== 'object') return '';
+  const { error, message } = body as Record<string, unknown>;
+  for (const text of [error, message]) {
+    if (typeof text === 'string' && text.trim()) return text.trim();
   }
-  return `HTTP ${fallbackStatus}`;
+  return '';
 }
 
 /**
- * Formats an HTTP error message incorporating both status code and any server-returned
- * error string without throwing on non-JSON responses.
+ * Failed request to a Filago endpoint. The message is the text that the server sent for the
+ * user, or a summary with the status when it sent none.
  */
-export function formatHttpError(prefix: string, body: unknown, status: number): string {
-  const msg = extractErrorMessage(body, status);
-  if (msg === `HTTP ${status}`) {
-    return `${prefix}: HTTP ${status}`;
+export class FilagoRequestError extends Error {
+  readonly status: number;
+  /** True when message is text that the server sent for the user. */
+  readonly fromServer: boolean;
+
+  constructor(summary: string, body: unknown, status: number) {
+    const serverMessage = extractErrorMessage(body);
+    super(serverMessage || `${summary} (HTTP ${status})`);
+    this.name = 'FilagoRequestError';
+    this.status = status;
+    this.fromServer = serverMessage !== '';
   }
-  return `${prefix} (HTTP ${status}): ${msg}`;
 }
 
 /**
@@ -94,7 +94,7 @@ export function sendJson(
  */
 export function getStatePath(state: Record<string, unknown>, path: string): unknown {
   if (!path) return undefined;
-  if (path in state) return state[path];
+  if (Object.hasOwn(state, path)) return state[path];
   const parts = path.split('.');
   let curr: unknown = state;
   for (const seg of parts) {
@@ -210,6 +210,32 @@ export interface SchemaEvaluatorOptions {
   initialState?: Record<string, unknown>;
 }
 
+/** Searches the options of a field on the server via POST /{panel}/_schema/options. */
+export async function searchSchemaOptions(params: {
+  contextToken: string;
+  path: string;
+  search: string;
+  /** Current state of the form. The server uses it to find dependent options. */
+  state?: Record<string, unknown>;
+  optionsUrl: string;
+  fetchImpl?: FetchFn;
+  headers?: Record<string, string>;
+}): Promise<SelectOption[]> {
+  const req: SchemaOptionsRequest = {
+    wire_version: WIRE_VERSION,
+    context_token: params.contextToken,
+    path: params.path,
+    search: params.search,
+    state: params.state,
+  };
+  const res = await sendJson(params.fetchImpl ?? globalThis.fetch, params.optionsUrl, 'POST', req, {
+    headers: params.headers,
+  });
+  const body = await safeParseJson<SchemaOptionsResponse>(res);
+  if (!res.ok) throw new FilagoRequestError('Filago schema options failed', body, res.status);
+  return body.options ?? [];
+}
+
 /**
  * Validates a single Wizard step on the server via POST /{panel}/_schema/validate-step.
  */
@@ -236,7 +262,7 @@ export async function validateWizardStep(params: {
 
   const parsed = await safeParseJson<WizardValidateResponse>(res);
   if (!res.ok && res.status !== 422) {
-    throw new Error(formatHttpError('Filago wizard step validation failed', parsed, res.status));
+    throw new FilagoRequestError('Filago wizard step validation failed', parsed, res.status);
   }
 
   return {
@@ -348,7 +374,7 @@ export class SchemaEvaluatorClient {
 
         if (!res.ok) {
           const errBody = await safeParseJson(res);
-          throw new Error(formatHttpError('Filago schema evaluate failed', errBody, res.status));
+          throw new FilagoRequestError('Filago schema evaluate failed', errBody, res.status);
         }
 
         const data = (await res.json()) as SchemaEvalResponse;
@@ -380,33 +406,24 @@ export class SchemaEvaluatorClient {
     return run();
   }
 
-  /**
-   * Queries GET /{panel}/_schema/options for async searchable Select fields.
-   */
-  async searchOptions(
+  /** Searches the options of the field at path, for the current state of the form. */
+  searchOptions(
     contextToken: string,
     path: string,
     search: string,
+    state?: Record<string, unknown>,
   ): Promise<SelectOption[]> {
-    const base =
-      this.opts.optionsUrl ??
-      this.opts.evaluateUrl.replace('/_schema/evaluate', '/_schema/options');
-    const url = new URL(base, 'http://filago.local');
-    url.searchParams.set('context_token', contextToken);
-    url.searchParams.set('path', path);
-    url.searchParams.set('search', search);
-    const target = base.startsWith('http') ? url.toString() : `${url.pathname}${url.search}`;
-
-    const res = await this.fetchImpl(target, {
-      method: 'GET',
-      headers: { Accept: 'application/json', ...this.opts.headers },
+    return searchSchemaOptions({
+      contextToken,
+      path,
+      search,
+      state,
+      optionsUrl:
+        this.opts.optionsUrl ??
+        this.opts.evaluateUrl.replace('/_schema/evaluate', '/_schema/options'),
+      fetchImpl: this.fetchImpl,
+      headers: this.opts.headers,
     });
-    if (!res.ok) {
-      const errBody = await safeParseJson(res);
-      throw new Error(formatHttpError('Filago schema options failed', errBody, res.status));
-    }
-    const payload = (await res.json()) as SchemaOptionsResponse;
-    return payload.options ?? [];
   }
 
   /**

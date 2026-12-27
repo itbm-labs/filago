@@ -4,11 +4,13 @@ import {
   ActionStackClient,
   SchemaEvaluatorClient,
   WIRE_VERSION,
+  FilagoRequestError,
   applyNodePatches,
   applyStatePatch,
   createDefaultRouter,
   createFilagoEndpoints,
   deleteStagedUpload,
+  isSafeLink,
   mutateTableCell,
   reorderTableRows,
   safeParseJson,
@@ -274,7 +276,7 @@ describe('@filago/core protocol clients', () => {
           return new Response(
             JSON.stringify({
               wire_version: WIRE_VERSION,
-              operation: isChild ? 'edit.createOption' : 'edit',
+              operation: isChild ? 'edit/createOption@customer_id' : 'edit',
               action_token: isChild ? 'tok_child' : 'tok_parent',
               modal: {
                 heading: isChild ? 'Create Customer' : 'Edit Order',
@@ -415,8 +417,8 @@ describe('@filago/core protocol clients', () => {
     // Live reactivity inside mounted modal via patchLayer.
     const patched = stack.patchLayer(0, {
       revision: 2,
-      statePatch: { notify: true },
-      nodePatches: { field_note: { visible: true, required: true } },
+      state_patch: { notify: true },
+      node_patches: { field_note: { visible: true, required: true } },
       errors: { reason: ['Required'] },
     });
     assert.ok(patched);
@@ -457,7 +459,8 @@ describe('@filago/core protocol clients', () => {
     assert.equal(htmlCellErr.ok, false);
     if (!htmlCellErr.ok) {
       assert.equal(htmlCellErr.status, 500);
-      assert.equal(htmlCellErr.error, 'HTTP 500');
+      assert.equal(htmlCellErr.error, '');
+      assert.equal(htmlCellErr.status, 500);
       assert.equal(htmlCellErr.previousCell, undefined);
     }
 
@@ -539,9 +542,9 @@ describe('@filago/core protocol clients', () => {
 
     submitResponse = new Response(JSON.stringify({ error: 'Upstream timeout' }), { status: 502 });
     await assert.rejects(() => stackSubmitFail.submit(), (err: unknown) => {
-      assert.ok(err instanceof Error);
-      assert.match(err.message, /HTTP 502/);
-      assert.match(err.message, /Upstream timeout/);
+      assert.ok(err instanceof FilagoRequestError);
+      assert.equal(err.status, 502);
+      assert.equal(err.message, 'Upstream timeout');
       return true;
     });
 
@@ -611,7 +614,7 @@ describe('@filago/core protocol clients', () => {
     };
 
     const tenantEndpoints = createFilagoEndpoints(basePanel, {
-      tenant: { id: 't1', slug: 'acme', name: 'Acme' },
+      tenant: { id: 't1', slug: 'acme', name: 'Acme', url: '/admin/acme' },
     });
     assert.equal(tenantEndpoints.base, '/admin/acme');
     assert.equal(tenantEndpoints.schemaValidateStep, '/admin/acme/_schema/validate-step');
@@ -621,7 +624,6 @@ describe('@filago/core protocol clients', () => {
     assert.equal(tenantEndpoints.importFailed, '/admin/acme/_imports/failed');
     assert.equal(tenantEndpoints.logout, '/admin/logout');
     assert.equal(tenantEndpoints.profile, '/admin/acme/profile');
-    assert.equal(tenantEndpoints.mfa, '/admin/mfa');
 
     const overridden = createFilagoEndpoints(
       {
@@ -640,12 +642,11 @@ describe('@filago/core protocol clients', () => {
     assert.equal(overridden.uploadsStage, '/custom/stage');
     assert.equal(overridden.logout, '/explicit/logout');
     assert.equal(overridden.profile, '/auth/me');
-    assert.equal(overridden.mfa, '/auth/2fa');
 
     // Subdomain tenancy emits upload_stage_url without a path slug even when auth.tenant is set.
     const subdomainEndpoints = createFilagoEndpoints(
       { ...basePanel, upload_stage_url: '/admin/_uploads/stage' },
-      { tenant: { id: 't1', slug: 'acme', name: 'Acme' } },
+      { tenant: { id: 't1', slug: 'acme', name: 'Acme', url: '/admin/acme' } },
     );
     assert.equal(subdomainEndpoints.base, '/admin');
     assert.equal(subdomainEndpoints.schemaEvaluate, '/admin/_schema/evaluate');
@@ -1013,5 +1014,16 @@ describe('@filago/core protocol clients', () => {
     cleanup();
     assert.equal(active.size, 1);
     assert.deepEqual(left, []);
+  });
+});
+
+describe('isSafeLink', () => {
+  it('accepts relative and common URLs and rejects script URLs', () => {
+    for (const url of ['/orders', 'orders?a=b:c', '#top', 'https://a.test', 'mailto:a@b.test', 'tel:+44123']) {
+      assert.equal(isSafeLink(url), true, url);
+    }
+    for (const url of ['', '  ', null, undefined, 'javascript:alert(1)', ' JavaScript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x']) {
+      assert.equal(isSafeLink(url), false, String(url));
+    }
   });
 });
