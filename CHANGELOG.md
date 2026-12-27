@@ -62,6 +62,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Generators:** `make:filago-panel --user` adds sign-in for your user model, and `make:filago-user` makes a complete model for the `users` table. `make:filago-resource` declares a model when you do not supply `--model`. The generators read the module path from `go.mod` (`--module` overrides it).
 - **Wire Protocol v1.0:** added `SchemaOptionsRequest`, `SearchResult.resource_label`, `NotificationAction.external`, `WidgetPayload.loading` and `failed`, and the `url` of a tenant.
 
+- **Documentation & Showcase Assets (`README.md`, `docs/assets/`):**
+  - Added theme-adaptive Dashboard screenshots (light & dark mode), Orders table, lazy Action modal, reactive `Live()` form, and Infolist + `RelationManager` screenshots alongside an end-to-end animated walkthrough (`walkthrough.gif` and 1280×720 `walkthrough.mp4`) captured live against Official Laravel Go and `@filago/react`.
+
 ### Changed
 - **Breaking changes in the Go API** (no release has these names):
   - `schema.CommitUploads(ec, bp, state)` returns a `*CommittedUploads` with `Finish` and `Rollback`. It replaces `CommitUploadsWithExisting`, `CleanupCommittedUploads`, and `SubmitOptions.CommitUploads`.
