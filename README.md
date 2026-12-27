@@ -10,6 +10,14 @@
 [![Wire Protocol](https://img.shields.io/badge/Wire%20Protocol-v1.0-f59e0b)](docs/wire-protocol.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/dashboard-light.png" />
+    <img src="docs/assets/dashboard-light.png" alt="Filago Admin Panel Dashboard — KPI sparklines, SVG charts, multi-tenant switcher, global search, and notifications" width="100%" />
+  </picture>
+</p>
+
 ---
 
 ## Why Filago?
@@ -24,6 +32,53 @@ Filago brings Filament-style ergonomics to **Official Laravel Go (`go.laravel.co
 - **Revision-Guarded Reactive Forms (`Live()`):** Monotonic client revision IDs, `AbortController` cancellation, debouncing, `EvalContext.Parent` (`../` relative paths), server-validated `Wizard` steps, delta `state_patch` / `node_patches`, and WCAG ARIA live announcements.
 - **First-Class `laravel.Package` Integration:** Mounts routes, Reverb private channels, migrations (`filago_notifications`, `filago_imports`, `filago_exports`), queue jobs (`action.Jobs()`), CLI generators (`make:filago-*`), and scheduled `filago:prune-tmp-uploads` in one line.
 - **Agent-Ready:** Ships version-matched Markdown documentation in [`docs/`](docs/README.md), [`AGENTS.md`](AGENTS.md), and an agentic AI skill in [`.agents/skills/building-with-filago/`](.agents/skills/building-with-filago/SKILL.md).
+
+---
+
+## Walkthrough & Screenshots
+
+### Interactive Walkthrough
+
+![Filago end-to-end walkthrough](docs/assets/walkthrough.gif)
+
+*Captured live against Official Laravel Go + `@filago/react`: interactive SVG chart tooltips → Global Search (`⌘K`) → Orders table tabs & inline `ToggleColumn` mutation → lazy `/_action/mount` Refund modal & toast notification → Infolist & `Line Items` RelationManager → reactive `Live()` form evaluation (`/_schema/evaluate`) → Dark Mode & Database Notification Drawer.*
+
+> Prefer scrubbable playback controls? Download or view the full 1280×720 HD video at [`docs/assets/walkthrough.mp4`](docs/assets/walkthrough.mp4).
+
+### Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/dashboard-light.png"><img src="docs/assets/dashboard-light.png" alt="Filago Dashboard in Light Mode" width="100%" /></a><br />
+      <strong>Dashboard (Light Mode)</strong> — Concurrent <code>StatsOverview</code> KPI sparklines, <code>area</code> &amp; <code>doughnut</code> SVG charts, multi-tenant workspace switcher, Render Hook badge, and unread notification bell.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/dashboard-dark.png"><img src="docs/assets/dashboard-dark.png" alt="Filago Dashboard in Dark Mode" width="100%" /></a><br />
+      <strong>Dashboard (Dark Mode)</strong> — Built-in system/light/dark theme switching powered by <code>--fg-*</code> CSS custom properties and <code>color-scheme: dark</code>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/orders-table.png"><img src="docs/assets/orders-table.png" alt="Orders Resource Table with Tabs, Inline Editing, and Summarizers" width="100%" /></a><br />
+      <strong>Data Table, Tabs &amp; Inline Editing</strong> — Dynamic <code>ListRecords</code> tabs, search &amp; filters, inline <code>SelectColumn</code> and <code>ToggleColumn</code> mutations, semantic badges, footer summarisers, and numbered pagination.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/action-modal.png"><img src="docs/assets/action-modal.png" alt="Lazy Action Modal for Issuing Refunds" width="100%" /></a><br />
+      <strong>Lazy Action Modal</strong> — Focus-trapped modal schema hydrated on demand via <code>POST /{panel}/_action/mount</code> and executed via <code>/_action/submit</code> with live toast notifications.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/order-form.png"><img src="docs/assets/order-form.png" alt="Reactive Order Form with Live Evaluation and RichEditor" width="100%" /></a><br />
+      <strong>Reactive <code>Live()</code> Form</strong> — Multi-column <code>Section</code> layouts, <code>ToggleButtons</code>, <code>DatePicker</code>, <code>TagsInput</code>, WYSIWYG <code>RichEditor</code>, and server-side <code>Live()</code> evaluation dynamically revealing and populating <code>VAT Number</code>.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/order-view.png"><img src="docs/assets/order-view.png" alt="Order Infolist and Line Items Relation Manager" width="100%" /></a><br />
+      <strong>Infolist &amp; Relation Manager</strong> — Read-only <code>Order Summary</code> Infolist entries (copyable, badge, formatted currency, boolean icons), record sub-navigation, and an embedded <code>Line Items</code> <code>RelationManager</code> table.
+    </td>
+  </tr>
+</table>
 
 ---
 
