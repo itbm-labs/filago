@@ -117,6 +117,7 @@ type TenantSummary struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 // NavGroup groups related navigation items in the panel sidebar or top bar.
@@ -178,11 +179,12 @@ type RenderHookEntry struct {
 
 // SearchResult is a single Global Search (Cmd+K) hit returned by GET /{panel}/_search.
 type SearchResult struct {
-	Resource string             `json:"resource"`
-	Title    string             `json:"title"`
-	URL      string             `json:"url"`
-	Details  map[string]string  `json:"details,omitempty"`
-	Actions  []ActionDescriptor `json:"actions,omitempty"`
+	Resource      string             `json:"resource"`                 // Slug of the resource
+	ResourceLabel string             `json:"resource_label,omitempty"` // Name of the resource for the user
+	Title         string             `json:"title"`
+	URL           string             `json:"url"`
+	Details       map[string]string  `json:"details,omitempty"`
+	Actions       []ActionDescriptor `json:"actions,omitempty"`
 }
 
 // ResponsiveSpan specifies responsive grid column counts or spans (1-12).
@@ -287,7 +289,16 @@ type WizardValidateResponse struct {
 	Errors      map[string][]string `json:"errors,omitempty"`
 }
 
-// SchemaOptionsResponse is returned by GET /{panel}/_schema/options.
+// SchemaOptionsRequest is sent to POST /{panel}/_schema/options.
+type SchemaOptionsRequest struct {
+	WireVersion  string         `json:"wire_version"`
+	ContextToken string         `json:"context_token"`
+	Path         string         `json:"path"`
+	Search       string         `json:"search"`
+	State        map[string]any `json:"state,omitempty"`
+}
+
+// SchemaOptionsResponse is returned by POST /{panel}/_schema/options.
 type SchemaOptionsResponse struct {
 	WireVersion string         `json:"wire_version"`
 	Options     []SelectOption `json:"options"`
@@ -430,7 +441,7 @@ type TableGroup struct {
 // CellValue holds the raw and display-formatted representation of a single table cell.
 type CellValue struct {
 	Value            any            `json:"value"`
-	Formatted        string         `json:"formatted,omitempty"`
+	Formatted        string         `json:"formatted"` // Display text. Clients show an empty string as empty
 	BadgeColor       string         `json:"badge_color,omitempty"`
 	Icon             string         `json:"icon,omitempty"`
 	URL              string         `json:"url,omitempty"`
@@ -531,6 +542,7 @@ type ActionMountResponse struct {
 	WireVersion string         `json:"wire_version"`
 	Operation   string         `json:"operation"`
 	ActionToken string         `json:"action_token"`
+	OpensModal  bool           `json:"opens_modal"` // false: submit the action at once
 	Modal       ModalConfig    `json:"modal"`
 	Schema      *SchemaPayload `json:"schema,omitempty"`
 }
@@ -545,7 +557,7 @@ type ModalConfig struct {
 	SlideOver          bool               `json:"slide_over"`
 	StickyHeader       bool               `json:"sticky_header,omitempty"`
 	StickyFooter       bool               `json:"sticky_footer,omitempty"`
-	SubmitLabel        string             `json:"submit_label"`
+	SubmitLabel        string             `json:"submit_label"` // Empty when there is nothing to submit
 	SubmitColor        string             `json:"submit_color,omitempty"`
 	CancelLabel        string             `json:"cancel_label"`
 	CloseByClick       bool               `json:"close_by_click"`
@@ -623,6 +635,8 @@ type NotificationAction struct {
 	Color string `json:"color,omitempty"`
 	URL   string `json:"url,omitempty"`
 	Close bool   `json:"close,omitempty"`
+	// External makes the browser open the URL itself, for example to download a file.
+	External bool `json:"external,omitempty"`
 }
 
 // ResourceChangedEvent is published on the shared tenant Reverb channel for thin invalidation.
@@ -663,11 +677,13 @@ type WidgetPayload struct {
 	Heading      string         `json:"heading,omitempty"`
 	ColumnSpan   ResponsiveSpan `json:"column_span"`
 	Sort         int            `json:"sort"`
-	Defer        bool           `json:"defer,omitempty"`
+	Defer        bool           `json:"defer,omitempty"`   // The data is in the page prop "widget_<id>"
+	Loading      bool           `json:"loading,omitempty"` // The data comes after the page
 	LiveEvents   []string       `json:"live_events,omitempty"`
 	PollInterval string         `json:"poll_interval,omitempty"`
 	Component    string         `json:"component,omitempty"`
 	Data         any            `json:"data,omitempty"`
+	Failed       bool           `json:"failed,omitempty"` // The data could not be loaded
 }
 
 // StatItem represents one KPI card in a StatsOverviewWidget.
