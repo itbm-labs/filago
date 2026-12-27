@@ -1,0 +1,17 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago/table"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+
+// Build{{.TypeName}} constructs an immutable standalone Table Blueprint.
+func Build{{.TypeName}}() *table.Blueprint {
+	return table.NewBuilder[{{.ModelName}}]("{{.Key}}").
+		Columns(
+			table.TextColumn("id").Label("ID").Sortable(),
+			table.TextColumn("name").Label("Name").Sortable().Searchable(),
+		).
+		Build()
+}

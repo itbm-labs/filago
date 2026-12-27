@@ -1,0 +1,12 @@
+package {{.Package}}
+
+import "github.com/itbm-labs/filago"
+
+// {{.TypeName}} groups related Resources and Pages under /{{.Slug}}.
+func {{.TypeName}}() filago.Cluster {
+	return filago.Cluster{
+		Slug:  "{{.Slug}}",
+		Title: {{printf "%q" .Title}},
+		Icon:  "heroicon-o-squares-2x2",
+	}
+}

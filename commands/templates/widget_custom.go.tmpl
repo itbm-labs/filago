@@ -1,0 +1,14 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/itbm-labs/filago/widget"
+)
+
+// New{{.TypeName}} builds the {{.Key}} custom widget.
+func New{{.TypeName}}() *widget.CustomWidget {
+	return widget.NewCustom("{{.Key}}", {{printf "%q" .Title}}, func(_ context.Context, _ map[string]any) (any, error) {
+		return map[string]any{}, nil
+	})
+}

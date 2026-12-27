@@ -18,7 +18,7 @@ type PruneTmpUploadsCommand struct {
 
 func (*PruneTmpUploadsCommand) Name() string { return "filago:prune-tmp-uploads" }
 func (*PruneTmpUploadsCommand) Description() string {
-	return "Delete abandoned temporary staged uploads from filago-tmp/"
+	return "Delete the uploads in filago-tmp/ that no form saved"
 }
 
 func (cmd *PruneTmpUploadsCommand) Flags(fs *flag.FlagSet) {
@@ -26,10 +26,6 @@ func (cmd *PruneTmpUploadsCommand) Flags(fs *flag.FlagSet) {
 }
 
 func (cmd *PruneTmpUploadsCommand) Run(ctx context.Context, c *console.Console) error {
-	if cmd.olderThan <= 0 {
-		cmd.olderThan = 24 * time.Hour
-	}
-
 	totalPruned := 0
 	for _, stager := range cmd.Stagers {
 		pruner, ok := stager.(schema.UploadPruner)

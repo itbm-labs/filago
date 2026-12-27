@@ -1,0 +1,56 @@
+package {{.Package}}
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"strconv"
+	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+)
+
+// {{.Name}} is a user in the users table who can sign in to a Filago panel.
+type {{.Name}} struct {
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Email           string     `json:"email"`
+	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+	Password        string     `json:"-"`
+	RememberToken   *string    `json:"-"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+func ({{.Name}}) TableName() string             { return "users" }
+func (u {{.Name}}) FilagoID() string            { return strconv.FormatInt(u.ID, 10) }
+func (u {{.Name}}) FilagoName() string          { return u.Name }
+func (u {{.Name}}) FilagoAvatarURL() *string    { return nil }
+
+// CanAccessPanel reports whether the user can open the panel. Limit it before you deploy,
+// because it lets each user in the users table open the panel.
+func (u {{.Name}}) CanAccessPanel(_ context.Context, panelID string) bool { return true }
+
+// Seed{{.Name}} saves a first user and returns it with its password. It makes a random password
+// when password is empty.
+func Seed{{.Name}}(ctx context.Context, password string) (*{{.Name}}, string, error) {
+	if password == "" {
+		password = rand.Text()
+	}
+	hashed, err := hash.Make(ctx, password)
+	if err != nil {
+		return nil, "", fmt.Errorf("hash password: %w", err)
+	}
+	user := &{{.Name}}{
+		Name:            {{printf "%q" .UserName}},
+		Email:           {{printf "%q" .UserEmail}},
+		EmailVerifiedAt: new(date.Now(ctx)),
+		Password:        hashed,
+	}
+	if err := model.Create(ctx, user); err != nil {
+		return nil, "", fmt.Errorf("save user: %w", err)
+	}
+	return user, password, nil
+}

@@ -1,0 +1,18 @@
+package {{.Package}}
+
+import (
+	"context"
+	"io"
+
+	"github.com/itbm-labs/filago/action"
+	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/wire"
+)
+
+// Export{{.Name}} streams the records that match spec from repo to w as CSV.
+func Export{{.Name}}[T any](ctx context.Context, repo data.Repository[T], spec data.QuerySpec, w io.Writer, reporter action.ProgressReporter) (wire.JobProgressEvent, error) {
+	cols := []action.ExportColumn[T]{
+		{Key: "id", Label: "ID"},
+	}
+	return action.ExportCSV(ctx, "", {{printf "%q" .Title}}, repo, spec, cols, w, reporter)
+}

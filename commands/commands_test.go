@@ -2,6 +2,7 @@ package commands_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,6 +97,14 @@ func TestGeneratorsUseFlagsAndNames(t *testing.T) {
 			"make:filago-relation --child=Tag OrderTags", "order_tags_relation.go",
 			[]string{"NewOrderTagsRelationManager[Parent any](repo data.Repository[Tag]"},
 		},
+		{
+			"make:filago-resource --model=models.Order --module=shop Order", "order_resource.go",
+			[]string{`"shop/models"`, "filago.BaseResource[models.Order]"},
+		},
+		{
+			"make:filago-table --model=domain/sales.Order --module=shop Orders", "orders_table.go",
+			[]string{`"shop/domain/sales"`, "table.NewBuilder[sales.Order]"},
+		},
 		{`make:filago-user --name='Sam "Q" Lee' Owner`, "owner.go", []string{`"Sam \"Q\" Lee"`}},
 	}
 	for _, tc := range cases {
@@ -112,5 +121,82 @@ func TestGeneratorsUseFlagsAndNames(t *testing.T) {
 		}
 	}
 
+	// Without --module, the generator reads go.mod in the working directory.
+	t.Chdir(dir)
+	client.Command("make:filago-form --dir=" + dir + " --model=models.Invoice Invoice").AssertFailed()
+	if err := os.WriteFile("go.mod", []byte("module example.com/billing\n\ngo 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client.Command("make:filago-form --dir=" + dir + " --model=models.Invoice Invoice").AssertSuccessful()
+	form, err := os.ReadFile("invoice_form.go")
+	if err != nil || !strings.Contains(string(form), `"example.com/billing/models"`) {
+		t.Fatalf("expected the module of go.mod in the import, got err=%v:\n%s", err, form)
+	}
+
 	client.Command("make:filago-widget --dir=" + dir + " --type=chrat Revenue").AssertFailed()
+}
+
+// TestGeneratedCodeCompiles builds one file of each generator in an application that uses
+// Filago.
+func TestGeneratedCodeCompiles(t *testing.T) {
+	repository, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := t.TempDir()
+	goMod, err := os.ReadFile("../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := strings.Replace(string(goMod), "module github.com/itbm-labs/filago\n", "module example.com/app\n", 1) +
+		"\nrequire github.com/itbm-labs/filago v0.0.0\n\nreplace github.com/itbm-labs/filago => " + repository + "\n"
+	goSum, err := os.ReadFile("../go.sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"go.mod":          module,
+		"go.sum":          string(goSum),
+		"models/order.go": "package models\n\ntype Order struct{ ID int64 }\n\ntype Item struct{ ID int64 }\n",
+	} {
+		path := filepath.Join(app, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(app)
+
+	client := laraveltest.New(t, laravel.Options{Config: laraveltest.Config(), Commands: commands.All()})
+	for _, line := range []string{
+		"make:filago-panel admin",
+		"make:filago-panel --user=users.AdminUser support-desk",
+		"make:filago-resource Invoice",
+		"make:filago-resource --model=models.Order --cluster=sales Order",
+		"make:filago-page Billing",
+		"make:filago-page --cluster=sales Targets",
+		"make:filago-widget RevenueStats",
+		"make:filago-widget --type=chart Orders",
+		"make:filago-widget --type=custom Map",
+		"make:filago-relation OrderTags",
+		"make:filago-relation --parent=models.Order --child=models.Item OrderItems",
+		"make:filago-cluster Sales",
+		"make:filago-exporter Order",
+		"make:filago-importer OrderImporter",
+		"make:filago-plugin AuditLog",
+		"make:filago-user",
+		"make:filago-form Contact",
+		"make:filago-form --model=models.Order Order",
+		"make:filago-table --model=models.Order Orders",
+		"make:filago-infolist --model=models.Order Order",
+	} {
+		client.Command(line).AssertSuccessful()
+	}
+	build := exec.CommandContext(t.Context(), "go", "vet", "-mod=mod", "./...")
+	build.Env = append(os.Environ(), "GOFLAGS=", "GOPROXY=off")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Errorf("the generated code does not compile: %v\n%s", err, output)
+	}
 }
