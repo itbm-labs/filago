@@ -44,6 +44,7 @@ export function ordersTable(overrides: Partial<TablePayload> = {}): TablePayload
       },
     ],
     pagination: { mode: 'offset', page: 1, per_page: 25, total: 1 },
+    reorderable: { enabled: false },
     ...overrides,
   } as TablePayload;
 }

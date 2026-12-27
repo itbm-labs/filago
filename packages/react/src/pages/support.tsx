@@ -1,43 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  FilagoRequestError,
   createFilagoEndpoints,
   csrfHeaders,
   deleteStagedUpload,
-  extractErrorMessage,
   safeParseJson,
   sendJson,
   stageUpload,
   type Notification,
   type SharedProps,
 } from '@filago/core';
+import { createTranslate, errorText, type Translate } from '../i18n.js';
 import type { SchemaRendererProps } from '../schema/SchemaRenderer.js';
 import { useFilagoRouter } from '../registry.js';
 
 export function buildUpdatedUrl(
   updates: Record<string, string | null | undefined>,
-  resetPage = true,
 ): string | null {
   if (typeof window === 'undefined') return null;
   const url = new URL(window.location.href);
-  if (resetPage) {
-    url.searchParams.delete('page');
-    url.searchParams.delete('cursor');
-  }
   for (const [key, value] of Object.entries(updates)) {
     if (value === null || value === undefined) url.searchParams.delete(key);
     else url.searchParams.set(key, value);
   }
   return `${url.pathname}${url.search}${url.hash}`;
-}
-
-/** Guesses the singular of an English page title, for example "Companies" → "Company". */
-export function singularizeTitle(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) return 'Record';
-  if (/.ies$/i.test(trimmed)) return `${trimmed.slice(0, -3)}y`;
-  if (/(ss|x|zz|ch|sh|[^aeo]us)es$/i.test(trimmed)) return trimmed.slice(0, -2);
-  if (/.[^sui]s$/i.test(trimmed)) return trimmed.slice(0, -1);
-  return trimmed;
 }
 
 export function makeToast(
@@ -60,7 +46,7 @@ export interface PageResponseBody {
   message?: string;
   redirect_url?: string;
   key?: string;
-  slug?: string;
+  state?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -81,17 +67,19 @@ export async function requestJson(
   return { res, body: await safeParseJson<PageResponseBody>(res) };
 }
 
-/** Message for a failed page request: a field error, the server error, or the status. */
-export function failureMessage(res: Response, body: PageResponseBody, prefix: string): string {
+/** Text for a failed page request: a field error, or the message for the response. */
+export function failureMessage(t: Translate, res: Response, body: PageResponseBody): string {
   const fieldError = Object.values(body.errors ?? {}).flat()[0];
-  if (fieldError) return fieldError;
-  const message = extractErrorMessage(body, res.status);
-  return message === `HTTP ${res.status}` ? `${prefix} (${message})` : message;
+  return fieldError || errorText(t, new FilagoRequestError('', body, res.status));
 }
 
-/** The shared props, router, endpoints, uploads, and notifications of a panel page. */
+/** The translations, shared props, router, endpoints, uploads, and notifications of a panel page. */
 export function usePanelPage(filago: SharedProps, initialNotifications: Notification[] = []) {
   const router = useFilagoRouter();
+  const t = useMemo(
+    () => createTranslate(filago.panel.translations),
+    [filago.panel.translations],
+  );
   const [notifications, setNotifications] = useState(initialNotifications);
   const endpoints = useMemo(
     () => createFilagoEndpoints(filago.panel, filago.auth),
@@ -100,25 +88,38 @@ export function usePanelPage(filago: SharedProps, initialNotifications: Notifica
   const notify = useCallback((notification: Notification) => {
     setNotifications((prev) => [...prev, notification]);
   }, []);
+  const [pendingUploads, setPendingUploads] = useState(0);
   const uploads = useMemo<
     Pick<SchemaRendererProps, 'onUpload' | 'onDeleteUpload' | 'uploadPreviewBaseUrl'>
   >(
     () => ({
-      onUpload: (file, onProgress) =>
-        stageUpload({
+      onUpload: (file, onProgress) => {
+        setPendingUploads((count) => count + 1);
+        return stageUpload({
           url: endpoints.uploadsStage,
           file,
           filename: file.name,
           headers: csrfHeaders(),
           onProgress,
-        }),
+        }).finally(() => setPendingUploads((count) => count - 1));
+      },
       onDeleteUpload: (token) =>
         deleteStagedUpload({ url: endpoints.uploadsDelete, token, headers: csrfHeaders() }),
       uploadPreviewBaseUrl: endpoints.uploadsPreview,
     }),
     [endpoints],
   );
-  return { filago, router, endpoints, uploads, notifications, notify };
+  return {
+    t,
+    filago,
+    router,
+    endpoints,
+    uploads,
+    /** True while a file uploads. A form must not submit then, because the file is missing. */
+    uploading: pendingUploads > 0,
+    notifications,
+    notify,
+  };
 }
 
 export type PanelPage = ReturnType<typeof usePanelPage>;

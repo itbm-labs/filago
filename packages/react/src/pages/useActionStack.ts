@@ -10,6 +10,7 @@ import {
 } from '@filago/core';
 import type { ActionModalStackProps } from '../action/ActionModalStack.js';
 import type { TableActionClickOptions } from '../table/TableRenderer.js';
+import { errorText } from '../i18n.js';
 import { makeToast, type PanelPage } from './support.js';
 
 export interface ActionStackOptions {
@@ -19,7 +20,8 @@ export interface ActionStackOptions {
   tableQuery?: TableQueryState;
   /** Actions with key_bindings that work while no modal is open. */
   keyBindingActions?: ActionDescriptor[];
-  /** Receives an error to show in the page, or '' to clear it. The default is a toast. */
+  /** Receives an error to show in the page, or '' to clear it. The default is a toast. An
+   * error of an open modal shows in the modal. */
   onErrorChange?: (message: string) => void;
   /** Receives the outcome after a submit, before a redirect or a download starts. */
   onSettled?: (outcome: ActionOutcome, stackIsEmpty: boolean) => void;
@@ -27,12 +29,14 @@ export interface ActionStackOptions {
 
 /** Connects a page or table to the lazy action modals of the server. */
 export function useActionStack(
-  { filago, router, endpoints, uploads, notify }: PanelPage,
+  { t, router, endpoints, uploads, uploading, notify }: PanelPage,
   { contextToken, tableQuery, keyBindingActions = [], onErrorChange, onSettled }: ActionStackOptions,
 ) {
   const [layers, setLayers] = useState<readonly ActiveModalLayer[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const mountingRef = useRef(false);
+  const [modalError, setModalError] = useState('');
+  const busyRef = useRef(false);
+  const onSuccessRef = useRef<(() => void) | undefined>(undefined);
   const client = useMemo(
     () =>
       new ActionStackClient({
@@ -44,90 +48,104 @@ export function useActionStack(
   );
 
   const syncLayers = () => setLayers([...client.stack]);
-  const reportError = (err: unknown) => {
-    const message = (err as Error).message || 'The action failed.';
-    if (onErrorChange) onErrorChange(message);
+  /** Shows an error in the open modal, or else in the page. */
+  const reportError = (message: string) => {
+    if (client.current?.opensModal) setModalError(message);
+    else if (onErrorChange) onErrorChange(message);
     else notify(makeToast(message, 'danger'));
   };
 
   /**
-   * Mounts an action on top of the open modals. It resolves to false when the mount fails,
-   * or when another one is still in progress, for example after a double click.
+   * Starts an action on top of the open modals: it opens the modal, or runs the action when
+   * it has none. A click while another action starts, such as a double click, does nothing.
    */
-  const mount = async (frame: MountFrame, bulkRecordKeys?: string[], selectAll?: boolean) => {
-    if (!contextToken || mountingRef.current) return false;
-    mountingRef.current = true;
+  const push = async (frame: MountFrame, bulkRecordKeys?: string[], selectAll?: boolean) => {
+    if (!contextToken || busyRef.current) return;
+    busyRef.current = true;
     onErrorChange?.('');
+    setModalError('');
     try {
-      await client.mount({ contextToken, frame, bulkRecordKeys, selectAll, tableQuery });
-      return true;
+      const layer = await client.mount({
+        contextToken,
+        frame,
+        bulkRecordKeys,
+        selectAll,
+        tableQuery,
+      });
+      if (layer.opensModal) syncLayers();
     } catch (err) {
-      reportError(err);
-      return false;
+      reportError(errorText(t, err));
+      return;
     } finally {
-      mountingRef.current = false;
+      busyRef.current = false;
     }
+    if (client.current && !client.current.opensModal) await submit();
   };
 
-  const push = async (frame: MountFrame) => {
-    await mount(frame);
-    syncLayers();
-  };
-
-  /** Closes all modals, then opens a new one. */
+  /** Closes all modals, then starts an action. */
   const open = async (
     frame: MountFrame,
     bulkRecordKeys?: string[],
     options?: TableActionClickOptions,
   ) => {
-    if (mountingRef.current) return;
+    if (busyRef.current) return;
     client.clear();
-    await mount(frame, bulkRecordKeys, options?.selectAll);
     syncLayers();
+    onSuccessRef.current = options?.onSuccess;
+    await push(frame, bulkRecordKeys, options?.selectAll);
   };
 
-  /** Runs an action that has no modal: it mounts and submits in one step. */
-  const run = async (
-    frame: MountFrame,
-    bulkRecordKeys?: string[],
-    options?: TableActionClickOptions,
-  ) => {
-    if (mountingRef.current || submitting) return;
-    client.clear();
-    if (await mount(frame, bulkRecordKeys, options?.selectAll)) await submit();
-  };
-
-  /** Visits the URL of an action, opens its modal, or runs it. */
+  /** Visits the URL of an action, or starts it. */
   const trigger = (
     action: ActionDescriptor,
     frame: MountFrame = { action: action.name },
     bulkRecordKeys?: string[],
     options?: TableActionClickOptions,
   ) => {
-    if (action.opens_modal) void open(frame, bulkRecordKeys, options);
-    else if (action.url) router.visit(action.url);
-    else void run(frame, bulkRecordKeys, options);
+    if (action.url && !action.opens_modal) router.visit(action.url);
+    else void open(frame, bulkRecordKeys, options);
   };
 
   const submit = async (state?: Record<string, unknown>) => {
+    if (busyRef.current || uploading) return;
+    busyRef.current = true;
     onErrorChange?.('');
+    setModalError('');
     setSubmitting(true);
+    let next: MountFrame | undefined;
     try {
-      const { outcome } = await client.submit(state);
-      syncLayers();
+      const { outcome, errors } = await client.submit(state);
       for (const notification of outcome.notifications ?? []) notify(notification);
-      onSettled?.(outcome, client.stack.length === 0);
+      if (outcome.type === 'halt') {
+        // Without a modal, the action cannot stay open to show its errors.
+        if (client.current && !client.current.opensModal) {
+          client.pop();
+          const messages = Object.values(errors ?? {}).flat();
+          if (messages.length > 0) reportError(messages.join(' '));
+        }
+        return;
+      }
+      if (outcome.type === 'push_modal') {
+        if (client.current && !client.current.opensModal) client.pop();
+        next = outcome.push_frame;
+        return;
+      }
+      const stackIsEmpty = client.stack.length === 0;
+      onSettled?.(outcome, stackIsEmpty);
+      if (stackIsEmpty) onSuccessRef.current?.();
       if (outcome.type === 'redirect' && outcome.redirect_url) {
         router.visit(outcome.redirect_url);
       } else if (outcome.type === 'download' && outcome.download_url) {
         window.location.assign(outcome.download_url);
-      } else if (outcome.type === 'push_modal' && outcome.push_frame) {
-        await push(outcome.push_frame);
       }
     } catch (err) {
-      reportError(err);
+      if (client.current && !client.current.opensModal) client.pop();
+      reportError(errorText(t, err));
     } finally {
+      syncLayers();
       setSubmitting(false);
+      busyRef.current = false;
+      if (next) void push(next);
     }
   };
 
@@ -135,7 +153,8 @@ export function useActionStack(
     ...uploads,
     layers,
     submitting,
-    translations: filago.panel.translations,
+    uploading,
+    error: modalError,
     evaluateUrl: endpoints.schemaEvaluate,
     optionsUrl: endpoints.schemaOptions,
     validateStepUrl: endpoints.schemaValidateStep,
@@ -144,7 +163,10 @@ export function useActionStack(
       .filter((action) => action.key_bindings?.length)
       .map((action) => ({ action, onTrigger: () => trigger(action) })),
     onCloseTop: () => {
+      // An action that starts now belongs on top of the modal that is open.
+      if (busyRef.current) return;
       client.pop();
+      setModalError('');
       syncLayers();
     },
     onSubmitTop: submit,

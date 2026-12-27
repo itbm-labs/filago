@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { ColorPalette, ResponsiveSpan } from '@filago/core';
+import type { ColorPalette } from '@filago/core';
 import { isSafeUrl } from './sanitize.js';
 
 interface TailwindScale {
@@ -342,67 +342,13 @@ export function parsePollIntervalMs(interval?: string): number | null {
   return Math.max(1000, Math.round(ms));
 }
 
-function positiveSpan(value: number | undefined): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
-  return Math.round(value);
-}
-
-/** Picks the span for a large screen, or the nearest breakpoint that is set. */
-function effectiveSpan(span: ResponsiveSpan): number | undefined {
-  return (
-    positiveSpan(span.lg) ??
-    positiveSpan(span.md) ??
-    positiveSpan(span.sm) ??
-    positiveSpan(span.default) ??
-    positiveSpan(span.xl)
-  );
-}
-
-/**
- * Resolves the effective positive column/grid count from a ResponsiveSpan,
- * ignoring zero values emitted by Go encoding/json/v2 for unset breakpoints.
- */
-export function resolveResponsiveCount(span?: ResponsiveSpan, fallback = 1): number {
-  return Math.max(1, (span && effectiveSpan(span)) ?? fallback);
-}
-
-export function clampSpan(value: number | undefined, max = 12): number | undefined {
-  const pos = positiveSpan(value);
-  return pos === undefined ? undefined : Math.min(Math.max(1, max), pos);
-}
-
-/**
- * Computes responsive grid-column span styling from wire.ResponsiveSpan, clamping 1..12
- * (or spanning full width `1 / -1` when requested span meets or exceeds parentColumns).
- */
-export function resolveColumnSpanStyle(
-  span?: ResponsiveSpan,
-  parentColumns?: number,
-): React.CSSProperties {
-  const effective = span && effectiveSpan(span);
-  if (!effective) return {};
-  const maxCols = parentColumns && parentColumns > 0 ? Math.min(12, parentColumns) : 12;
-  const gridColumn = (value: number) =>
-    value >= maxCols ? '1 / -1' : `span ${value} / span ${value}`;
-
-  const style: Record<string, string> = {
-    gridColumn: gridColumn(effective),
-    '--fg-span-default': gridColumn(positiveSpan(span.default) ?? effective),
-  };
-  for (const breakpoint of ['sm', 'md', 'lg', 'xl'] as const) {
-    const value = positiveSpan(span[breakpoint]);
-    if (value) style[`--fg-span-${breakpoint}`] = gridColumn(value);
-  }
-  return style as React.CSSProperties;
-}
-
 export function semanticColorText(color?: string): string | undefined {
   if (!color) return undefined;
   switch (color) {
     case 'primary':
       return 'var(--fg-primary-600)';
     case 'danger':
-      return 'var(--fg-danger-600)';
+      return 'var(--fg-danger-text)';
     case 'success':
       return 'var(--fg-success-600)';
     case 'warning':
@@ -475,22 +421,12 @@ export function applyInputMask(raw: string, mask: string, decimals = 2): string 
     } else if (m === '*') {
       out += cleanChars[ci++];
     } else {
+      // The text already has this character when the mask was applied before.
+      if (cleanChars[ci] === m) ci++;
       out += m;
     }
   }
   return out;
-}
-
-/**
- * Looks up a localized UI string from PanelConfig.translations, falling back to fallback.
- */
-export function translateUI(
-  translations: Record<string, string> | undefined,
-  key: string,
-  fallback: string,
-): string {
-  const val = translations?.[key];
-  return typeof val === 'string' && val.length > 0 ? val : fallback;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -536,12 +472,22 @@ export function renderSafeMarkdown(markdown: string): string {
   const out: string[] = [];
   let inCode = false;
   let inList: 'ul' | 'ol' | null = null;
+  // Lines that follow each other are one paragraph or quote.
+  let text: { tag: 'p' | 'blockquote'; lines: string[] } | null = null;
 
-  const closeList = () => {
-    if (inList) {
-      out.push(`</${inList}>`);
-      inList = null;
+  /** Ends the list, paragraph, or quote that is open. */
+  const closeBlock = () => {
+    if (inList) out.push(`</${inList}>`);
+    if (text) out.push(`<${text.tag}>${inline(text.lines.join('\n'))}</${text.tag}>`);
+    inList = null;
+    text = null;
+  };
+  const addText = (tag: 'p' | 'blockquote', line: string) => {
+    if (text?.tag !== tag) {
+      closeBlock();
+      text = { tag, lines: [] };
     }
+    text.lines.push(line);
   };
 
   const inline = (raw: string): string => {
@@ -565,7 +511,7 @@ export function renderSafeMarkdown(markdown: string): string {
 
   for (const line of lines) {
     if (line.trimStart().startsWith('```')) {
-      closeList();
+      closeBlock();
       if (!inCode) {
         inCode = true;
         out.push('<pre><code>');
@@ -582,7 +528,7 @@ export function renderSafeMarkdown(markdown: string): string {
 
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
-      closeList();
+      closeBlock();
       const lvl = heading[1].length;
       out.push(`<h${lvl}>${inline(heading[2])}</h${lvl}>`);
       continue;
@@ -590,15 +536,14 @@ export function renderSafeMarkdown(markdown: string): string {
 
     const quote = /^>\s?(.*)$/.exec(line);
     if (quote) {
-      closeList();
-      out.push(`<blockquote>${inline(quote[1])}</blockquote>`);
+      addText('blockquote', quote[1]);
       continue;
     }
 
     const ul = /^\s*[-*+]\s+(.*)$/.exec(line);
     if (ul) {
       if (inList !== 'ul') {
-        closeList();
+        closeBlock();
         inList = 'ul';
         out.push('<ul>');
       }
@@ -609,7 +554,7 @@ export function renderSafeMarkdown(markdown: string): string {
     const ol = /^\s*\d+\.\s+(.*)$/.exec(line);
     if (ol) {
       if (inList !== 'ol') {
-        closeList();
+        closeBlock();
         inList = 'ol';
         out.push('<ol>');
       }
@@ -618,15 +563,14 @@ export function renderSafeMarkdown(markdown: string): string {
     }
 
     if (!line.trim()) {
-      closeList();
+      closeBlock();
       continue;
     }
 
-    closeList();
-    out.push(`<p>${inline(line)}</p>`);
+    addText('p', line);
   }
 
-  closeList();
+  closeBlock();
   if (inCode) out.push('</code></pre>');
   return out.join('');
 }

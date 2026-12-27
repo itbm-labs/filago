@@ -7,7 +7,6 @@ import React, { useState } from 'react';
 const { act, render, screen, cleanup, fireEvent, waitFor } = await import('@testing-library/react');
 const {
   ActionModalStack,
-  FileUploadField,
   FilagoProvider,
   ProfilePage,
   QueryBuilderInput,
@@ -18,13 +17,12 @@ const {
   TableRenderer,
   createFilagoReactApp,
   formatDateDisplay,
-  makeItemKey,
   matchesKeyBinding,
   renderSafeMarkdown,
   sanitizeHtml,
 } = await import('../src/index.js');
 const { removeFilter } = await import('../src/pages/tableState.js');
-const { singularizeTitle } = await import('../src/pages/support.js');
+const { makeItemKey } = await import('../src/schema/collections.js');
 const { ordersTable, schemaNode, sharedProps } = await import('./fixtures.js');
 
 type SchemaNode = import('@filago/core').SchemaNode;
@@ -87,7 +85,7 @@ describe('repeater and builder fields', () => {
       />,
     );
     assert.deepEqual(inputValues(), ['first', 'second']);
-    fireEvent.click(screen.getAllByLabelText('Move item down')[0]);
+    fireEvent.click(screen.getAllByLabelText('Move down')[0]);
     assert.deepEqual(inputValues(), ['second', 'first']);
     assert.deepEqual(state, { items: { a: { name: 'second' }, b: { name: 'first' } } });
   });
@@ -96,7 +94,7 @@ describe('repeater and builder fields', () => {
     withApp(
       <StatefulSchema nodes={[repeater]} initial={{ items: { zz: { name: 'only' } } }} />,
     );
-    fireEvent.click(screen.getByLabelText('Clone item'));
+    fireEvent.click(screen.getByLabelText('Clone'));
     fireEvent.click(screen.getByText('Add item'));
     assert.deepEqual(inputValues(), ['only', 'only', '']);
 
@@ -145,7 +143,7 @@ describe('repeater and builder fields', () => {
         }}
       />,
     );
-    fireEvent.click(screen.getAllByLabelText('Move block down')[0]);
+    fireEvent.click(screen.getAllByLabelText('Move down')[0]);
     assert.deepEqual(inputValues(), ['Ada', 'Hello']);
     assert.ok(screen.getByLabelText('Author'));
   });
@@ -182,15 +180,17 @@ describe('form schema', () => {
   });
 
   it('keeps the uploads that succeeded when a later file fails', async () => {
-    let value: unknown;
+    let state: State = {};
     withApp(
-      <FileUploadField
-        node={schemaNode({ id: 'files', kind: 'file_upload', path: 'files', props: { multiple: true } })}
-        value={[]}
-        onChange={(next: unknown) => (value = next)}
+      <StatefulSchema
+        nodes={[
+          schemaNode({ id: 'files', kind: 'file_upload', path: 'files', props: { multiple: true } }),
+        ]}
+        initial={{ files: ['old.txt'] }}
+        onState={(next) => (state = next)}
         onUpload={async (file: File) => {
           if (file.name === 'bad.txt') throw new Error('The file is too large.');
-          return { token: `tok_${file.name}`, meta: { name: file.name, size_bytes: 1, mime: 'text/plain' } };
+          return { token: `up_${file.name}`, meta: { name: file.name, size_bytes: 1, mime: 'text/plain' } };
         }}
       />,
     );
@@ -200,7 +200,7 @@ describe('form schema', () => {
       target: { files: [new File(['a'], 'ok.txt'), new File(['b'], 'bad.txt')] },
     });
     await waitFor(() => assert.ok(screen.getByText(/too large/)));
-    assert.match(JSON.stringify(value), /tok_ok\.txt/);
+    assert.deepEqual(state, { files: ['old.txt', 'up_ok.txt'] });
   });
 
   it('keeps a comma while the user types a list in the query builder', () => {
@@ -218,7 +218,7 @@ describe('form schema', () => {
       );
     }
     withApp(<Harness />);
-    const input = screen.getByLabelText('Comma-separated values') as HTMLInputElement;
+    const input = screen.getByLabelText('Values, with a comma between them') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'a,' } });
     assert.equal(input.value, 'a,');
     fireEvent.change(input, { target: { value: 'a, b' } });
@@ -241,7 +241,7 @@ describe('tables', () => {
         }}
       />,
     );
-    const input = screen.getByLabelText('Order for ord_1') as HTMLInputElement;
+    const input = screen.getByLabelText('Order of ord_1') as HTMLInputElement;
     input.focus();
     fireEvent.change(input, { target: { value: 'INV-2' } });
     return { commits, input };
@@ -317,7 +317,13 @@ describe('tables', () => {
 });
 
 describe('actions', () => {
-  const modal = { heading: 'Export orders', width: 'md', slide_over: false, a11y_role: 'dialog' };
+  const modal = {
+    heading: 'Export orders',
+    width: 'md',
+    slide_over: false,
+    submit_label: 'Submit',
+    a11y_role: 'dialog',
+  };
 
   function indexWithAction(opensModal: boolean) {
     return (
@@ -332,10 +338,10 @@ describe('actions', () => {
   }
 
   /** Answers a mount and a submit, and records the requests. */
-  function mockActionServer(outcome: Record<string, unknown>) {
+  function mockActionServer(outcome: Record<string, unknown>, opensModal = true) {
     return mockFetch(({ url }) => ({
       body: url.includes('/_action/mount')
-        ? { operation: 'export', action_token: 'tok_1', modal }
+        ? { operation: 'export', action_token: 'tok_1', modal, opens_modal: opensModal }
         : { outcome },
     }));
   }
@@ -354,7 +360,7 @@ describe('actions', () => {
   });
 
   it('runs an action that has no modal with one click', async () => {
-    const { calls: requests, restore } = mockActionServer({ type: 'reload' });
+    const { calls: requests, restore } = mockActionServer({ type: 'reload' }, false);
     try {
       const { calls } = withApp(indexWithAction(false));
       fireEvent.click(screen.getByText('Export'));
@@ -391,11 +397,13 @@ describe('actions', () => {
         ],
       },
     });
+    const patches: { state_patch?: unknown }[] = [];
     const stack = (item: ReturnType<typeof layer>) => (
       <ActionModalStack
         layers={[item] as never}
         onCloseTop={() => {}}
         onSubmitTop={() => {}}
+        onLayerPatch={(_index, patch) => patches.push(patch)}
         evaluateUrl="/admin/_schema/evaluate"
       />
     );
@@ -407,6 +415,7 @@ describe('actions', () => {
         answer(new Response(JSON.stringify({ revision: 2, state_patch: { name: 'WRONG' } })));
         await new Promise((resolve) => setTimeout(resolve, 10));
       });
+      assert.ok(!patches.some((patch) => patch.state_patch));
       assert.equal((screen.getByLabelText('Name') as HTMLInputElement).value, 'B');
     } finally {
       globalThis.fetch = originalFetch;
@@ -448,29 +457,13 @@ describe('pages', () => {
     }));
     try {
       withApp(<ProfilePage filago={sharedProps()} />);
-      fireEvent.submit(screen.getByText('Update password').closest('form')!);
+      fireEvent.submit(screen.getByRole('button', { name: 'Update password' }).closest('form')!);
       await waitFor(() => assert.ok(screen.getByText('The password is incorrect.')));
     } finally {
       restore();
     }
   });
 
-  it('guesses a singular title', () => {
-    const expected = {
-      Orders: 'Order',
-      Companies: 'Company',
-      Expenses: 'Expense',
-      Courses: 'Course',
-      Warehouses: 'Warehouse',
-      Statuses: 'Status',
-      Addresses: 'Address',
-      Boxes: 'Box',
-      Status: 'Status',
-    };
-    for (const [plural, singular] of Object.entries(expected)) {
-      assert.equal(singularizeTitle(plural), singular);
-    }
-  });
 });
 
 describe('text helpers', () => {
@@ -528,5 +521,46 @@ describe('text helpers', () => {
     assert.equal(matchesKeyBinding(event(document.body, { key: 'n' }), 'n'), true);
     assert.equal(matchesKeyBinding(event(input, { key: 's', ctrlKey: true }), 'mod+s'), true);
     assert.equal(matchesKeyBinding(event(document.body, { key: 'k', ctrlKey: true }), 'k'), false);
+  });
+});
+
+describe('links and cell values from record data', () => {
+  it('shows a script URL as text in a cell and in an entry', () => {
+    const table = ordersTable({
+      rows: [
+        {
+          key: 'ord_1',
+          cells: { number: { value: 'INV-1', formatted: 'INV-1', url: 'javascript:alert(1)' } },
+          actions: [{ name: 'go', label: 'Go', url: 'java\nscript:alert(1)', opens_modal: false }],
+        },
+      ],
+    } as Partial<import('@filago/core').TablePayload>);
+    const { container } = withApp(
+      <>
+        <TableRenderer table={table} />
+        <SchemaRenderer
+          nodes={[
+            schemaNode({
+              id: 'site',
+              kind: 'text_entry',
+              path: 'site',
+              props: { formatted: 'Site', url: 'JavaScript:alert(1)' },
+            }),
+          ]}
+          state={{}}
+        />
+      </>,
+    );
+    assert.ok(screen.getByText('INV-1'));
+    assert.ok(screen.getByText('Site'));
+    assert.equal(container.querySelectorAll('a').length, 0);
+  });
+
+  it('does not show the raw value when the formatted value is empty', () => {
+    const table = ordersTable({
+      rows: [{ key: 'ord_1', cells: { number: { value: 'secret', formatted: '' } }, actions: [] }],
+    });
+    withApp(<TableRenderer table={table} />);
+    assert.ok(!screen.queryByText('secret'));
   });
 });

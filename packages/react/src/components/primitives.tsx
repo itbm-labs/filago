@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import type { Notification } from '@filago/core';
+import React, { useEffect, useState } from 'react';
+import { isSafeLink, type Notification } from '@filago/core';
 import { FilagoIcon } from './Icon.js';
+import { useTranslate } from '../i18n.js';
 import { copyTextToClipboard } from '../utils/helpers.js';
 
 export function Badge({
@@ -28,7 +29,8 @@ export function isPlainLeftClick(event: React.MouseEvent): boolean {
 
 /**
  * A link that calls onVisit for a plain click. Other clicks keep the browser behaviour,
- * for example Ctrl+click to open a new tab.
+ * for example Ctrl+click to open a new tab. An unsafe URL, such as a `javascript:` URL,
+ * gives plain text.
  */
 export function SpaLink({
   href,
@@ -38,6 +40,7 @@ export function SpaLink({
   href: string;
   onVisit: (url: string) => void;
 }) {
+  if (!isSafeLink(href)) return <span {...rest} />;
   return (
     <a
       {...rest}
@@ -51,21 +54,22 @@ export function SpaLink({
   );
 }
 
-export function CopyButton({ text, label = 'Copy to clipboard' }: { text: string; label?: string }) {
+export function CopyButton({ text }: { text: string }) {
+  const t = useTranslate();
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const label = copied ? t('copied', 'Copied') : t('copy', 'Copy');
   return (
     <button
       type="button"
       className="fg-ac-btn fg-icon-btn fg-btn-xs"
-      aria-label={copied ? 'Copied' : label}
-      title={copied ? 'Copied!' : 'Copy'}
-      onClick={() => {
-        void copyTextToClipboard(text).then((ok) => {
-          if (!ok) return;
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}
+      aria-label={label}
+      title={label}
+      onClick={() => void copyTextToClipboard(text).then(setCopied)}
     >
       <FilagoIcon
         name={copied ? 'heroicon-o-clipboard-document-check' : 'heroicon-o-clipboard'}

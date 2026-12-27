@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { parsePollIntervalMs } from './helpers.js';
 
 /** Returns a ref that always holds the value of the last render. */
@@ -22,4 +22,30 @@ export function usePolling(interval: string | undefined, onPoll: (() => void) | 
     const timer = setInterval(() => onPollRef.current?.(), ms);
     return () => clearInterval(timer);
   }, [ms, onPollRef]);
+}
+
+/** State that the browser keeps in localStorage. The first render always uses initial. */
+export function useStoredState<T>(key: string, initial: T): [T, (value: T) => void] {
+  const [value, setValue] = useState(initial);
+  // The server cannot read the storage, so the stored value applies after the first render.
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(key);
+      if (stored !== null) setValue(JSON.parse(stored) as T);
+    } catch {
+      // Storage is not available, for example in private mode.
+    }
+  }, [key]);
+  const store = useCallback(
+    (next: T) => {
+      setValue(next);
+      try {
+        window.localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // The choice then applies only to this page.
+      }
+    },
+    [key],
+  );
+  return [value, store];
 }

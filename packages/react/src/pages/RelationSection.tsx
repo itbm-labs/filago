@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   csrfHeaders,
-  formatHttpError,
+  FilagoRequestError,
   safeParseJson,
   type TablePayload,
 } from '@filago/core';
 import { ActionModalStack } from '../action/ActionModalStack.js';
 import { TableRenderer } from '../table/TableRenderer.js';
+import { errorText } from '../i18n.js';
 import { makeToast, type PanelPage } from './support.js';
-import { useTableMutations, useTableQueryHandlers } from './tableState.js';
+import { useTableRequests, useTableQueryHandlers } from './tableState.js';
 import { useActionStack } from './useActionStack.js';
 
 export interface RelationTab {
@@ -16,10 +17,12 @@ export interface RelationTab {
   title: string;
   relationship_type: string;
   table: TablePayload;
+  /** True when the server could not load the records. */
+  failed?: boolean;
 }
 
 /** Query parameters that reproduce the table as it is shown. */
-function currentTableParams(table: TablePayload, keepPage: boolean): URLSearchParams {
+function currentTableParams(table: TablePayload): URLSearchParams {
   const { query, pagination } = table;
   const params = new URLSearchParams({
     context_token: table.context_token,
@@ -36,7 +39,7 @@ function currentTableParams(table: TablePayload, keepPage: boolean): URLSearchPa
     params.set('filters', JSON.stringify(query.filters));
   }
   if (pagination.per_page) params.set('per_page', String(pagination.per_page));
-  if (keepPage && pagination.page) params.set('page', String(pagination.page));
+  if (pagination.page) params.set('page', String(pagination.page));
   return params;
 }
 
@@ -57,7 +60,7 @@ export function RelationSection({
   if (!active) return null;
 
   return (
-    <section style={{ marginTop: '1.5rem' }} aria-label="Related records">
+    <section style={{ marginTop: '1.5rem' }} aria-label={page.t('related_records', 'Related records')}>
       <div role="tablist" className="fg-tablist">
         {relations.map((relation) => (
           <button
@@ -73,17 +76,23 @@ export function RelationSection({
           </button>
         ))}
       </div>
-      <RelationTable
-        key={active.key}
-        page={page}
-        table={tables[active.key] ?? active.table}
-        updateTable={(update) =>
-          setTables((prev) => ({
-            ...prev,
-            [active.key]: update(prev[active.key] ?? active.table),
-          }))
-        }
-      />
+      {active.failed && !tables[active.key] ? (
+        <p role="alert" className="fg-fo-error">
+          {page.t('relation_failed', 'These records could not be loaded. Reload the page to try again.')}
+        </p>
+      ) : (
+        <RelationTable
+          key={active.key}
+          page={page}
+          table={tables[active.key] ?? active.table}
+          updateTable={(update) =>
+            setTables((prev) => ({
+              ...prev,
+              [active.key]: update(prev[active.key] ?? active.table),
+            }))
+          }
+        />
+      )}
     </section>
   );
 }
@@ -97,14 +106,11 @@ function RelationTable({
   table: TablePayload;
   updateTable: (update: (table: TablePayload) => TablePayload) => void;
 }) {
-  const { filago, router, endpoints, notify } = page;
+  const { t, router, endpoints, notify } = page;
   const requestRef = useRef(0);
 
-  const load = async (
-    updates: Record<string, string | null> = {},
-    { resetPage = false, silent = false } = {},
-  ) => {
-    const params = currentTableParams(table, !resetPage);
+  const load = async (updates: Record<string, string | null> = {}, { silent = false } = {}) => {
+    const params = currentTableParams(table);
     for (const [key, value] of Object.entries(updates)) {
       if (value === null) params.delete(key);
       else params.set(key, value);
@@ -116,24 +122,16 @@ function RelationTable({
       });
       const body = await safeParseJson<TablePayload>(res);
       if (!res.ok || !body.table_id) {
-        throw new Error(formatHttpError('Could not load the related records', body, res.status));
+        throw new FilagoRequestError('Could not load the related records', body, res.status);
       }
       if (request === requestRef.current) updateTable(() => body as TablePayload);
     } catch (err) {
-      if (!silent) notify(makeToast((err as Error).message, 'danger'));
+      if (!silent) notify(makeToast(errorText(t, err), 'danger'));
     }
   };
 
-  const queryHandlers = useTableQueryHandlers(table, (updates, resetPage = true) => {
-    void load(updates, { resetPage });
-  });
-  const mutations = useTableMutations({
-    table,
-    cellUrl: endpoints.tableCell,
-    reorderUrl: endpoints.tableReorder,
-    updateTable,
-    notify,
-  });
+  const queryHandlers = useTableQueryHandlers(table, (updates) => void load(updates));
+  const requests = useTableRequests(page, table, updateTable);
   const actions = useActionStack(page, {
     contextToken: table.context_token,
     tableQuery: table.query,
@@ -146,9 +144,8 @@ function RelationTable({
     <>
       <TableRenderer
         table={table}
-        translations={filago.panel.translations}
         {...queryHandlers}
-        {...mutations}
+        {...requests}
         onRowNavigate={(url) => router.visit(url)}
         onActionClick={actions.trigger}
         onPoll={() => void load({}, { silent: true })}

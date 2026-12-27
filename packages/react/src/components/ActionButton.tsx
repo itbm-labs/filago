@@ -33,14 +33,31 @@ function ActionMenu({
   onNavigate: (url: string) => void;
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   useDetailsOutsideClose(detailsRef);
 
   const closeMenu = () => {
     if (detailsRef.current) detailsRef.current.open = false;
   };
 
+  // A table can scroll, and then it hides the parts of a menu that are outside of it. A menu with
+  // a fixed position is always visible, but does not follow its button.
+  const showInWindow = () => {
+    const menu = detailsRef.current;
+    const panel = panelRef.current;
+    if (!menu?.open || !panel) return;
+    Object.assign(panel.style, { position: 'fixed', insetInline: 'auto', top: '0' });
+    const button = menu.getBoundingClientRect();
+    const { offsetHeight, offsetWidth } = panel;
+    const gap = parseFloat(getComputedStyle(panel).marginTop) || 0;
+    const fitsBelow = button.bottom + gap + offsetHeight <= window.innerHeight;
+    panel.style.top = `${fitsBelow ? button.bottom : Math.max(0, button.top - 2 * gap - offsetHeight)}px`;
+    panel.style.left = `${Math.max(gap, button.right - offsetWidth)}px`;
+    window.addEventListener('scroll', closeMenu, { capture: true, once: true });
+  };
+
   return (
-    <details ref={detailsRef} className="fg-dropdown">
+    <details ref={detailsRef} className="fg-dropdown" onToggle={showInWindow}>
       <summary
         className="fg-ac-btn fg-btn-xs"
         data-color={action.color}
@@ -50,7 +67,7 @@ function ActionMenu({
         {action.label && <span>{action.label}</span>}
         {action.badge && <Badge color={action.badge_color}>{action.badge}</Badge>}
       </summary>
-      <div className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
+      <div ref={panelRef} className="fg-dropdown-panel fg-dropdown-end fg-fo-section">
         {action.group?.map((sub) =>
           sub.url && !sub.opens_modal && !sub.disabled ? (
             <SpaLink

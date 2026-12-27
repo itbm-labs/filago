@@ -46,9 +46,13 @@ const DROPPED_CONTENT =
 const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:"[^"]*"|'[^']*'|[^'"<>])*)>/gi;
 const ATTRIBUTE = /([a-z][a-z0-9-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"']+))?/gi;
 
-/** True for http, https, and mailto links, root-relative paths, and fragments. */
+/**
+ * True for http, https, mailto, tel, and sms links, root-relative paths, and fragments. The
+ * text can have HTML entities, so other relative URLs are not accepted: "java&#115;cript:"
+ * looks like one.
+ */
 export function isSafeUrl(raw: string): boolean {
-  return /^(https?:|mailto:|\/(?!\/)|#)/i.test(raw.trim());
+  return /^(https?:|mailto:|tel:|sms:|\/(?!\/)|#)/i.test(raw.trim());
 }
 
 function escapeText(text: string): string {

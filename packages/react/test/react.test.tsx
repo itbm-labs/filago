@@ -28,10 +28,11 @@ import {
   matchesKeyBinding,
   parsePollIntervalMs,
   renderSafeMarkdown,
-  resolveColumnSpanStyle,
+  gridItemProps,
+  resolveColumns,
   safeExtraAttributes,
   sanitizeHtml,
-  translateUI,
+  createTranslate,
   type SharedProps,
   type TablePayload,
 } from '../src/index.js';
@@ -60,6 +61,7 @@ const sampleShared: SharedProps = {
     },
     sub_navigation_position: 'end',
     unread_notifications_count: 3,
+    database_notifications: true,
     global_search_url: '/admin/acme/_search',
     reverb: {
       user_channel: 'filago.admin.tenant.org_42.user.usr_7',
@@ -68,10 +70,10 @@ const sampleShared: SharedProps = {
   },
   auth: {
     user: { id: 'usr_7', name: 'Alex Rivera', avatar_url: null },
-    tenant: { id: 'org_42', slug: 'acme', name: 'Acme Corp' },
+    tenant: { id: 'org_42', slug: 'acme', name: 'Acme Corp', url: '/admin/acme' },
     tenants: [
-      { id: 'org_42', slug: 'acme', name: 'Acme Corp' },
-      { id: 'org_99', slug: 'globex', name: 'Globex Inc' },
+      { id: 'org_42', slug: 'acme', name: 'Acme Corp', url: '/admin/acme' },
+      { id: 'org_99', slug: 'globex', name: 'Globex Inc', url: '/admin/globex' },
     ],
     tenant_profile_url: '/admin/acme/settings',
     tenant_billing_url: '/admin/acme/billing',
@@ -168,13 +170,14 @@ const sampleTable: TablePayload = {
           description_below: 'Express shipping',
           tooltip: 'Order reference',
         },
-        status: { value: 'paid', badge_color: 'success' },
-        verified: { value: true },
-        note: { value: 'Handle with care' },
+        status: { value: 'paid', formatted: 'paid', badge_color: 'success' },
+        verified: { value: true, formatted: 'true' },
+        note: { value: 'Handle with care', formatted: 'Handle with care' },
         swatch: { value: '#10b981', formatted: '#10b981' },
-        icon_flag: { value: true, icon: 'heroicon-o-check-circle', badge_color: 'success' },
+        icon_flag: { value: true, formatted: 'true', icon: 'heroicon-o-check-circle', badge_color: 'success' },
         avatars: {
           value: ['https://cdn.test/a.png', 'https://cdn.test/b.png'],
+          formatted: 'https://cdn.test/a.png',
           extra: { images: ['https://cdn.test/a.png', 'https://cdn.test/b.png'], remaining_count: 2 },
         },
       },
@@ -299,8 +302,8 @@ describe('@filago/react runtime & Inertia page shells', () => {
       }),
     );
     assert.match(drawerHtml, /Low stock/);
-    assert.match(drawerHtml, /Mark read/);
-    assert.match(drawerHtml, /Mark all read/);
+    assert.match(drawerHtml, /Mark as read/);
+    assert.match(drawerHtml, /Mark all as read/);
     assert.match(drawerHtml, /data-unread="true"/);
     assert.match(drawerHtml, /data-unread="false"/);
   });
@@ -553,7 +556,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
                 },
               ],
             },
-            { id: 'e_custom', kind: 'custom_entry', path: 'email', label: 'Custom', visible: true, props: { component: 'CustomBadgeEntry' } },
+            { id: 'e_custom', kind: 'custom_entry', path: 'email', label: 'Custom', visible: true, props: { component: 'CustomBadgeEntry', value: 'ops@acme.test' } },
           ],
         }),
       ),
@@ -563,7 +566,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(html, /Show password/);
     assert.match(html, /fg-select-chip/);
     assert.match(html, /fg-rich-editor/);
-    assert.match(html, /\{\{customer_name\}\}/);
+    assert.match(html, /<option value="customer_name">/);
     assert.match(html, /fg-markdown-editor/);
     assert.match(html, /fg-code-gutter/);
     assert.match(html, /fg-upload-dropzone/);
@@ -574,7 +577,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(html, /fg-kv-table/);
     assert.match(html, /Select all/);
     assert.match(html, /role="switch"/);
-    assert.match(html, /Timezone: UTC/);
+    assert.match(html, /Time zone: UTC/);
     assert.match(html, /fg-qb-group/);
     assert.match(html, /fg-wizard-steps/);
     assert.match(html, /Check invoice/);
@@ -590,6 +593,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
         title: 'Orders',
         can_create: true,
         create_url: '/admin/acme/orders/create',
+        create_label: 'New Order',
         table: {
           ...sampleTable,
           filters_schema: {
@@ -650,7 +654,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
         },
       }),
     );
-    assert.match(cardHtml, /fg-card-grid/);
+    assert.match(cardHtml, /--fg-cols/);
     assert.match(cardHtml, /fg-col-split/);
     assert.match(cardHtml, /fg-col-panel/);
     assert.match(cardHtml, /Handle with care/);
@@ -731,6 +735,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
             column_span: { default: 12 },
             sort: 6,
             defer: true,
+            loading: true,
           },
         ],
       }),
@@ -826,10 +831,12 @@ describe('@filago/react runtime & Inertia page shells', () => {
               extra_footer_actions: [{ name: 'preview', label: 'Preview PDF', opens_modal: false, url: '/pdf' }],
             },
             errors: {},
+            opensModal: true,
           },
         ],
         onCloseTop: () => {},
         onSubmitTop: () => {},
+        onLayerPatch: () => {},
       }),
     );
     assert.match(modalHtml, /role="alertdialog"/);
@@ -843,10 +850,10 @@ describe('@filago/react runtime & Inertia page shells', () => {
     // All 5 AuthPage modes
     for (const [mode, expected] of [
       ['login', /Sign in/],
-      ['register', /Confirm Password/],
+      ['register', /Confirm password/],
       ['password_reset', /Reset password/],
       ['verify_email', /Resend verification email/],
-      ['mfa', /Two-Factor Verification/],
+      ['mfa', /Two-factor verification/],
     ] as const) {
       const authHtml = renderToStaticMarkup(
         React.createElement(AuthPage, {
@@ -867,14 +874,10 @@ describe('@filago/react runtime & Inertia page shells', () => {
         filago: sampleShared,
         user: { name: 'Alex Rivera', email: 'alex@acme.test' },
         mfa_enabled: true,
-        mfa_secret: 'JBSWY3DPEHPK3PXP',
-        recovery_codes: ['AAAA-1111', 'BBBB-2222'],
       }),
     );
-    assert.match(profileHtml, /Profile Information/);
-    assert.match(profileHtml, /Update Password/);
-    assert.match(profileHtml, /JBSWY3DPEHPK3PXP/);
-    assert.match(profileHtml, /AAAA-1111/);
+    assert.match(profileHtml, /Profile information/);
+    assert.match(profileHtml, /Update password/);
 
     const tenantHtml = renderToStaticMarkup(
       React.createElement(TenantFormPage, {
@@ -883,7 +886,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
         submit_url: '/admin/tenants',
       }),
     );
-    assert.match(tenantHtml, /Register Workspace/);
+    assert.match(tenantHtml, /Register workspace/);
     assert.match(tenantHtml, /Create workspace/);
 
     const customHtml = renderToStaticMarkup(
@@ -921,8 +924,14 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(safeHtml, /href="https:\/\/ok\.test"/);
     assert.doesNotMatch(safeHtml, /javascript:/);
 
-    const spanStyle = resolveColumnSpanStyle({ default: 12, md: 6 }, 12);
-    assert.equal(spanStyle.gridColumn, 'span 6 / span 6');
+    const { style } = gridItemProps({ default: 12, md: 6 }, resolveColumns({ default: 12 }));
+    assert.deepEqual(style, {
+      '--fg-span': '1 / -1',
+      '--fg-span-sm': '1 / -1',
+      '--fg-span-md': 'span 6',
+      '--fg-span-lg': 'span 6',
+      '--fg-span-xl': 'span 6',
+    });
 
     const iconHtml = renderToStaticMarkup(React.createElement(FilagoIcon, { name: 'heroicon-o-home' }));
     assert.match(iconHtml, /data-icon="heroicon-o-home"/);
@@ -985,10 +994,10 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.equal(applyInputMask('9876543', 'money', 0), '9,876,543');
 
     assert.equal(
-      translateUI({ 'table.search': 'Buscar registros' }, 'table.search', 'Search…'),
-      'Buscar registros',
+      createTranslate({ edit_record: ':label bearbeiten' })('edit_record', 'Edit :label', { label: 'Post' }),
+      'Post bearbeiten',
     );
-    assert.equal(translateUI(undefined, 'table.search', 'Search…'), 'Search…');
+    assert.equal(createTranslate()('edit_record', 'Edit :label', { label: 'Post' }), 'Edit Post');
   });
 
   it('renders FusedGroup, custom DateCalendarField, TableSelect, ModalTableSelect, CustomField, ARIA tabs, and sanitized HTML infolist entries', () => {
@@ -1103,11 +1112,11 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(html, /fg-datepicker-trigger/);
     assert.match(html, /fg-table-select/);
     assert.match(html, /Northwind/);
-    assert.match(html, /fg-modal-table-select/);
+    assert.match(html, /data-kind="modal_table_select"/);
     assert.match(html, /Priya Shah/);
     assert.match(html, /SIG:signed-ok/);
-    assert.match(html, /aria-controls="tabs_aria_panel_0"/);
-    assert.match(html, /aria-labelledby="tabs_aria_tab_0"/);
+    assert.match(html, /aria-controls="[^"]*tabs_aria_panel"/);
+    assert.match(html, /aria-labelledby="[^"]*tabs_aria_tab_0"/);
     assert.match(html, /<em>markup<\/em>/);
     assert.doesNotMatch(html, /<script>boom/);
   });
@@ -1115,7 +1124,8 @@ describe('@filago/react runtime & Inertia page shells', () => {
   it('renders TableRenderer aria-sort, row classes, reorderable columns, numbered offset pagination, and sanitized HTML cells', () => {
     const html = renderToStaticMarkup(
       React.createElement(TableRenderer, {
-        translations: { 'table.search': 'Filter orders…' },
+        onSortChange: () => {},
+        onPageChange: () => {},
         table: {
           ...sampleTable,
           reorderable_columns: true,
@@ -1147,7 +1157,6 @@ describe('@filago/react runtime & Inertia page shells', () => {
     assert.match(html, /fg-pagination/);
     assert.match(html, /aria-current="page"/);
     assert.match(html, /Move Order # left/);
-    assert.match(html, /Filter orders…/);
   });
 
   it('renders PanelLayout branding/layout toggles, ActionModalStack submit_color, AuthPage MFA enrolment/email OTP, and ProfilePage QR SVG & disable password', () => {
@@ -1204,10 +1213,12 @@ describe('@filago/react runtime & Inertia page shells', () => {
               a11y_role: 'alertdialog',
             },
             errors: {},
+            opensModal: true,
           },
         ],
         onCloseTop: () => {},
         onSubmitTop: () => {},
+        onLayerPatch: () => {},
       }),
     );
     assert.match(modalHtml, /data-color="danger"[^>]*>Confirm Delete<\/button>/);
@@ -1223,7 +1234,7 @@ describe('@filago/react runtime & Inertia page shells', () => {
         mfa_email_otp_url: '/admin/mfa/email-otp/send',
       }),
     );
-    assert.match(mfaEnrolHtml, /Set Up Two-Factor Authentication/);
+    assert.match(mfaEnrolHtml, /Set up two-factor authentication/);
     assert.match(mfaEnrolHtml, /Set up authenticator app/);
 
     const mfaEmailHtml = renderToStaticMarkup(
@@ -1234,29 +1245,17 @@ describe('@filago/react runtime & Inertia page shells', () => {
         mfa_email_otp_url: '/admin/mfa/email-otp/send',
       }),
     );
-    assert.match(mfaEmailHtml, /Send code via email/);
-
-    const profileSetupHtml = renderToStaticMarkup(
-      React.createElement(ProfilePage, {
-        filago: sampleShared,
-        user: { name: 'Alex Rivera', email: 'alex@acme.test' },
-        mfa_enabled: false,
-        mfa_secret: 'JBSWY3DPEHPK3PXP',
-        mfa_qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21"/></svg>',
-      }),
-    );
-    assert.match(profileSetupHtml, /fg-qr-code/);
-    assert.match(profileSetupHtml, /data:image\/svg\+xml;utf8,/);
+    assert.match(mfaEmailHtml, /Send code by email/);
 
     const profileEnabledHtml = renderToStaticMarkup(
       React.createElement(ProfilePage, {
         filago: sampleShared,
         user: { name: 'Alex Rivera', email: 'alex@acme.test' },
         mfa_enabled: true,
-        mfa_confirmed: true,
+        mfa_status: { enabled: true },
       }),
     );
-    assert.match(profileEnabledHtml, /id="fg-mfa-disable-pw"/);
-    assert.match(profileEnabledHtml, /Confirm your password/);
+    assert.match(profileEnabledHtml, /id="fg-mfa-password"/);
+    assert.match(profileEnabledHtml, /Turn off/);
   });
 });
