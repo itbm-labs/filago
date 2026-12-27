@@ -1,13 +1,17 @@
 package action
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+
+	"go.laravel.com/web"
 
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/security"
@@ -24,9 +28,10 @@ var (
 )
 
 // Registry maps top-level action names to immutable *Action definitions and resolves
-// arbitrarily nested mount_stacks (e.g., ["edit", "customer_id:createOption"]).
+// the stacks of nested actions that the client opens.
 type Registry struct {
 	actions map[string]*Action
+	keys    []string // In the order of registration
 }
 
 // NewRegistry creates an immutable Action registry.
@@ -36,23 +41,62 @@ func NewRegistry(actions ...*Action) *Registry {
 	return reg
 }
 
-// Add registers an action prior to Panel.Boot() freeze.
+// Add registers actions by their names. An action replaces the registered action with the same
+// name, and keeps its position. Call Add only before Panel.Boot.
 func (r *Registry) Add(actions ...*Action) {
 	for _, a := range actions {
-		if a != nil && a.Name != "" {
-			r.actions[a.Name] = a
+		if a != nil {
+			r.AddAs(a.Name, a)
 		}
 	}
 }
 
-// List returns a stable, name-sorted snapshot of registered actions.
-func (r *Registry) List() []*Action {
-	if r == nil || len(r.actions) == 0 {
-		return nil
+// AddMissing registers the actions whose names are not registered. Call it only before
+// Panel.Boot.
+func (r *Registry) AddMissing(actions ...*Action) {
+	for _, a := range actions {
+		if a != nil && r.actions[a.Name] == nil {
+			r.AddAs(a.Name, a)
+		}
 	}
-	out := make([]*Action, 0, len(r.actions))
-	for _, name := range slices.Sorted(maps.Keys(r.actions)) {
-		out = append(out, r.actions[name])
+}
+
+// AddAs registers an action by key, which is its name, or "componentPath:name" for the action
+// of a form field. Call it only before Panel.Boot.
+func (r *Registry) AddAs(key string, a *Action) {
+	if a == nil || key == "" {
+		return
+	}
+	if r.actions[key] == nil {
+		r.keys = append(r.keys, key)
+	}
+	r.actions[key] = a
+}
+
+// List returns the actions in the order of registration.
+func (r *Registry) List() []*Action {
+	out := make([]*Action, 0, len(r.keys))
+	for _, key := range r.keys {
+		out = append(out, r.actions[key])
+	}
+	return out
+}
+
+// All returns the registered actions by their keys.
+func (r *Registry) All() iter.Seq2[string, *Action] { return maps.All(r.actions) }
+
+// Descriptors returns the descriptors of the actions that include accepts and that the user
+// can see, in the order of registration. An action that has nothing to run, open, or link to is left out.
+func (r *Registry) Descriptors(ec *schema.EvalContext, include func(*Action) bool) []wire.ActionDescriptor {
+	var out []wire.ActionDescriptor
+	for _, a := range r.List() {
+		hasEffect := a.OpensModal() || a.Run != nil || a.RunBulkChunk != nil || a.URL != nil
+		if !hasEffect || !include(a) {
+			continue
+		}
+		if desc, ok := a.Descriptor(ec); ok {
+			out = append(out, desc)
+		}
 	}
 	return out
 }
@@ -62,25 +106,26 @@ func (r *Registry) Resolve(stack []wire.MountFrame) (*Action, error) {
 	if len(stack) == 0 {
 		return nil, ErrEmptyMountStack
 	}
-	curr, ok := r.actions[stack[0].Action]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrActionNotFound, stack[0].Action)
+	actions := r.actions
+	var found *Action
+	for _, frame := range stack {
+		if found = findAction(actions, frame); found == nil {
+			return nil, fmt.Errorf("%w: %s", ErrActionNotFound, frameName(frame))
+		}
+		actions = found.SubActions
 	}
-	for i := 1; i < len(stack); i++ {
-		frame := stack[i]
-		var next *Action
-		if frame.ComponentPath != "" {
-			next = curr.SubActions[frame.ComponentPath+":"+frame.Action]
+	return found, nil
+}
+
+// findAction returns the action for frame. An action that is registered for the component
+// has precedence over one that is registered for any component.
+func findAction(actions map[string]*Action, frame wire.MountFrame) *Action {
+	if frame.ComponentPath != "" {
+		if a := actions[frame.ComponentPath+":"+frame.Action]; a != nil {
+			return a
 		}
-		if next == nil {
-			next = curr.SubActions[frame.Action]
-		}
-		if next == nil {
-			return nil, fmt.Errorf("%w: %s (component %q)", ErrActionNotFound, frame.Action, frame.ComponentPath)
-		}
-		curr = next
 	}
-	return curr, nil
+	return actions[frame.Action]
 }
 
 // Allowed reports whether the action is visible, authorized, and not disabled for ec.
@@ -90,13 +135,34 @@ func (a *Action) Allowed(ec *schema.EvalContext) bool {
 		(a.Disabled == nil || !a.Disabled(ec))
 }
 
-// OperationName formats a mount_stack into a canonical dotted operation string (e.g., "edit.createOption").
+// OperationName returns the name for a stack of open actions, for example
+// "edit/createOption@customer_id" for the createOption action of the customer_id field in the
+// edit modal. ParseOperation is the inverse function.
 func OperationName(stack []wire.MountFrame) string {
-	names := make([]string, 0, len(stack))
-	for _, f := range stack {
-		names = append(names, f.Action)
+	names := make([]string, len(stack))
+	for i, frame := range stack {
+		names[i] = frameName(frame)
 	}
-	return strings.Join(names, ".")
+	return strings.Join(names, "/")
+}
+
+// ParseOperation returns the action stack for a name that OperationName made. Each frame gets
+// recordKey as its record.
+func ParseOperation(operation, recordKey string) []wire.MountFrame {
+	names := strings.Split(operation, "/")
+	stack := make([]wire.MountFrame, len(names))
+	for i, name := range names {
+		action, component, _ := strings.Cut(name, "@")
+		stack[i] = wire.MountFrame{Action: action, ComponentPath: component, RecordKey: recordKey}
+	}
+	return stack
+}
+
+func frameName(frame wire.MountFrame) string {
+	if frame.ComponentPath == "" {
+		return frame.Action
+	}
+	return frame.Action + "@" + frame.ComponentPath
 }
 
 // LastRecordKey returns the nearest non-empty record_key walking backwards through mount_stack.
@@ -134,6 +200,7 @@ func Mount(
 		ec.RecordKey = rk
 	}
 
+	ec.ReadOnly = act.ReadOnly
 	if !act.Allowed(ec) {
 		return MountResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
@@ -150,12 +217,8 @@ func Mount(
 
 	var schemaPayload *wire.SchemaPayload
 	if act.Schema != nil {
-		if act.FillForm != nil {
-			filled, err := act.FillForm(ec)
-			if err != nil {
-				return MountResult{Status: http.StatusInternalServerError, Err: err}
-			}
-			ec.State = schema.CloneState(filled)
+		if ec.State, err = act.InitialState(ec); err != nil {
+			return MountResult{Status: http.StatusInternalServerError, Err: err}
 		}
 		evaluated, err := schema.Evaluate(act.Schema, ec, actionToken, 1)
 		if err != nil {
@@ -170,6 +233,7 @@ func Mount(
 			WireVersion: wire.Version,
 			Operation:   op,
 			ActionToken: actionToken,
+			OpensModal:  act.OpensModal(),
 			Modal:       act.resolvedModal(ec),
 			Schema:      schemaPayload,
 		},
@@ -178,9 +242,6 @@ func Mount(
 
 // SubmitOptions configures optional server-side hooks executed during action submission.
 type SubmitOptions struct {
-	// CommitUploads promotes staged FileUpload tokens in state to permanent storage.
-	// It runs ONLY AFTER Visible, Authorize, Disabled, and schema validation succeed.
-	CommitUploads func(ctx context.Context, bp *schema.Blueprint, state map[string]any) map[string][]string
 	// ResolveBulkKeys resolves all matching record keys across all pages when
 	// ActionSubmitRequest.SelectAll is true.
 	ResolveBulkKeys func(ctx context.Context, query *wire.TableQueryState) ([]string, error)
@@ -196,8 +257,24 @@ type SubmitResult struct {
 	Err      error
 }
 
-// Submit verifies authorization, re-evaluates and validates the Action schema server-side,
-// strips disallowed/hidden/disabled fields, runs bulk chunks (if configured) and Before/Run/After hooks.
+// Halted reports whether the action stopped without completing and left its modal open.
+func (r SubmitResult) Halted() bool {
+	return r.Response != nil && r.Response.Outcome.Type == "halt"
+}
+
+// failedSubmit returns the result for an error from a hook of the action. A web.Errorf error
+// keeps its status, and any other error is a server error.
+func failedSubmit(err error) SubmitResult {
+	status := web.StatusOf(err)
+	if errors.Is(err, ErrActionUnauthorized) {
+		status = http.StatusForbidden
+	}
+	return SubmitResult{Status: status, Err: err}
+}
+
+// Submit checks the authorization and the form of the action again, runs it, and moves the
+// uploaded files of the form to permanent storage. Values of fields that are hidden, disabled,
+// or unknown do not reach the action.
 func Submit(
 	act *Action,
 	ec *schema.EvalContext,
@@ -206,8 +283,8 @@ func Submit(
 	return SubmitWithOptions(act, ec, req, SubmitOptions{})
 }
 
-// SubmitWithOptions executes an action submission with optional upload commit and
-// select-all bulk key resolution hooks.
+// SubmitWithOptions is Submit for an action of a table, whose options find the records of a
+// bulk action.
 func SubmitWithOptions(
 	act *Action,
 	ec *schema.EvalContext,
@@ -217,130 +294,122 @@ func SubmitWithOptions(
 	if act == nil {
 		return SubmitResult{Status: http.StatusNotFound, Err: ErrActionNotFound}
 	}
-	if ec == nil {
-		ec = schema.NewEvalContext(context.Background())
-	}
-	ctx := ec.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	ec.Operation = OperationName(req.MountStack)
 	if rk := LastRecordKey(req.MountStack); rk != "" {
 		ec.RecordKey = rk
 	}
-	ec.State = schema.CloneState(req.State)
-
+	ec.ReadOnly = act.ReadOnly
 	if !act.Allowed(ec) {
 		return SubmitResult{Status: http.StatusForbidden, Err: ErrActionUnauthorized}
 	}
+	if act.Schema != nil {
+		var err error
+		if ec.StoredState, err = act.InitialState(ec); err != nil {
+			return failedSubmit(err)
+		}
+	}
+	ec.ReceiveState(act.Schema, req.State)
 
-	// Re-evaluate schema visibility/disabled/dehydrated + validation rules server-side (Security Invariant #1).
-	// When an action declares no Schema, sanitizedData remains empty so untrusted client keys are never smuggled in.
-	sanitizedData := make(map[string]any)
+	// An action without a form gets no data, because nothing validates the state of the client.
+	data := make(map[string]any)
 	if act.Schema != nil {
 		allowed, errs := schema.ValidateAndCollectDehydratable(act.Schema, ec)
 		if len(errs) > 0 {
-			return SubmitResult{
-				Status: http.StatusUnprocessableEntity,
-				Response: &wire.ActionSubmitResponse{
-					WireVersion: wire.Version,
-					Outcome:     wire.ActionOutcome{Type: "halt"},
-					Errors:      errs,
-				},
-			}
+			return rejectedForm(errs)
 		}
-		for path := range allowed {
-			sanitizedData[path] = ec.Get(path)
-		}
-
-		// Commit staged uploads ONLY AFTER Visible, Authorize, Disabled, and schema validation succeed.
-		if opts.CommitUploads != nil {
-			if uploadErrs := opts.CommitUploads(ctx, act.Schema, sanitizedData); len(uploadErrs) > 0 {
-				return SubmitResult{
-					Status: http.StatusUnprocessableEntity,
-					Response: &wire.ActionSubmitResponse{
-						WireVersion: wire.Version,
-						Outcome:     wire.ActionOutcome{Type: "halt"},
-						Errors:      uploadErrs,
-					},
-				}
-			}
-			for path := range allowed {
-				ec.Set(path, sanitizedData[path])
-			}
-		}
+		data = ec.Collect(allowed)
+	}
+	uploads, errs := schema.CommitUploads(ec, act.Schema, data)
+	if len(errs) > 0 {
+		return rejectedForm(errs)
+	}
+	for path, value := range data {
+		ec.Set(path, value)
 	}
 
-	if act.Before != nil {
-		if err := act.Before(ec, sanitizedData); err != nil {
-			return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
-		}
+	outcome, err := execute(act, ec, req, data, opts)
+	if err != nil {
+		uploads.Rollback()
+		return failedSubmit(err)
 	}
-
-	// Execute bulk record chunks when ChunkSelectedRecords is configured.
-	if act.RunBulkChunk != nil {
-		bulkKeys := req.BulkRecordKeys
-		if req.SelectAll {
-			if opts.ResolveBulkKeys != nil {
-				resolved, err := opts.ResolveBulkKeys(ctx, req.TableQuery)
-				if err != nil {
-					return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
-				}
-				bulkKeys = resolved
-			} else if len(bulkKeys) == 0 {
-				return SubmitResult{
-					Status: http.StatusUnprocessableEntity,
-					Err:    errors.New("filago/action: select_all requires ResolveBulkKeys option"),
-				}
-			}
-		} else if len(bulkKeys) > 0 && opts.ValidateBulkKeys != nil {
-			validated, err := opts.ValidateBulkKeys(ctx, bulkKeys)
-			if err != nil {
-				if errors.Is(err, ErrActionUnauthorized) {
-					return SubmitResult{Status: http.StatusForbidden, Err: err}
-				}
-				return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
-			}
-			bulkKeys = validated
-		}
-		if len(bulkKeys) > 0 {
-			chunkSize := act.BulkChunkSize
-			if chunkSize <= 0 {
-				chunkSize = 100
-			}
-			for start := 0; start < len(bulkKeys); start += chunkSize {
-				end := min(start+chunkSize, len(bulkKeys))
-				if err := act.RunBulkChunk(ec, bulkKeys[start:end], sanitizedData); err != nil {
-					if errors.Is(err, ErrActionUnauthorized) {
-						return SubmitResult{Status: http.StatusForbidden, Err: err}
-					}
-					return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
-				}
-			}
-		}
-	}
-
-	outcome := Close()
-	if act.Run != nil {
-		var err error
-		outcome, err = act.Run(ec, sanitizedData)
-		if err != nil {
-			return SubmitResult{Status: http.StatusUnprocessableEntity, Err: err}
-		}
-	}
-
-	if act.After != nil {
-		if err := act.After(ec, sanitizedData); err != nil {
-			return SubmitResult{Status: http.StatusInternalServerError, Err: err}
-		}
-	}
-
-	return SubmitResult{
+	result := SubmitResult{
 		Status: http.StatusOK,
 		Response: &wire.ActionSubmitResponse{
 			WireVersion: wire.Version,
-			Outcome:     outcome.toWire(),
+			Outcome:     outcome.toWire(ec),
 		},
 	}
+	if result.Halted() {
+		// The modal stays open, so the user can submit the same files again.
+		uploads.Rollback()
+	} else {
+		uploads.Finish()
+	}
+	return result
+}
+
+// rejectedForm returns the errors of the form and keeps the modal open.
+func rejectedForm(errs map[string][]string) SubmitResult {
+	return SubmitResult{
+		Status: http.StatusUnprocessableEntity,
+		Response: &wire.ActionSubmitResponse{
+			WireVersion: wire.Version,
+			Outcome:     wire.ActionOutcome{Type: "halt"},
+			Errors:      errs,
+		},
+	}
+}
+
+// execute runs the hooks of the action, and its bulk function for the selected records.
+func execute(act *Action, ec *schema.EvalContext, req wire.ActionSubmitRequest, data map[string]any, opts SubmitOptions) (Outcome, error) {
+	if act.Before != nil {
+		if err := act.Before(ec, data); err != nil {
+			return Outcome{}, err
+		}
+	}
+	if act.RunBulkChunk != nil {
+		keys, err := selectedKeys(ec, req, opts)
+		if err != nil {
+			return Outcome{}, err
+		}
+		for chunk := range slices.Chunk(keys, cmp.Or(max(act.BulkChunkSize, 0), defaultBulkChunkSize)) {
+			if err := act.RunBulkChunk(ec, chunk, data); err != nil {
+				return Outcome{}, err
+			}
+		}
+	}
+	outcome := Close()
+	if act.Run != nil {
+		var err error
+		if outcome, err = act.Run(ec, data); err != nil {
+			return Outcome{}, err
+		}
+	}
+	if act.After != nil {
+		if err := act.After(ec, data); err != nil {
+			return Outcome{}, err
+		}
+	}
+	return outcome, nil
+}
+
+// selectedKeys returns the keys of the records that the user selected for a bulk action.
+func selectedKeys(ec *schema.EvalContext, req wire.ActionSubmitRequest, opts SubmitOptions) ([]string, error) {
+	keys := req.BulkRecordKeys
+	var err error
+	switch {
+	case req.SelectAll && opts.ResolveBulkKeys != nil:
+		keys, err = opts.ResolveBulkKeys(ec.Ctx, req.TableQuery)
+	case req.SelectAll:
+		return nil, errors.New("filago/action: select_all requires the ResolveBulkKeys option")
+	case len(keys) > 0 && opts.ValidateBulkKeys != nil:
+		keys, err = opts.ValidateBulkKeys(ec.Ctx, keys)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, web.Errorf(http.StatusUnprocessableEntity, "%s", ec.Text("Select at least one record."))
+	}
+	return keys, nil
 }

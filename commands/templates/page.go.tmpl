@@ -1,0 +1,19 @@
+package {{.Package}}
+
+import (
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
+
+	"github.com/itbm-labs/filago"
+)
+
+// New{{.TypeName}} constructs the {{.Slug}} custom Filago Page.
+func New{{.TypeName}}() *filago.CustomPageBuilder {
+	return filago.NewPage("{{.Slug}}", {{printf "%q" .Title}}).
+{{- if .Cluster}}
+		ClusterSlug({{printf "%q" .Cluster}}).
+{{- end}}
+		Props(func(_ *web.Request) (inertia.Props, error) {
+			return inertia.Props{}, nil
+		})
+}

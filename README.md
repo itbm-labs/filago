@@ -87,15 +87,16 @@ func (r *OrderResource) Table(b *table.Builder[Order]) *table.Blueprint {
 }
 
 func Admin(orders data.Repository[Order]) *filago.Panel {
-	return filago.NewPanel("admin").
+	panel := filago.NewPanel("admin").
 		SetPath("/admin").
 		BrandName("Acme Ops").
 		DatabaseTransactions().
 		DatabaseNotifications(true, "30s").
 		Login().
 		Profile().
-		MFA().
 		Resources(filago.BindResource(&OrderResource{Repo: orders}))
+	// User is the user model of your application. It implements filago.PanelUser.
+	return filago.WithLaravelAuth[models.User](panel)
 }
 ```
 
@@ -104,6 +105,10 @@ func Admin(orders data.Repository[Order]) *filago.Panel {
 ```go
 // bootstrap/app.go
 laravel.Options{
+	Middleware: func(m *laravel.Middleware, _ *config.Config) {
+		// Sign-in needs the session user. The pages need Inertia.
+		m.Web.Append(auth.Session[models.User]{}, inertia.Middleware{})
+	},
 	Packages: []laravel.Package{
 		filago.Package(panels.Admin(orderRepo)).
 			WithCommands(commands.All()...),
@@ -142,10 +147,10 @@ export const filago = createFilagoReactApp({
 | [`filago/wire`](wire/v1.go) | Pure serializable Wire Protocol `v1.0` JSON DTOs shared 1:1 with `@filago/core`. |
 | [`filago/security`](security/signer.go) | HMAC-SHA256 `ContextSigner` + RFC 6238 TOTP (with replay-safe step tracking), pure-Go ISO/IEC 18004 QR SVG (`GenerateQRCodeSVG`), unbiased numeric email OTP, and SHA-256 recovery code MFA helpers. |
 | [`filago/data`](data/repository.go) | `Repository[T]`, `TrashedFinder[T]`, `PivotRepository[Parent, Child]`, `AssociateRepository[Parent, Child]`, `QuerySpec`, `RelationAggregate`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and [`data/laravelgo`](data/laravelgo/repository.go) ORM & [`NewRelated`](data/laravelgo/relations.go) / `UniqueCheck` / `ExistsCheck` adapters with fail-closed column allow-lists and escaped LIKE search. |
-| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext` (with `Parent` `../` paths, `Translate`, and `LoadRelationshipOptions`), reactive patch engine, 25 Form Fields (including `TableSelect`, `ModalTableSelect`, `CustomField`/`ViewField`, `MoneyMask`, `Autosize`), Layouts (`FusedGroup`, `Section.Relationship`, server-validated `Wizard`), Primes, Infolist Entries (`RepeatableEntry`, `ViewEntry`), 35 localized validation rules, HTML sanitizer, and MIME-sniffed two-phase `DiskUploadStager` + existing-state verification & rollback cleanup. |
+| [`filago/schema`](schema/ast.go) | Immutable AST (`Node`, `ReactiveNode`, `Blueprint`), `EvalContext` (with `Parent` `../` paths, `Translate`, and `LoadRelationshipOptions`), reactive patch engine, 25 Form Fields (including `TableSelect`, `ModalTableSelect`, `CustomField`/`ViewField`, `MoneyMask`, `Autosize`), Layouts (`FusedGroup`, `Section.Relationship`, server-validated `Wizard`), Primes, Infolist Entries (`RepeatableEntry`, `ViewEntry`), 35 localized validation rules, HTML sanitizer, and MIME-sniffed two-phase `DiskUploadStager` + `CommitUploads` with rollback. |
 | [`filago/table`](table/blueprint.go) | Display (`ImageColumn.Disk` URL resolution), layout (`SplitColumns`/`StackColumns`/`PanelColumn`), relation-aggregate, and inline editable columns, Filters (`FormFilter`, `DateRangeFilter`, typed `QueryBuilderFilter`), Summarizers, Grouping, ListRecords Tabs, `EmptyStateActions`, `RecordClasses`, `ReorderableColumns`, selective session persistence (`HiddenColumns` + `ResetSession`), `ExecuteWithRecords`, and optimistic cell rollback engine. |
-| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `SubmitWithOptions` (deferred upload commit + bulk key authorization validation + `SelectAll` resolution), `Halt()`, fail-closed password confirmation, bulk chunking (`BulkRestoreAction`, `BulkForceDeleteAction`, `DetachBulkAction`, `DissociateBulkAction`), streaming & queued CSV + pure-Go OOXML XLSX Import/Export (`ExportCSV`, `ExportXLSX`, `WriteXLSX`, `ExportActionWithFormat`, `ExportJob`/`ImportJob`, `filago_exports`/`filago_imports`, `SampleCSV`, `WriteFailedRowsCSV`). |
-| [`filago/widget`](widget/widget.go) | `StatsOverviewWidget`, `ChartWidget`, `TableWidget[T]`, `CustomWidget`, `HasFiltersForm`, concurrent `task.Map` runner, and `inertia.Defer` + `BuildInertiaPropsWithLive` (`inertia.LiveOn`). |
+| [`filago/action`](action/action.go) | Unified `Action` & `ActionGroup`, lazy `/_action/mount` + `/_action/submit` modal stack, `SubmitWithOptions` (bulk key authorization + `SelectAll` resolution), `Halt()`, fail-closed password confirmation, bulk chunking (`BulkRestoreAction`, `BulkForceDeleteAction`, `DetachBulkAction`, `DissociateBulkAction`), streaming & queued CSV + pure-Go OOXML XLSX Import/Export (`ExportCSV`, `ExportXLSX`, `WriteXLSX`, `ExportActionWithFormat`, `ExportJob`/`ImportJob`, `filago_exports`/`filago_imports`, `SampleCSV`, `WriteFailedRowsCSV`). |
+| [`filago/widget`](widget/widget.go) | `StatsOverviewWidget`, `ChartWidget`, `TableWidget[T]`, `CustomWidget`, `HasFiltersForm`, concurrent `task.Map` runner, and `BuildInertiaProps` (`inertia.Defer` + `inertia.LiveOn`). |
 | [`filago/notify`](notify/notify.go) | Fluent Notification builder, multi-flash / Database (`filago_notifications` with `CountUnread`, `DeleteDatabase`, `ClearDatabase`) / Reverb broadcasters, and canonical DB migrations (`filago_notifications`, `filago_imports`, `filago_exports`). |
 | [`filago/commands`](commands/commands.go) | All 14 `make:filago-*` CLI generators + `filago:prune-tmp-uploads`. |
 | [`filago/filagotest`](filagotest/filagotest.go) | In-memory Filament-style testing DSL (`WithSQLite`, `FillForm`, `SearchTable`, `FilterTable`, `SortTable`, `CallAction`, `CallTableAction`, `CallBulkAction`, `AssertFormSet`, `AssertCanSeeTableRecords`, `AssertTableColumnVisible`, `Login`/`Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, `DeleteUpload`) built on `go.laravel.com/laraveltest`. |
@@ -156,7 +161,7 @@ export const filago = createFilagoReactApp({
 | Package | Responsibility |
 | :--- | :--- |
 | [`@filago/core`](packages/core/README.md) | 1:1 Wire Protocol `v1.0` TypeScript types, `FilagoRouter`/`createDefaultRouter`, revision-tracked `SchemaEvaluatorClient` + `validateWizardStep`, `ActionStackClient` (`patchLayer`), `mutateTableCell`, `reorderTableRows`, `stageUpload`/`deleteStagedUpload`, `subscribeFilagoReverb`/`subscribeChannelEvents`, and safe non-JSON HTTP error parsing. |
-| [`@filago/react`](packages/react/README.md) | All 8 built-in Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth` with MFA enrolment & Email OTP, `Filago/Profile` with QR SVG, `Filago/TenantForm`, `Filago/CustomPage`), `createFilagoReactApp` registry, `FilagoIcon`, `useFilagoRouter`, `DateCalendarField`, `TableSelectField`, `QueryBuilderInput`, defence-in-depth `sanitizeHtml`/`safeExtraAttributes`, WCAG focus-trapped modals/drawers, dynamic 50–950 `panel.colors`, Tailwind CSS v4 `@filago/react/theme.css` + standalone `@filago/react/styles.css`, dark mode, mobile drawer, global toasts, interactive SVG charts with tooltips, numbered pagination, column reordering, and RTL/i18n support. |
+| [`@filago/react`](packages/react/README.md) | All 8 built-in Inertia v3 page shells (`Filago/Dashboard`, `Filago/ResourceIndex`, `Filago/ResourceForm`, `Filago/ResourceView`, `Filago/Auth` with MFA enrolment & Email OTP, `Filago/Profile` with QR SVG, `Filago/TenantForm`, `Filago/CustomPage`), `createFilagoReactApp` registry, `FilagoIcon`, `useFilagoRouter`, `useTranslate`, `TableRenderer`, `SchemaRenderer`, `QueryBuilderInput`, defence-in-depth `sanitizeHtml`/`safeExtraAttributes`, WCAG focus-trapped modals/drawers, dynamic 50–950 `panel.colors`, Tailwind CSS v4 `@filago/react/theme.css` + standalone `@filago/react/styles.css`, dark mode, mobile drawer, global toasts, interactive SVG charts with tooltips, numbered pagination, column reordering, and RTL/i18n support. |
 
 ---
 
@@ -165,8 +170,8 @@ export const filago = createFilagoReactApp({
 Register with `filago.Package(panel).WithCommands(commands.All(stager)...)`:
 
 ```bash
-laravel make:filago-panel admin
-laravel make:filago-resource Order --cluster=commerce
+laravel make:filago-panel admin --user=models.User
+laravel make:filago-resource Order --model=models.Order --cluster=commerce
 laravel make:filago-page Billing --cluster=settings
 laravel make:filago-widget RevenueStats
 laravel make:filago-relation OrderItems
@@ -174,7 +179,7 @@ laravel make:filago-cluster Settings
 laravel make:filago-exporter Order
 laravel make:filago-importer Order
 laravel make:filago-plugin AuditLog
-laravel make:filago-user AdminUser --email=admin@example.com
+laravel make:filago-user User --email=admin@example.com
 laravel make:filago-theme admin
 laravel make:filago-form OrderForm
 laravel make:filago-table OrdersTable

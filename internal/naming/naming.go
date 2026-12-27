@@ -32,3 +32,34 @@ func Humanize(s, separators string) string {
 func HumanizePath(path string) string {
 	return Humanize(path[strings.LastIndexByte(path, '.')+1:], "_")
 }
+
+// singularEndings holds the plural endings of English nouns and their singular forms. The
+// first ending that matches applies.
+var singularEndings = []struct{ plural, singular string }{
+	{"people", "person"}, {"children", "child"},
+	{"series", "series"}, {"species", "species"}, {"news", "news"},
+	{"movies", "movie"}, {"cookies", "cookie"}, {"ies", "y"},
+	{"caches", "cache"}, {"ches", "ch"}, {"shes", "sh"}, {"xes", "x"}, {"zzes", "zz"}, {"sses", "ss"},
+	{"ouses", "ouse"}, {"auses", "ause"}, {"uses", "us"}, {"aliases", "alias"}, {"analyses", "analysis"},
+	{"ss", "ss"}, {"us", "us"}, {"is", "is"}, {"s", ""},
+}
+
+// Singular returns the singular form of an English plural noun, for example "Company" for
+// "Companies". It knows the regular endings and a few common exceptions, and it returns any
+// other text as it is.
+func Singular(plural string) string {
+	lower := strings.ToLower(plural)
+	for _, ending := range singularEndings {
+		stem, ok := strings.CutSuffix(lower, ending.plural)
+		if !ok || len(lower) != len(plural) || (stem == "" && ending.singular == "") {
+			continue
+		}
+		result := plural[:len(stem)] + ending.singular
+		if stem == "" {
+			// The ending is the full word, so it has the first letter of the word.
+			return plural[:1] + result[1:]
+		}
+		return result
+	}
+	return plural
+}

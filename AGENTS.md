@@ -6,7 +6,11 @@ This file instructs AI coding agents and human contributors working in the **Fil
 
 ## 1. Repository Layout
 
-- `contracts.go`, `panel.go`, `resource.go`, `page.go`, `router.go`, `response.go`, `evalcontext.go`, `auth.go`, `translator.go`, `package.go` — Root `filago` package (`Panel`, `Resource[T]`, `RelationManager`, `Cluster`, `Plugin`, `TenantProvider`, routes, Reverb channels, `laravel.Package`).
+- `contracts.go`, `panel.go`, `resource.go`, `page.go`, `routes.go`, `package.go`, … — Root `filago` package (`Panel`, `Resource[T]`, `RelationManager`, `Cluster`, `Plugin`, `TenantProvider`, routes, Reverb channels, `laravel.Package`).
+  - Resources: `resource.go` and `policy.go` (interfaces), `bound_resource.go`, `resource_actions.go`, `resource_records.go`, `resource_pages.go`, `form.go`, `table_params.go`, `parent_scope.go`, `relation_manager.go`.
+  - Requests: `routes.go`, `request.go`, `endpoints.go` (sub-protocol handlers), `tokens.go`, `evalcontext.go`, `response.go`, `shared_props.go`, `navigation.go`, `notifications.go`, `transfers.go`, `tenant_pages.go`.
+  - Sign-in: `auth.go` (contracts), `laravel_auth.go`, `laravel_auth_mfa.go`, `mfa_store.go`, `auth_limits.go`, `auth_pages.go`, `sign_in.go`, `mfa_pages.go`, `profile_pages.go`.
+  - Texts: `translator.go` (server) and `translator_interface.go` (texts of `@filago/react`).
 - `wire/v1.go` — Canonical Wire Protocol `v1.0` Go JSON structs.
 - `security/` — HMAC-SHA256 `ContextSigner` and MFA (`TOTP`, email OTP, recovery codes).
 - `data/` & `data/laravelgo/` — `Repository[T]`, boot-compiled `FieldAccessor[T]`, `MemoryRepository[T]`, and `go.laravel.com/model` adapter.
@@ -15,8 +19,8 @@ This file instructs AI coding agents and human contributors working in the **Fil
 - `action/` — Unified `Action`, `ActionGroup`, lazy `/_action/mount` + `/_action/submit` stack, bulk chunking, and streaming CSV Import/Export.
 - `widget/` — Concurrent widgets (`StatsOverview`, `Chart`, `TableWidget`, `Custom`) via `go.laravel.com/task` and `inertia.Defer`.
 - `notify/` — Flash, Database (`filago_notifications`), Reverb notifications, and canonical DB migrations.
-- `internal/` — Small helpers that more than one package uses: `convert` (loose values to numbers, times, and display text), `message` (`:name` placeholders), `naming` (labels from identifiers), and `optional` (variadic flags).
-- `commands/` — Laravel Go CLI generators (`make:filago-*`) and `filago:prune-tmp-uploads`.
+- `internal/` — Small helpers that more than one package uses: `convert` (loose values to numbers, times, and display text), `dotpath` (values in nested state), `message` (`:name` placeholders), `naming` (labels from identifiers), `optional` (variadic flags), and `report` (errors to the application log).
+- `commands/` — Laravel Go CLI generators (`make:filago-*`, with templates in `commands/templates/`) and `filago:prune-tmp-uploads`.
 - `filagotest/` — In-memory testing DSL built on `go.laravel.com/laraveltest`.
 - `packages/core/` — `@filago/core` TypeScript Wire `v1.0` types and sub-protocol clients.
 - `packages/react/` — `@filago/react` Inertia v3 page shells, Tailwind CSS v4 `.fg-*` tokens, and `createFilagoReactApp` registry.
@@ -71,8 +75,8 @@ Never guess `go.laravel.com` APIs from Laravel PHP or older Go frameworks.
 | Changed Code Path | Required Documentation & Skill Updates |
 | :--- | :--- |
 | `wire/v1.go` or `packages/core/src/wire.ts` | Update **both** `wire/v1.go` and `packages/core/src/wire.ts` in lockstep, update [`docs/wire-protocol.md`](docs/wire-protocol.md), and update `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
-| `contracts.go`, `panel.go`, `router.go`, `package.go` | Update [`docs/getting-started.md`](docs/getting-started.md), [`docs/architecture.md`](docs/architecture.md), [`docs/multi-tenancy-plugins.md`](docs/multi-tenancy-plugins.md), and `README.md` (if public entry points changed). |
-| `resource.go`, `page.go` | Update [`docs/resources.md`](docs/resources.md), [`docs/capabilities.md`](docs/capabilities.md), and `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
+| `contracts.go`, `panel.go`, `routes.go`, `package.go`, auth, MFA, and tenant files | Update [`docs/getting-started.md`](docs/getting-started.md), [`docs/architecture.md`](docs/architecture.md), [`docs/multi-tenancy-plugins.md`](docs/multi-tenancy-plugins.md), and `README.md` (if public entry points changed). |
+| `resource*.go`, `bound_resource.go`, `relation_manager.go`, `policy.go`, `page.go` | Update [`docs/resources.md`](docs/resources.md), [`docs/capabilities.md`](docs/capabilities.md), and `.agents/skills/building-with-filago/references/api-cheatsheet.md`. |
 | `schema/` | Update [`docs/schemas.md`](docs/schemas.md) and [`docs/capabilities.md`](docs/capabilities.md). |
 | `table/` | Update [`docs/tables.md`](docs/tables.md) and [`docs/capabilities.md`](docs/capabilities.md). |
 | `action/` | Update [`docs/actions.md`](docs/actions.md) and [`docs/capabilities.md`](docs/capabilities.md). |

@@ -2,6 +2,7 @@ package filago
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -86,39 +87,33 @@ func (fp *FilagoPackage) Register(app *laravel.Registrar) error {
 	}
 
 	for _, panel := range fp.cfg.Panels {
-		p := panel
-		if err := p.Boot(); err != nil {
-			return fmt.Errorf("filago: boot panel %q: %w", p.ID(), err)
+		if err := panel.Boot(); err != nil {
+			return fmt.Errorf("filago: boot panel %q: %w", panel.ID(), err)
 		}
-
 		app.Web(func(route *routing.Router, _ *config.Config) {
-			if err := p.RegisterRoutes(route); err != nil {
+			if err := panel.RegisterRoutes(route); err != nil {
 				panic(err)
 			}
 		})
-
-		app.Channels(func(ch *routing.Channels) {
-			p.RegisterChannels(ch)
-		})
+		app.Channels(panel.RegisterChannels)
 	}
 
-	// Schedule automatic pruning of abandoned filago-tmp/ uploads when configured.
 	if fp.cfg.PruneUploadsAfter > 0 {
-		maxAge := fp.cfg.PruneUploadsAfter
-		panels := fp.cfg.Panels
 		app.Schedule(func(_ context.Context, s *schedule.Schedule) {
-			s.Call("filago:prune-tmp-uploads", func(ctx context.Context) error {
-				for _, p := range panels {
-					if pruner, ok := p.UploadStager().(schema.UploadPruner); ok {
-						if _, err := pruner.PruneExpired(ctx, maxAge); err != nil {
-							return err
-						}
-					}
-				}
-				return nil
-			}).Hourly()
+			s.Call("filago:prune-tmp-uploads", fp.pruneUploads).Hourly()
 		})
 	}
-
 	return nil
+}
+
+// pruneUploads deletes the staged uploads that no form saved in time.
+func (fp *FilagoPackage) pruneUploads(ctx context.Context) error {
+	var errs []error
+	for _, panel := range fp.cfg.Panels {
+		if pruner, ok := panel.UploadStager().(schema.UploadPruner); ok {
+			_, err := pruner.PruneExpired(ctx, fp.cfg.PruneUploadsAfter)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

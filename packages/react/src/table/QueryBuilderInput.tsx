@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { SelectOption } from '@filago/core';
 import { FilagoIcon } from '../components/Icon.js';
+import { useTranslate, type Translate } from '../i18n.js';
 
 export interface QueryBuilderRuleConfig {
   column: string;
@@ -31,28 +32,31 @@ export interface QueryBuilderInputProps {
   label?: string;
 }
 
-const OPERATOR_LABELS: Record<string, string> = {
-  eq: 'equals',
-  neq: 'does not equal',
-  contains: 'contains',
-  not_contains: 'does not contain',
-  starts_with: 'starts with',
-  ends_with: 'ends with',
-  gt: 'greater than',
-  gte: 'greater than or equal',
-  lt: 'less than',
-  lte: 'less than or equal',
-  between: 'between',
-  in: 'is any of',
-  not_in: 'is none of',
-  is_true: 'is true',
-  is_false: 'is false',
-  date_eq: 'is on date',
-  date_gt: 'is after',
-  date_lt: 'is before',
-  null: 'is empty',
-  not_null: 'is not empty',
-};
+function operatorLabel(t: Translate, operator: string): string {
+  const labels: Record<string, string> = {
+    eq: t('operator_eq', 'equals'),
+    neq: t('operator_neq', 'does not equal'),
+    contains: t('operator_contains', 'contains'),
+    not_contains: t('operator_not_contains', 'does not contain'),
+    starts_with: t('operator_starts_with', 'starts with'),
+    ends_with: t('operator_ends_with', 'ends with'),
+    gt: t('operator_gt', 'is greater than'),
+    gte: t('operator_gte', 'is greater than or equal to'),
+    lt: t('operator_lt', 'is less than'),
+    lte: t('operator_lte', 'is less than or equal to'),
+    between: t('operator_between', 'is between'),
+    in: t('operator_in', 'is any of'),
+    not_in: t('operator_not_in', 'is none of'),
+    is_true: t('operator_is_true', 'is true'),
+    is_false: t('operator_is_false', 'is false'),
+    date_eq: t('operator_date_eq', 'is on'),
+    date_gt: t('operator_date_gt', 'is after'),
+    date_lt: t('operator_date_lt', 'is before'),
+    null: t('operator_null', 'is empty'),
+    not_null: t('operator_not_null', 'is not empty'),
+  };
+  return labels[operator] ?? operator;
+}
 
 const VALUELESS_OPERATORS = new Set(['null', 'not_null', 'is_true', 'is_false']);
 
@@ -132,10 +136,11 @@ export function QueryBuilderInput({
   disabled = false,
   label,
 }: QueryBuilderInputProps) {
+  const t = useTranslate();
   const root = normalizeRootGroup(value);
 
   return (
-    <div className="fg-qb" aria-label={label ?? 'Query builder'}>
+    <div className="fg-qb" role="group" aria-label={label ?? t('query_builder', 'Query builder')}>
       <QueryBuilderGroupEditor
         group={root}
         rules={rules}
@@ -164,6 +169,7 @@ function QueryBuilderGroupEditor({
   onChange,
   onRemove,
 }: GroupEditorProps) {
+  const t = useTranslate();
   const ruleMap = new Map(rules.map((r) => [r.column, r]));
 
   const updateChild = (index: number, nextChild: QueryBuilderNode) => {
@@ -200,9 +206,9 @@ function QueryBuilderGroupEditor({
   return (
     <div className="fg-qb-group" data-depth={depth}>
       <div className="fg-qb-group-header">
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 600, opacity: 0.75 }}>Match</span>
-          <div className="fg-btn-group" role="group" aria-label="Rule combiner">
+        <div className="fg-cell-line">
+          <span className="fg-fo-label">{t('match', 'Match')}</span>
+          <div className="fg-btn-group" role="group" aria-label={t('match', 'Match')}>
             <button
               type="button"
               className="fg-ac-btn fg-btn-xs"
@@ -210,7 +216,7 @@ function QueryBuilderGroupEditor({
               disabled={disabled}
               onClick={() => onChange({ ...group, combiner: 'and' })}
             >
-              AND
+              {t('match_all', 'All rules')}
             </button>
             <button
               type="button"
@@ -219,12 +225,12 @@ function QueryBuilderGroupEditor({
               disabled={disabled}
               onClick={() => onChange({ ...group, combiner: 'or' })}
             >
-              OR
+              {t('match_any', 'Any rule')}
             </button>
           </div>
         </div>
 
-        <div style={{ display: 'inline-flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+        <div className="fg-ta-toolbar-group">
           <button
             type="button"
             className="fg-ac-btn fg-btn-xs"
@@ -232,7 +238,7 @@ function QueryBuilderGroupEditor({
             onClick={addRule}
           >
             <FilagoIcon name="heroicon-o-plus" size={13} />
-            <span>Add rule</span>
+            <span>{t('add_rule', 'Add rule')}</span>
           </button>
           <button
             type="button"
@@ -241,7 +247,7 @@ function QueryBuilderGroupEditor({
             onClick={addSubGroup}
           >
             <FilagoIcon name="heroicon-o-squares-2x2" size={13} />
-            <span>Add group</span>
+            <span>{t('add_group', 'Add group')}</span>
           </button>
           {onRemove && (
             <button
@@ -249,7 +255,7 @@ function QueryBuilderGroupEditor({
               className="fg-ac-btn fg-btn-xs"
               data-color="danger"
               disabled={disabled}
-              aria-label="Remove group"
+              aria-label={t('remove_group', 'Remove group')}
               onClick={onRemove}
             >
               <FilagoIcon name="heroicon-o-trash" size={13} />
@@ -259,9 +265,7 @@ function QueryBuilderGroupEditor({
       </div>
 
       {group.children.length === 0 ? (
-        <p style={{ margin: '0.35rem 0 0', fontSize: '0.8125rem', opacity: 0.7 }}>
-          No rules configured. Click &ldquo;Add rule&rdquo; to filter records.
-        </p>
+        <p className="fg-muted">{t('no_rules', 'There are no rules yet.')}</p>
       ) : (
         <div className="fg-qb-children">
           {group.children.map((child, idx) =>
@@ -310,14 +314,14 @@ function ListValueInput({
   disabled: boolean;
   onChange: (next: string[]) => void;
 }) {
+  const t = useTranslate();
   const [text, setText] = useState(values.join(', '));
   const shown = parseList(text).join() === values.join() ? text : values.join(', ');
   return (
     <input
       type="text"
       className="fg-fo-input"
-      aria-label="Comma-separated values"
-      placeholder="val1, val2"
+      aria-label={t('comma_separated_values', 'Values, with a comma between them')}
       disabled={disabled}
       value={shown}
       onChange={(e) => {
@@ -345,6 +349,7 @@ function QueryBuilderRuleRow({
   onChange,
   onRemove,
 }: RuleRowProps) {
+  const t = useTranslate();
   const operators = ruleConfig?.operators ?? ['eq', 'neq', 'contains', 'null', 'not_null'];
   const activeOp = operators.includes(ruleNode.operator) ? ruleNode.operator : operators[0] ?? 'eq';
   const kind = ruleConfig?.kind ?? 'text';
@@ -368,18 +373,18 @@ function QueryBuilderRuleRow({
           <input
             type={inputType}
             className="fg-fo-input"
-            aria-label="Minimum value"
-            placeholder="From"
+            aria-label={t('from', 'From')}
+            placeholder={t('from', 'From')}
             disabled={disabled}
             value={String(low)}
             onChange={(e) => setValue([parseInput(e.target.value), high])}
           />
-          <span style={{ fontSize: '0.75rem', opacity: 0.7 }}>and</span>
+          <span className="fg-muted">–</span>
           <input
             type={inputType}
             className="fg-fo-input"
-            aria-label="Maximum value"
-            placeholder="To"
+            aria-label={t('to', 'To')}
+            placeholder={t('to', 'To')}
             disabled={disabled}
             value={String(high)}
             onChange={(e) => setValue([low, parseInput(e.target.value)])}
@@ -396,7 +401,7 @@ function QueryBuilderRuleRow({
           : [];
       if (ruleConfig?.options && ruleConfig.options.length > 0) {
         return (
-          <div className="fg-qb-multi" role="group" aria-label="Select values">
+          <div className="fg-qb-multi" role="group" aria-label={t('values', 'Values')}>
             {ruleConfig.options.map((opt) => {
               const isChecked = selected.includes(opt.value);
               return (
@@ -429,12 +434,12 @@ function QueryBuilderRuleRow({
       return (
         <select
           className="fg-fo-input"
-          aria-label="Rule value"
+          aria-label={t('value', 'Value')}
           disabled={disabled}
           value={String(ruleNode.value ?? '')}
           onChange={(e) => setValue(e.target.value)}
         >
-          <option value="">Select…</option>
+          <option value="">{t('select_option', 'Select an option')}</option>
           {ruleConfig.options.map((opt) => (
             <option key={opt.value} value={opt.value} disabled={opt.disabled}>
               {opt.label}
@@ -452,13 +457,13 @@ function QueryBuilderRuleRow({
       return (
         <select
           className="fg-fo-input"
-          aria-label="Boolean value"
+          aria-label={t('value', 'Value')}
           disabled={disabled}
           value={boolStr}
           onChange={(e) => setValue(e.target.value === 'true')}
         >
-          <option value="true">True</option>
-          <option value="false">False</option>
+          <option value="true">{t('yes', 'Yes')}</option>
+          <option value="false">{t('no', 'No')}</option>
         </select>
       );
     }
@@ -468,7 +473,7 @@ function QueryBuilderRuleRow({
         <input
           type="date"
           className="fg-fo-input"
-          aria-label="Date value"
+          aria-label={t('value', 'Value')}
           disabled={disabled}
           value={String(ruleNode.value ?? '')}
           onChange={(e) => setValue(e.target.value)}
@@ -481,8 +486,7 @@ function QueryBuilderRuleRow({
         <input
           type="number"
           className="fg-fo-input"
-          aria-label="Numeric value"
-          placeholder="0"
+          aria-label={t('value', 'Value')}
           disabled={disabled}
           value={ruleNode.value === undefined || ruleNode.value === null ? '' : String(ruleNode.value)}
           onChange={(e) => setValue(parseInput(e.target.value))}
@@ -494,8 +498,8 @@ function QueryBuilderRuleRow({
       <input
         type="text"
         className="fg-fo-input"
-        aria-label="Rule value"
-        placeholder="Value…"
+        aria-label={t('value', 'Value')}
+        placeholder={t('value', 'Value')}
         disabled={disabled}
         value={String(ruleNode.value ?? '')}
         onChange={(e) => setValue(e.target.value)}
@@ -507,7 +511,7 @@ function QueryBuilderRuleRow({
     <div className="fg-qb-rule">
       <select
         className="fg-fo-input"
-        aria-label="Column"
+        aria-label={t('column', 'Column')}
         disabled={disabled}
         value={ruleNode.key}
         onChange={(e) => {
@@ -529,7 +533,7 @@ function QueryBuilderRuleRow({
 
       <select
         className="fg-fo-input"
-        aria-label="Operator"
+        aria-label={t('operator', 'Operator')}
         disabled={disabled}
         value={activeOp}
         onChange={(e) => {
@@ -551,7 +555,7 @@ function QueryBuilderRuleRow({
       >
         {operators.map((op) => (
           <option key={op} value={op}>
-            {OPERATOR_LABELS[op] ?? op}
+            {operatorLabel(t, op)}
           </option>
         ))}
       </select>
@@ -561,7 +565,7 @@ function QueryBuilderRuleRow({
       <button
         type="button"
         className="fg-ac-btn fg-icon-btn fg-btn-xs"
-        aria-label="Remove rule"
+        aria-label={t('remove_rule', 'Remove rule')}
         disabled={disabled}
         onClick={onRemove}
       >

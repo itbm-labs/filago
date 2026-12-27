@@ -361,7 +361,7 @@ func TestSchemaSubProtocolsPopulateRecordAndValidateWizardStep(t *testing.T) {
 	evalRes.AssertOK().AssertJSONPath("state_patch.status", "from_record:ORD-777")
 
 	// 2. /_schema/options populates ec.Record as well.
-	optRes := ft.Client().GetJSON("/admin/_schema/options?context_token=" + tok + "&path=customer_id&search=acme")
+	optRes := ft.SearchOptions(wire.SchemaOptionsRequest{ContextToken: tok, Path: "customer_id", Search: "acme"})
 	optRes.AssertOK().AssertJSONPath("options.0.label", "ORD-777:acme")
 
 	// 3. /_schema/validate-step rejects invalid step 0 (both required rule & record-aware custom rule) with 422.
@@ -709,7 +709,7 @@ func TestUniversalActionsFormSubActionsReplicateCreateAnotherAndDeferLoading(t *
 		ContextToken: mTbl.ContextToken,
 		MountStack:   []wire.MountFrame{{Action: "view", RecordKey: "ord_1"}},
 	})
-	mView.AssertOK().AssertJSONPath("schema.state.number", "INV-1")
+	mView.AssertOK().AssertJSONPath("schema.nodes.0.props.formatted", "INV-1")
 }
 
 // -----------------------------------------------------------------------------
@@ -904,9 +904,10 @@ func TestRelationManagerInteractiveCRUDCellReorderAndPivot(t *testing.T) {
 		ContextToken: relTbl.ContextToken,
 		OrderedKeys:  []string{"li_2", "li_1"},
 	}).AssertNoContent()
+	li1, _ := lineItems.Find(context.Background(), "li_1", "")
 	li2, _ := lineItems.Find(context.Background(), "li_2", "")
-	if li2.Position != 1 {
-		t.Fatalf("expected li_2 reordered to position 1, got %d", li2.Position)
+	if li2.Position >= li1.Position {
+		t.Fatalf("expected li_2 before li_1, got positions %d and %d", li2.Position, li1.Position)
 	}
 
 	// 5. Pivot Attach + SearchAttachableOptions + Detach via PivotRepository auto-detection.
@@ -919,7 +920,7 @@ func TestRelationManagerInteractiveCRUDCellReorderAndPivot(t *testing.T) {
 	attachTok := mAttach.JSON[wire.ActionMountResponse]().ActionToken
 
 	// Search attachable options through /_schema/options using the relation action token!
-	optRes := ft.Client().GetJSON("/admin/_schema/options?context_token=" + attachTok + "&path=record_id&search=gold")
+	optRes := ft.SearchOptions(wire.SchemaOptionsRequest{ContextToken: attachTok, Path: "record_id", Search: "gold"})
 	optRes.AssertOK().AssertJSONPath("options.0.label", "ORD-1:VIP:gold")
 
 	// Submit attach with pivot payload.
@@ -1103,7 +1104,6 @@ func TestSingularResourceURLsAndNestedTenantIsolation(t *testing.T) {
 	view := ft.Visit("settings")
 	view.AssertOK()
 	view.AssertProp("edit_url", "/admin/acme/settings/edit")
-	view.AssertProp("delete_url", "")
 	view.AssertProp("can_delete", false)
 
 	// Nested child belonging to another tenant CANNOT be updated through parentScopedRepo.
@@ -1297,10 +1297,7 @@ func (a *mockAuthProvider) MFAStatus(_ context.Context, user filago.PanelUser) (
 }
 
 func (a *mockAuthProvider) SetupTOTP(_ *web.Request, user filago.PanelUser) (filago.TOTPSetup, error) {
-	secret, err := security.GenerateTOTPSecret()
-	if err != nil {
-		return filago.TOTPSetup{}, err
-	}
+	secret := security.GenerateTOTPSecret()
 	return filago.TOTPSetup{
 		Secret:          secret,
 		ProvisioningURI: security.TOTPProvisioningURI(secret, user.FilagoName(), security.TOTPConfig{Issuer: "Filago"}),
@@ -1311,10 +1308,7 @@ func (a *mockAuthProvider) EnableTOTP(_ *web.Request, user filago.PanelUser, sec
 	if !security.VerifyTOTP(secret, code, a.fixedTime, security.TOTPConfig{}) {
 		return nil, filago.ErrInvalidMFACode
 	}
-	plain, hashes, err := security.GenerateRecoveryCodes(8)
-	if err != nil {
-		return nil, err
-	}
+	plain, hashes := security.GenerateRecoveryCodes(8)
 	a.mu.Lock()
 	u := a.usersByID[user.FilagoID()]
 	u.TOTPSecret = secret
@@ -1365,10 +1359,11 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 
 	ft := filagotest.New(t, panel)
 
-	// 1. Unauthenticated browser request redirects to /admin/login; JSON/Inertia gets 401.
+	// 1. Unauthenticated browser request redirects to /admin/login; JSON gets 401.
 	ft.Client().WithoutRedirects().WithHeader("Accept", "text/html").Get("/admin").
 		AssertRedirect("/admin/login")
-	ft.Visit("").AssertUnauthorized()
+	ft.Visit("").AssertProp("mode", "login")
+	ft.Client().GetJSON("/admin").AssertUnauthorized()
 
 	// 2. Register a new account -> sends verification email, redirects to /admin/email/verify.
 	regRes := ft.Client().PostJSON("/admin/register", filago.RegisterInput{
@@ -1379,10 +1374,11 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 	})
 	regRes.AssertCreated().AssertJSONPath("redirect_url", "/admin/email/verify")
 
-	// Unverified browser is redirected to /admin/email/verify; Inertia/JSON gets 403.
+	// Unverified browser is redirected to /admin/email/verify; JSON gets 403.
 	ft.Client().WithoutRedirects().WithHeader("Accept", "text/html").Get("/admin").
 		AssertRedirect("/admin/email/verify")
-	ft.Visit("").AssertForbidden()
+	ft.Visit("").AssertProp("mode", "verify_email")
+	ft.Client().GetJSON("/admin").AssertForbidden()
 
 	// Resend verification & verify email link.
 	ft.Client().PostJSON("/admin/email/verification-notification", map[string]any{}).AssertOK()
@@ -1409,26 +1405,19 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 		PasswordConfirmation: "newsecretpass456",
 	}).AssertOK()
 
-	// 4. Enable TOTP MFA on Profile (verify both qr_uri and provisioning_uri + unified POST /admin/profile/mfa).
-	setupRes := ft.Client().PostJSON("/admin/profile/mfa", map[string]any{"action": "setup"})
+	// 4. Enable TOTP MFA on Profile with the secret that setup stored in the session.
+	setupRes := ft.Client().PostJSON("/admin/profile/mfa/setup", nil)
 	setupRes.AssertOK()
-	setup := setupRes.JSON[struct {
-		Secret          string `json:"secret"`
-		QRURI           string `json:"qr_uri"`
-		ProvisioningURI string `json:"provisioning_uri"`
-	}]()
-	if setup.Secret == "" || !strings.HasPrefix(setup.QRURI, "otpauth://totp/") || setup.QRURI != setup.ProvisioningURI {
-		t.Fatalf("expected valid TOTP setup with qr_uri, got %+v", setup)
+	setup := setupRes.JSON[filago.TOTPSetup]()
+	if setup.Secret == "" || !strings.HasPrefix(setup.ProvisioningURI, "otpauth://totp/") || setup.QRSVG == "" {
+		t.Fatalf("expected a TOTP setup, got %+v", setup)
 	}
 	validCode, err := security.GenerateTOTP(setup.Secret, ap.fixedTime, security.TOTPConfig{})
 	if err != nil {
 		t.Fatalf("GenerateTOTP: %v", err)
 	}
-	enableRes := ft.Client().PostJSON("/admin/profile/mfa", map[string]any{
-		"action": "confirm",
-		"code":   validCode, // relies on pending session secret!
-	})
-	enableRes.AssertOK().AssertJSONPath("enabled", true).AssertJSONPath("confirmed", true)
+	enableRes := ft.Client().PostJSON("/admin/profile/mfa/enable", map[string]any{"code": validCode})
+	enableRes.AssertOK().AssertJSONPath("enabled", true)
 	recoveryCodes := enableRes.JSON[struct {
 		RecoveryCodes []string `json:"recovery_codes"`
 	}]().RecoveryCodes
@@ -1438,7 +1427,7 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 
 	// 5. Logout, Password Reset, and Login with MFA challenge!
 	ft.Logout().AssertOK()
-	ft.Visit("").AssertUnauthorized()
+	ft.Visit("").AssertProp("mode", "login")
 
 	ft.Client().PostJSON("/admin/password-reset", map[string]any{"email": "ada.byron@example.com"}).AssertOK()
 	ft.Client().PostJSON("/admin/password-reset/reset_tok_123", filago.ResetPasswordInput{
@@ -1452,10 +1441,11 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 	loginRes := ft.Login("ada.byron@example.com", "resetpass789")
 	loginRes.AssertOK().AssertJSONPath("mfa_required", true).AssertJSONPath("redirect_url", "/admin/mfa")
 
-	// Before MFA verification, /admin redirects browser to /admin/mfa and blocks Inertia with 403.
+	// Before MFA verification, /admin redirects browser to /admin/mfa and blocks JSON with 403.
 	ft.Client().WithoutRedirects().WithHeader("Accept", "text/html").Get("/admin").
 		AssertRedirect("/admin/mfa")
-	ft.Visit("").AssertForbidden()
+	ft.Visit("").AssertProp("mode", "mfa")
+	ft.Client().GetJSON("/admin").AssertForbidden()
 
 	// Wrong MFA code returns 422; valid recovery_code unlocks panel (and is single-use!).
 	ft.Client().PostJSON("/admin/mfa", map[string]any{"code": "000000"}).AssertUnprocessable()
@@ -1464,14 +1454,8 @@ func TestNativeAuthRegisterPasswordResetEmailVerifyProfileAndMFA(t *testing.T) {
 
 	// Disabling MFA requires the current password (empty or wrong password -> 422).
 	ft.Client().DeleteJSON("/admin/profile/mfa").AssertUnprocessable()
-	ft.Client().PostJSON("/admin/profile/mfa", map[string]any{
-		"action":   "disable",
-		"password": "wrong-password",
-	}).AssertUnprocessable()
-	ft.Client().PostJSON("/admin/profile/mfa", map[string]any{
-		"action":   "disable",
-		"password": "resetpass789",
-	}).AssertOK().AssertJSONPath("enabled", false)
+	ft.Client().DeleteJSON("/admin/profile/mfa", map[string]any{"password": "wrong-password"}).AssertUnprocessable()
+	ft.Client().DeleteJSON("/admin/profile/mfa", map[string]any{"password": "resetpass789"}).AssertOK().AssertJSONPath("enabled", false)
 }
 
 // Also verify LaravelAuthProvider[U] against real go.laravel.com/auth.Session + SQLite DB.
@@ -1540,7 +1524,7 @@ func TestLaravelAuthProviderWithSessionGuard(t *testing.T) {
 		AssertProp("filago.auth.user.name", "Grace Hopper")
 
 	client.PostJSON("/admin/logout", map[string]any{}).AssertOK()
-	client.WithHeader("X-Inertia", "true").Get("/admin").AssertUnauthorized()
+	client.WithHeader("X-Inertia", "true").Get("/admin").AssertProp("mode", "login")
 }
 
 // -----------------------------------------------------------------------------
@@ -1695,7 +1679,7 @@ func TestMultiTenancyRegistrationProfileBillingSubdomainNavAndNotifications(t *t
 		AssertProp("mode", "register")
 	ft.Client().PostJSON("/admin/tenants/new", map[string]any{
 		"state": map[string]any{"name": "Stark Industries", "slug": "stark"},
-	}).AssertCreated().AssertJSONPath("redirect_url", "/admin/stark").AssertJSONPath("slug", "stark")
+	}).AssertCreated().AssertJSONPath("redirect_url", "/admin/stark").AssertJSONPath("tenant.slug", "stark")
 
 	// 4. Tenant Profile hydrates and updates workspace settings.
 	ft.Visit("tenant-profile").AssertOK().AssertInertia("Filago/TenantForm").

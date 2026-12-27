@@ -775,7 +775,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 			t.Fatalf("expected ErrNotFound for child belonging to another parent, got %v", err)
 		}
 
-		page, err := commentsRel.PaginateFor(ctx, art1, data.QuerySpec{TenantID: "org_1"}, nil)
+		page, err := commentsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{TenantID: "org_1"}, nil)
 		if err != nil || page.Total != 2 {
 			t.Fatalf("expected 2 comments on art1, got total=%d err=%v", page.Total, err)
 		}
@@ -859,7 +859,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if rel.Kind() != "has_many_through" {
 			t.Fatalf("expected has_many_through, got %q", rel.Kind())
 		}
-		page, err := rel.PaginateFor(ctx, proj1, data.QuerySpec{
+		page, err := rel.ForParent(proj1).Paginate(ctx, data.QuerySpec{
 			Sorts: []data.SortSpec{{Column: "commit_sha", Direction: "asc"}},
 		}, nil)
 		if err != nil {
@@ -914,7 +914,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 			t.Fatalf("expected pinned=true in article_tag join row, got %v err=%v", pinnedVal, err)
 		}
 
-		page, err := tagsRel.PaginateFor(ctx, art1, data.QuerySpec{
+		page, err := tagsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{
 			Sorts: []data.SortSpec{{Column: "name", Direction: "asc"}},
 		}, nil)
 		if err != nil || page.Total != 2 || page.Items[0].Name != "go" || page.Items[1].Name != "sql" {
@@ -925,7 +925,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := tagsRel.Sync(ctx, art1, []string{tagsRel.KeyOf(tSQL), tagsRel.KeyOf(tUI)}); err != nil {
 			t.Fatalf("Sync: %v", err)
 		}
-		page, err = tagsRel.PaginateFor(ctx, art1, data.QuerySpec{
+		page, err = tagsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{
 			Sorts: []data.SortSpec{{Column: "name", Direction: "asc"}},
 		}, nil)
 		if err != nil || page.Total != 2 || page.Items[0].Name != "sql" || page.Items[1].Name != "ui" {
@@ -936,7 +936,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := tagsRel.Detach(ctx, art1, tagsRel.KeyOf(tSQL)); err != nil {
 			t.Fatalf("Detach: %v", err)
 		}
-		page, err = tagsRel.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		page, err = tagsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || page.Total != 1 || page.Items[0].Name != "ui" {
 			t.Fatalf("expected [ui] after Detach, got %+v err=%v", page.Items, err)
 		}
@@ -946,7 +946,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := tagsRel.ForParent(art1).Create(ctx, &tCreated); err != nil {
 			t.Fatalf("Create related tag: %v", err)
 		}
-		page, err = tagsRel.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		page, err = tagsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || page.Total != 2 {
 			t.Fatalf("expected 2 tags after Create, got total=%d err=%v", page.Total, err)
 		}
@@ -958,7 +958,7 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := tagsRel.Sync(ctx, art1, nil); err != nil {
 			t.Fatalf("Sync empty: %v", err)
 		}
-		page, err = tagsRel.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		page, err = tagsRel.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || page.Total != 0 {
 			t.Fatalf("expected 0 tags after empty Sync, got total=%d err=%v", page.Total, err)
 		}
@@ -986,11 +986,11 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		}
 
 		// Article and Video both have ID=1, so morph_type MUST isolate them!
-		artPage, err := artRemarks.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err := artRemarks.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 1 || artPage.Items[0].Body != "Article remark" {
 			t.Fatalf("expected only article remark, got %+v err=%v", artPage.Items, err)
 		}
-		vidPage, err := vidRemarks.PaginateFor(ctx, vid1, data.QuerySpec{}, nil)
+		vidPage, err := vidRemarks.ForParent(vid1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || vidPage.Total != 1 || vidPage.Items[0].Body != "Video remark" {
 			t.Fatalf("expected only video remark, got %+v err=%v", vidPage.Items, err)
 		}
@@ -1007,14 +1007,14 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := artRemarksWithInverse.Associate(ctx, art1, artRemarks.KeyOf(loose)); err != nil {
 			t.Fatalf("Associate morph_many: %v", err)
 		}
-		artPage, err = artRemarks.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err = artRemarks.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 2 {
 			t.Fatalf("expected 2 remarks on art1 after Associate, got total=%d err=%v", artPage.Total, err)
 		}
 		if err := artRemarks.Dissociate(ctx, art1, artRemarks.KeyOf(loose)); err != nil {
 			t.Fatalf("Dissociate morph_many: %v", err)
 		}
-		artPage, err = artRemarks.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err = artRemarks.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 1 {
 			t.Fatalf("expected 1 remark on art1 after Dissociate, got total=%d err=%v", artPage.Total, err)
 		}
@@ -1045,11 +1045,11 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		}
 
 		// Morph type isolation when art1.ID == vid1.ID == 1.
-		artPage, err := artTopics.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err := artTopics.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 1 || artPage.Items[0].Name != "backend" {
 			t.Fatalf("expected [backend] on art1, got %+v err=%v", artPage.Items, err)
 		}
-		vidPage, err := vidTopics.PaginateFor(ctx, vid1, data.QuerySpec{}, nil)
+		vidPage, err := vidTopics.ForParent(vid1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || vidPage.Total != 1 || vidPage.Items[0].Name != "media" {
 			t.Fatalf("expected [media] on vid1, got %+v err=%v", vidPage.Items, err)
 		}
@@ -1058,14 +1058,14 @@ func TestLaravelGoRelatedRepositoryAllRelationTypes(t *testing.T) {
 		if err := artTopics.Sync(ctx, art1, []string{artTopics.KeyOf(topBackend), artTopics.KeyOf(topMedia)}); err != nil {
 			t.Fatalf("Sync morph_to_many: %v", err)
 		}
-		artPage, err = artTopics.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err = artTopics.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 2 {
 			t.Fatalf("expected 2 topics on art1 after Sync, got total=%d err=%v", artPage.Total, err)
 		}
 		if err := artTopics.Detach(ctx, art1, artTopics.KeyOf(topBackend)); err != nil {
 			t.Fatalf("Detach morph_to_many: %v", err)
 		}
-		artPage, err = artTopics.PaginateFor(ctx, art1, data.QuerySpec{}, nil)
+		artPage, err = artTopics.ForParent(art1).Paginate(ctx, data.QuerySpec{}, nil)
 		if err != nil || artPage.Total != 1 || artPage.Items[0].Name != "media" {
 			t.Fatalf("expected [media] on art1 after Detach, got %+v err=%v", artPage.Items, err)
 		}

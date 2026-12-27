@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -86,7 +87,7 @@ func TestStackedActionMountAndSubmitPatchesParentModal(t *testing.T) {
 	}
 
 	mountRes := action.Mount(resolved, ec, signer, baseClaims, stack)
-	if mountRes.Status != http.StatusOK || mountRes.Response.Operation != "edit.createOption" {
+	if mountRes.Status != http.StatusOK || mountRes.Response.Operation != "edit/createOption@customer_id" {
 		t.Fatalf("unexpected mount result: %+v err=%v", mountRes, mountRes.Err)
 	}
 	if mountRes.Response.Schema == nil || len(mountRes.Response.Schema.Nodes) != 2 {
@@ -95,7 +96,7 @@ func TestStackedActionMountAndSubmitPatchesParentModal(t *testing.T) {
 
 	// Verify signed action_token enforces user + tenant + operation.
 	claims, err := signer.Verify(mountRes.Response.ActionToken, "usr_7", "sess_1", "org_42")
-	if err != nil || claims.Operation != "edit.createOption" || claims.RecordKey != "ord_104" {
+	if err != nil || claims.Operation != "edit/createOption@customer_id" || claims.RecordKey != "ord_104" {
 		t.Fatalf("unexpected verified action token claims: %+v err=%v", claims, err)
 	}
 
@@ -229,11 +230,8 @@ func TestStreamingCSVExportAndImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportCSV: %v", err)
 	}
-	if impRes.Event.ProcessedRows != 2 || impRes.Event.SuccessfulRows != 2 || impRes.Event.FailedRows != 1 || len(impRes.Errors) != 1 {
+	if impRes.Event.ProcessedRows != 3 || impRes.Event.SuccessfulRows != 2 || impRes.Event.FailedRows != 1 || len(impRes.Errors) != 1 {
 		t.Fatalf("unexpected import result: %+v", impRes)
-	}
-	if impRes.Event.FailedRowsURL == nil || !strings.Contains(*impRes.Event.FailedRowsURL, "imp_test") {
-		t.Fatalf("expected FailedRowsURL populated when failed rows exist, got %+v", impRes.Event.FailedRowsURL)
 	}
 	if len(imported) != 2 || imported[0]["name"] != "Northwind" {
 		t.Fatalf("unexpected imported rows: %+v", imported)
@@ -254,7 +252,32 @@ func TestHiddenActionCannotBeMounted(t *testing.T) {
 	}
 }
 
-func TestSubmitWithOptionsCommitUploadsAfterAuthAndValidation(t *testing.T) {
+// recordingStager records what happens to staged files.
+type recordingStager struct{ committed, deleted, rolledBack []string }
+
+func (s *recordingStager) Stage(context.Context, string, string, string, io.Reader) (string, wire.FileMeta, error) {
+	return "", wire.FileMeta{}, nil
+}
+
+func (s *recordingStager) Commit(_ context.Context, _, token, _, _ string) (string, error) {
+	if token == "up_expired" {
+		return "", schema.ErrUploadExpired
+	}
+	s.committed = append(s.committed, token)
+	return "uploads/" + token, nil
+}
+
+func (s *recordingStager) DeleteTemp(_ context.Context, _, token string) error {
+	s.deleted = append(s.deleted, token)
+	return nil
+}
+
+func (s *recordingStager) DeleteCommitted(_ context.Context, _, path string) error {
+	s.rolledBack = append(s.rolledBack, path)
+	return nil
+}
+
+func TestSubmitCommitsUploadsOnlyForAnAllowedActionWithValidData(t *testing.T) {
 	t.Parallel()
 
 	bp := schema.NewBlueprint(
@@ -262,92 +285,59 @@ func TestSubmitWithOptionsCommitUploadsAfterAuthAndValidation(t *testing.T) {
 		schema.FileUpload("attachment").Required(),
 		schema.FileUpload("secret_upload").Hidden(),
 	)
-
-	commitCalls := 0
-	var committedState map[string]any
-	opts := action.SubmitOptions{
-		CommitUploads: func(_ context.Context, _ *schema.Blueprint, state map[string]any) map[string][]string {
-			commitCalls++
-			committedState = schema.CloneState(state)
-			if tok, ok := state["attachment"].(string); ok && strings.HasPrefix(tok, "up_") {
-				state["attachment"] = "uploads/committed.csv"
+	valid := map[string]any{"title": "Doc", "attachment": "up_1", "secret_upload": "up_sneaky"}
+	var received map[string]any
+	run := func(outcome action.Outcome, err error) func(*schema.EvalContext, map[string]any) (action.Outcome, error) {
+		return func(ec *schema.EvalContext, data map[string]any) (action.Outcome, error) {
+			received = data
+			if ec.Get("attachment") != data["attachment"] {
+				t.Errorf("expected the context to hold the final path, got %v", ec.Get("attachment"))
 			}
-			return nil
-		},
+			return outcome, err
+		}
 	}
+	no := func(*schema.EvalContext) bool { return false }
+	yes := func(*schema.EvalContext) bool { return true }
 
-	// 1. Hidden action MUST NOT invoke CommitUploads.
-	hiddenAct := action.New("upload_hidden").WithSchema(bp).WithVisible(func(*schema.EvalContext) bool { return false })
-	res := action.SubmitWithOptions(hiddenAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_hidden"}},
-		State:      map[string]any{"title": "Doc", "attachment": "up_tok1"},
-	}, opts)
-	if res.Status != http.StatusForbidden || commitCalls != 0 {
-		t.Fatalf("hidden action should be 403 and never commit uploads: status=%d calls=%d", res.Status, commitCalls)
+	tests := map[string]struct {
+		act        *action.Action
+		state      map[string]any
+		status     int
+		committed  int
+		deleted    int
+		rolledBack int
+	}{
+		"hidden":        {act: action.New("a").WithVisible(no), state: valid, status: http.StatusForbidden},
+		"unauthorized":  {act: action.New("a").WithAuthorize(no), state: valid, status: http.StatusForbidden},
+		"disabled":      {act: action.New("a").WithDisabled(yes), state: valid, status: http.StatusForbidden},
+		"invalid form":  {act: action.New("a"), state: map[string]any{"attachment": "up_1"}, status: http.StatusUnprocessableEntity},
+		"expired file":  {act: action.New("a"), state: map[string]any{"title": "Doc", "attachment": "up_expired"}, status: http.StatusUnprocessableEntity},
+		"failed action": {act: action.New("a").WithRun(run(action.Halt(), errors.New("no"))), state: valid, status: http.StatusInternalServerError, committed: 1, rolledBack: 1},
+		"halted action": {act: action.New("a").WithRun(run(action.Halt(), nil)), state: valid, status: http.StatusOK, committed: 1, rolledBack: 1},
+		"success":       {act: action.New("a").WithRun(run(action.Close(), nil)), state: valid, status: http.StatusOK, committed: 1, deleted: 1},
 	}
-
-	// 2. Unauthorized action MUST NOT invoke CommitUploads.
-	unauthAct := action.New("upload_unauth").WithSchema(bp).WithAuthorize(func(*schema.EvalContext) bool { return false })
-	res = action.SubmitWithOptions(unauthAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_unauth"}},
-		State:      map[string]any{"title": "Doc", "attachment": "up_tok1"},
-	}, opts)
-	if res.Status != http.StatusForbidden || commitCalls != 0 {
-		t.Fatalf("unauthorized action should be 403 and never commit uploads: status=%d calls=%d", res.Status, commitCalls)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			stager := &recordingStager{}
+			ec := schema.NewEvalContext(context.Background())
+			ec.UploadStager = stager
+			res := action.Submit(test.act.WithSchema(bp), ec, wire.ActionSubmitRequest{
+				MountStack: []wire.MountFrame{{Action: "a"}},
+				State:      test.state,
+			})
+			if res.Status != test.status {
+				t.Fatalf("expected status %d, got %d (%v)", test.status, res.Status, res.Err)
+			}
+			if len(stager.committed) != test.committed || len(stager.deleted) != test.deleted || len(stager.rolledBack) != test.rolledBack {
+				t.Fatalf("unexpected files: %+v", stager)
+			}
+		})
 	}
-
-	// 3. Disabled action MUST NOT invoke CommitUploads.
-	disabledAct := action.New("upload_disabled").WithSchema(bp).WithDisabled(func(*schema.EvalContext) bool { return true })
-	res = action.SubmitWithOptions(disabledAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_disabled"}},
-		State:      map[string]any{"title": "Doc", "attachment": "up_tok1"},
-	}, opts)
-	if res.Status != http.StatusForbidden || commitCalls != 0 {
-		t.Fatalf("disabled action should be 403 and never commit uploads: status=%d calls=%d", res.Status, commitCalls)
+	if received["attachment"] != "uploads/up_1" {
+		t.Fatalf("expected the final path, got %v", received["attachment"])
 	}
-
-	// 4. Schema validation failure MUST NOT invoke CommitUploads.
-	var receivedForm map[string]any
-	var receivedECVal any
-	validAct := action.New("upload_doc").WithSchema(bp).WithRun(func(ec *schema.EvalContext, formData map[string]any) (action.Outcome, error) {
-		receivedForm = formData
-		receivedECVal = ec.Get("attachment")
-		return action.Close(), nil
-	})
-	res = action.SubmitWithOptions(validAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_doc"}},
-		State:      map[string]any{"title": "", "attachment": "up_tok1"},
-	}, opts)
-	if res.Status != http.StatusUnprocessableEntity || commitCalls != 0 {
-		t.Fatalf("invalid form should be 422 and never commit uploads: status=%d calls=%d", res.Status, commitCalls)
-	}
-
-	// 5. CommitUploads failure halts submission with 422 errors.
-	errRes := action.SubmitWithOptions(validAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_doc"}},
-		State:      map[string]any{"title": "Doc", "attachment": "up_bad"},
-	}, action.SubmitOptions{
-		CommitUploads: func(_ context.Context, _ *schema.Blueprint, _ map[string]any) map[string][]string {
-			return map[string][]string{"attachment": {"upload token expired"}}
-		},
-	})
-	if errRes.Status != http.StatusUnprocessableEntity || errRes.Response == nil || len(errRes.Response.Errors["attachment"]) != 1 {
-		t.Fatalf("expected 422 halt on CommitUploads error, got %+v", errRes)
-	}
-
-	// 6. Valid submission commits uploads after validation, strips hidden fields, and passes committed path to Run.
-	okRes := action.SubmitWithOptions(validAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
-		MountStack: []wire.MountFrame{{Action: "upload_doc"}},
-		State:      map[string]any{"title": "Doc", "attachment": "up_tok1", "secret_upload": "up_sneaky"},
-	}, opts)
-	if okRes.Status != http.StatusOK || commitCalls != 1 {
-		t.Fatalf("expected 200 OK with 1 commit call, got status=%d calls=%d err=%v", okRes.Status, commitCalls, okRes.Err)
-	}
-	if _, leaked := committedState["secret_upload"]; leaked {
-		t.Fatalf("hidden upload field leaked into CommitUploads state: %+v", committedState)
-	}
-	if receivedForm["attachment"] != "uploads/committed.csv" || receivedECVal != "uploads/committed.csv" {
-		t.Fatalf("expected committed path in formData and ec, got form=%v ec=%v", receivedForm["attachment"], receivedECVal)
+	if _, leaked := received["secret_upload"]; leaked {
+		t.Fatalf("expected no value for a hidden field, got %v", received)
 	}
 }
 
@@ -389,7 +379,7 @@ func TestSubmitWithOptionsSelectAllBulkChunking(t *testing.T) {
 		t.Fatalf("unexpected chunk contents: %+v", chunks)
 	}
 
-	// ResolveBulkKeys error fails with 422 and never runs chunks.
+	// ResolveBulkKeys error is a server error and never runs chunks.
 	chunks = nil
 	failRes := action.SubmitWithOptions(bulk, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
 		MountStack: []wire.MountFrame{{Action: "bulk_delete"}},
@@ -399,8 +389,8 @@ func TestSubmitWithOptionsSelectAllBulkChunking(t *testing.T) {
 			return nil, errors.New("query failed")
 		},
 	})
-	if failRes.Status != http.StatusUnprocessableEntity || len(chunks) != 0 {
-		t.Fatalf("expected 422 on ResolveBulkKeys error, got status=%d chunks=%v", failRes.Status, chunks)
+	if failRes.Status != http.StatusInternalServerError || len(chunks) != 0 {
+		t.Fatalf("expected 500 on ResolveBulkKeys error, got status=%d chunks=%v", failRes.Status, chunks)
 	}
 }
 
@@ -539,9 +529,6 @@ func TestImportCSVWithMappingSampleAndFailedRowsCSV(t *testing.T) {
 	if res.Event.TotalRows != 2 || res.Event.SuccessfulRows != 1 || res.Event.FailedRows != 1 {
 		t.Fatalf("unexpected mapped import counts: %+v", res.Event)
 	}
-	if res.Event.FailedRowsURL == nil || *res.Event.FailedRowsURL != "/_imports/imp_mapped/failed-rows" {
-		t.Fatalf("unexpected FailedRowsURL: %+v", res.Event.FailedRowsURL)
-	}
 	if len(imported) != 1 || imported[0]["id"] != "c1" || imported[0]["name"] != "Northwind" {
 		t.Fatalf("unexpected imported mapped rows: %+v", imported)
 	}
@@ -562,7 +549,6 @@ func TestImportCSVWithMappingSampleAndFailedRowsCSV(t *testing.T) {
 		t.Fatalf("expected invalid email error in failed rows CSV, got %+v", failedRows[1])
 	}
 
-	// Zero-error import leaves FailedRowsURL nil.
 	okRes, err := action.ImportCSVWithMapping(
 		context.Background(),
 		"imp_clean",
@@ -576,8 +562,8 @@ func TestImportCSVWithMappingSampleAndFailedRowsCSV(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clean ImportCSVWithMapping: %v", err)
 	}
-	if okRes.Event.FailedRowsURL != nil || okRes.Event.SuccessfulRows != 1 {
-		t.Fatalf("expected nil FailedRowsURL and SuccessfulRows=1, got %+v", okRes.Event)
+	if okRes.Event.SuccessfulRows != 1 || len(okRes.Errors) != 0 {
+		t.Fatalf("expected one saved row and no errors, got %+v", okRes)
 	}
 }
 
@@ -625,10 +611,12 @@ func TestExportActionWithColumnsAndImportActionWithMapping(t *testing.T) {
 	if len(impMount.Response.Modal.ExtraFooterActions) != 1 || impMount.Response.Modal.ExtraFooterActions[0].URL != "/admin/_imports/orders/sample.csv" {
 		t.Fatalf("expected sample CSV download extra footer action, got %+v", impMount.Response.Modal.ExtraFooterActions)
 	}
-	impSubmit := action.Submit(impAct, schema.NewEvalContext(context.Background()), wire.ActionSubmitRequest{
+	ec := schema.NewEvalContext(context.Background())
+	ec.UploadStager = &recordingStager{}
+	impSubmit := action.Submit(impAct, ec, wire.ActionSubmitRequest{
 		MountStack: []wire.MountFrame{{Action: "import_orders"}},
 		State: map[string]any{
-			"file": "uploads/orders.csv",
+			"file": "up_orders",
 			"column_map": map[string]any{
 				"Work Email": "email",
 			},
@@ -706,7 +694,7 @@ func TestTransferDBTrackingAndLaravelQueueIntegration(t *testing.T) {
 		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: notify.Migrations(),
 		Jobs:       action.Jobs(),
-	}, laraveltest.RefreshDatabase)
+	}, laraveltest.RefreshDatabase, laraveltest.FakeDisk("local"))
 
 	fakeQueue := queuetest.New(client)
 	fakeBC := broadcasttest.New(client)
@@ -780,8 +768,8 @@ func TestTransferDBTrackingAndLaravelQueueIntegration(t *testing.T) {
 	if doneRec.Status != "completed" || doneRec.TotalRows != 10 || doneRec.SuccessfulRows != 10 || doneRec.CompletedAt == nil {
 		t.Fatalf("unexpected completed export record: %+v", doneRec)
 	}
-	if got := fakeBC.Named("filago.job.progress"); len(got) != 1 {
-		t.Fatalf("expected 1 filago.job.progress broadcast, got %d", len(got))
+	if got := fakeBC.Named("filago.job.progress"); len(got) != 2 {
+		t.Fatalf("expected a running and a completed event, got %d", len(got))
 	}
 
 	// 2. ImportJob with real ImportCSVWithMapping tracks rows + failed rows in filago_imports.
@@ -813,6 +801,8 @@ func TestTransferDBTrackingAndLaravelQueueIntegration(t *testing.T) {
 		FileName:  "customers.csv",
 		FilePath:  "uploads/customers.csv",
 		ColumnMap: map[string]string{"Ref": "id"},
+		Channel:   notify.UserChannel("admin", "org_42", "usr_7"),
+		PanelURL:  "/admin/acme",
 	})
 	if err != nil || impID != "imp_db_1" {
 		t.Fatalf("DispatchImportJob: id=%q err=%v", impID, err)
@@ -829,8 +819,13 @@ func TestTransferDBTrackingAndLaravelQueueIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindImport completed: %v", err)
 	}
-	if impRec.Status != "completed" || impRec.TotalRows != 2 || impRec.ProcessedRows != 1 || impRec.SuccessfulRows != 1 || impRec.FailedRows != 1 || impRec.CompletedAt == nil {
+	if impRec.Status != "completed" || impRec.TotalRows != 2 || impRec.ProcessedRows != 2 || impRec.SuccessfulRows != 1 || impRec.FailedRows != 1 || impRec.CompletedAt == nil {
 		t.Fatalf("unexpected completed import record: %+v", impRec)
+	}
+	client.Disk("local").AssertExists(action.FailedRowsPath("imp_db_1"))
+	events := fakeBC.Named("filago.job.progress")
+	if last := fmt.Sprint(events[len(events)-1].Payload()); !strings.Contains(last, "/admin/acme/_imports/failed?id=imp_db_1") {
+		t.Fatalf("expected the last event to link to the failed rows, got %s", last)
 	}
 	if _, err := action.FindImport(ctx, "imp_db_1", "usr_other", "org_42"); !errors.Is(err, action.ErrTransferNotFound) {
 		t.Fatalf("expected ErrTransferNotFound for different user on FindImport, got %v", err)

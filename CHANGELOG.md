@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added `NavGroupConfig`, `Panel.NavigationGroups`, `Panel.NavigationItems`, `Panel.TenantMenuItems`, `Panel.SubNavigationPosition`, and `Panel.DatabaseNotifications(enabled, pollInterval...)`.
 - **Resources, Interactive Relation Managers & Custom Pages (`resource.go`, `page.go`, `data/laravelgo/relations.go`):**
   - Added `RecordTitleResource[T]`, `RecordSubNavigationResource[T]`, `FormSubActionsResource`, `ReplicableResource`, and `ReplicateMutator[T]`.
-  - Upgraded `RelationManager[Parent, Child]` into `InteractiveRelationManager` with `Form`, `Infolist`, `PivotSchema`, custom `Actions`, `Attach`/`Detach`/`Associate`/`Dissociate` actions, inline cell editing, reordering, bulk key resolution, and `GET /{panel}/_relation/table`.
+  - Upgraded `RelationManager[Parent, Child]` with `Form`, `Infolist`, `PivotSchema`, custom `Actions`, `Attach`/`Detach`/`Associate`/`Dissociate` actions, inline cell editing, reordering, bulk key resolution, and `GET /{panel}/_relation/table`.
   - Added `data/laravelgo.NewRelated[Parent, Child]` implementing `Repository[Child]`, `TrashedFinder[Child]`, `PivotRepository[Parent, Child]`, and `AssociateRepository[Parent, Child]`, plus `laravelgo.UniqueCheck[T]` and `laravelgo.ExistsCheck[T]`.
   - Added `data.TrashedFinder[T]`, `data.FindIncludingTrashed`, `data.IsRecordTrashed`, `data.CollectMatchingKeys`, `data.RelationAggregate`, and 20 filter operators + nested AND/OR groups across both `data/laravelgo` and `data.MemoryRepository`.
   - Upgraded `CustomPageBuilder` with `WithSchema`, `InitialState`, `OnSubmit`, `WithActions`, `HeaderWidgets`, and `FooterWidgets`, and added `DashboardPage.WithActions`.
@@ -28,15 +28,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added `table.ExecuteWithRecords` (eliminating N+1 policy lookups), `Blueprint.BuildQuerySpec`, layout columns (`SplitColumns`, `StackColumns`, `PanelColumn`), relationship aggregate columns (`Counts`, `Exists`, `SumRelation`, `AvgRelation`, `MinRelation`, `MaxRelation`), `FormFilter`, `DateRangeFilter`, and 5 typed QueryBuilder constraints (`TextConstraint`, `NumberConstraint`, `BooleanConstraint`, `DateConstraint`, `SelectConstraint`).
   - Added `EmptyState`, `RecordURL`, `RecordAction`, `Poll`, `Striped`, `DeferFilters`, `SelectAllAcrossPages`, `DeselectAfterBulk`, `EagerLoad`, and selective session persistence preserving unchanged keys, `HiddenColumns`, and `ResetSession`.
 - **Actions, Queue Jobs, Widgets & Notifications (`action/`, `widget/`, `notify/`):**
-  - Added `action.SubmitOptions` / `SubmitWithOptions` (deferred upload commits after validation + `ResolveBulkKeys` for select-all bulk actions), password confirmation (`RequiresPasswordConfirmation`), and modal/button modifiers (`WithDisabled`, `WithBadge`, `WithBadgeColor`, `WithModalIcon`, `WithStickyModalHeader`, `WithStickyModalFooter`, `WithExtraModalFooterActions`).
+  - Added `action.SubmitOptions` / `SubmitWithOptions` (`ResolveBulkKeys` for select-all bulk actions, `ValidateBulkKeys`), password confirmation (`RequiresPasswordConfirmation`), and modal/button modifiers (`WithDisabled`, `WithBadge`, `WithBadgeColor`, `WithModalIcon`, `WithStickyModalHeader`, `WithStickyModalFooter`, `WithExtraModalFooterActions`).
   - Added queue-backed `action.ExportJob` & `action.ImportJob` (auto-registered via `action.Jobs()` in `filago.Package`), `filago_exports`/`filago_imports` DB tracking helpers, `ImportCSVWithMapping`, `ExtractColumnMap`, `SampleCSV`, `WriteFailedRowsCSV`, `ExportActionWithColumns`, `ImportActionWithMapping`, and scoped download endpoints (`/_exports/download`, `/_imports/failed`).
-  - Added `widget.BuildInertiaPropsWithLive` (`inertia.Defer(...).Rescue()` + `inertia.LiveOn`), `TableWidget.WithPollInterval`, `CustomWidget.WithPollInterval`, `notify.CountUnread`, `notify.DeleteDatabase`, `notify.ClearDatabase`, `DELETE /{panel}/_notifications/{id}`, and multi-flash accumulation per request.
+  - Added live and deferred data to `widget.BuildInertiaProps` (`inertia.Defer(...).Rescue()` + `inertia.LiveOn`), `TableWidget.WithPollInterval`, `CustomWidget.WithPollInterval`, `notify.CountUnread`, `notify.DeleteDatabase`, `notify.ClearDatabase`, `DELETE /{panel}/_notifications/{id}`, and multi-flash accumulation per request.
 - **Wire Protocol v1.0 (`wire/v1.go` & `packages/core/src/wire.ts`):**
   - Synchronized new Wire `v1.0` fields in lockstep (`AuthURLConfig`, `SubNavigation`, `SubNavigationPosition`, `DatabaseNotifications`, `NotificationsPollInterval`, `UnreadNotificationsCount`, `AuthProps` tenant/profile/logout URLs, `NavGroup.Icon`/`Collapsed`, `NavItem.External`/`OpenInNewTab`, `SchemaEvalRequest.PrevState`, `WizardValidateRequest`/`Response`, `NodePatch.ClearOptions`/`Children`, `TableEmptyState`, `TablePayload`/`TableColumn`/`TableRow`/`CellValue` extensions, `ActionDescriptor`/`ModalConfig`/`ActionMountRequest`/`ActionSubmitRequest` extensions, and `JobProgressEvent.SuccessfulRows`/`FailedRowsURL`).
 - **Testing (`filagotest/`):**
   - Added `WithSQLite`, `Login`, `Logout`, `VisitProfile`, `ValidateWizardStep`, `FetchRelationTable`, and `DeleteUpload`.
 - **Frontend Runtime (`@filago/core` & `@filago/react`):**
-  - Added `FilagoRouter` / `createDefaultRouter`, `validateWizardStep`, `deleteStagedUpload`, `subscribeChannelEvents`, `ActionStackClient.patchLayer`, and safe non-JSON HTTP error parsing (`safeParseJson`, `extractErrorMessage`, `formatHttpError`) in `@filago/core`.
+  - Added `FilagoRouter` / `createDefaultRouter`, `validateWizardStep`, `deleteStagedUpload`, `subscribeChannelEvents`, `ActionStackClient.patchLayer`, and safe non-JSON HTTP error parsing (`safeParseJson`, `extractErrorMessage`, `FilagoRequestError`) in `@filago/core`.
   - Added `FilagoIcon`, `useFilagoRouter`, `QueryBuilderInput`, `ProfilePage` (`Filago/Profile`), `TenantFormPage` (`Filago/TenantForm`), dynamic `panel.colors` theming (`buildThemeVariables`), system/light/dark mode toggle, mobile drawer, global toast stack, unread notification bell, full 22 form-field renderers (including WYSIWYG `RichEditor`, `BuilderField`, `KeyValue`, `TagsInput`, searchable/multi `Select`, and `FileUpload` with `ImageEditor`), all Infolist entries, `Split`/`Stack`/`Panel` table columns, `CardGrid`, DnD row reordering, `ActionGroup` dropdowns, bulk select-all, reactive `ActionModalStack`, and all 5 SVG chart types (`line`, `bar`, `area`, `pie`, `doughnut`) + KPI sparklines in `@filago/react`.
 
 - **Panel Customisation, i18n, Native XLSX Export & FilamentPHP v5 Parity:**
@@ -48,9 +48,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added `table.Builder.EmptyStateActions`, `RecordClasses`, `ReorderableColumns`, and `ImageColumn.Disk` storage URL resolution.
   - Added `GloballySearchableAttributesResource`, `GlobalSearchURLResource[T]`, `GlobalSearchActionsResource[T]`, and `DashboardPage.WithCanAccess`.
   - Added 5 new CLI generators (`make:filago-user`, `make:filago-theme`, `make:filago-form`, `make:filago-table`, `make:filago-infolist`), Filament-style `filagotest` DSL helpers & assertions (`FillForm`, `FillEditForm`, `SearchTable`, `FilterTable`, `SortTable`, `CallAction`, `CallTableAction`, `CallBulkAction`, `AssertFormSet`, `AssertFormHasErrors`, `AssertFormHasNoErrors`, `AssertCanSeeTableRecords`, `AssertCanNotSeeTableRecords`, `AssertTableColumnExists`, `AssertTableColumnVisible`, `AssertTableColumnHidden`), and a multi-tenant commerce example (`examples/commerce.NewMultiTenantAdminPanel`) with isolation tests.
-  - Added Tailwind CSS v4 `@theme` design token export (`@filago/react/theme.css`), full 50–950 semantic CSS scales, 3 new shell Render Hook slots (`panels::page.start`, `panels::page.end`, `panels::footer`), custom accessible `DateCalendarField` popover, `TableSelectField`, syntax-highlighted `CodeEditorField`, numbered offset pagination, 3-state table sorting (`aria-sort`), column reordering, SVG chart hover tooltips, and WCAG accessibility/sanitisation utilities (`useFocusTrap`, `useOutsideClick`, `useDetailsOutsideClose`, `sanitizeHtml`, `safeExtraAttributes`).
+  - Added Tailwind CSS v4 `@theme` design token export (`@filago/react/theme.css`), full 50–950 semantic CSS scales, 3 new shell Render Hook slots (`panels::page.start`, `panels::page.end`, `panels::footer`), custom accessible calendar popover, `TableSelect` renderer, syntax-highlighted code editor, numbered offset pagination, 3-state table sorting (`aria-sort`), column reordering, SVG chart hover tooltips, and WCAG accessibility/sanitisation utilities (`useFocusTrap`, `useOutsideClick`, `useDetailsOutsideClose`, `sanitizeHtml`, `safeExtraAttributes`).
+
+- **Names, translations, and helpers:**
+  - Added `filago.LabelledResource` for the singular and plural name of a resource.
+  - Added `filago.CurrentPanelURL(ctx)` for links in jobs and notifications.
+  - Added `EvalContext.Text`. Labels, headings, options, and notification titles can now be translated, with the English text as the key.
+  - Added `TranslationsProvider`, `useTranslate`, `useLocale`, and `usePanelTheme` in `@filago/react`. All texts of the interface can be translated, and dates follow the locale of the panel.
+  - Added `Action.WithModalHeadingFn`, `Action.AsReadOnly`, `GroupConfig.SortColumn`, `RequestParams.EvalContext`, `data.EachMatchingRecord`, `data.MoveRows`, `data.Replicate`, `data.FieldValueError`, and `filagotest.SearchOptions`.
+- **Import and export:** toast notifications show the progress of a job, with links to the download and to the failed rows (`ExportJob.PanelURL`, `ImportJob.PanelURL`).
+- **Options:** a field with more options than its limit, and a filter with many options, now search on the server. Options can depend on other fields of the form.
+- **Tenant registration:** live fields, option search, and uploads work in the registration form.
+- **Generators:** `make:filago-panel --user` adds sign-in for your user model, and `make:filago-user` makes a complete model for the `users` table. `make:filago-resource` declares a model when you do not supply `--model`. The generators read the module path from `go.mod` (`--module` overrides it).
+- **Wire Protocol v1.0:** added `SchemaOptionsRequest`, `SearchResult.resource_label`, `NotificationAction.external`, `WidgetPayload.loading` and `failed`, and the `url` of a tenant.
 
 ### Changed
+- **Breaking changes in the Go API** (no release has these names):
+  - `schema.CommitUploads(ec, bp, state)` returns a `*CommittedUploads` with `Finish` and `Rollback`. It replaces `CommitUploadsWithExisting`, `CleanupCommittedUploads`, and `SubmitOptions.CommitUploads`.
+  - `widget.BuildInertiaProps` has a `panelChannel` parameter and replaces `BuildInertiaPropsWithLive`.
+  - `PageSchemaResolver.ResolvePageSchema` receives the request. `GlobalSearchActions` has no `baseURL` parameter. `ActionableResource` is not generic.
+  - `data.TrashedFinder` needs `SoftDeletes() bool`, and `table.SessionStore` needs `Delete`.
+  - `security.GenerateTOTPSecret` and `GenerateNumericOTP` return only the code, and `GenerateRecoveryCodes` returns the codes and their hashes.
+  - Removed `BulkKeyValidator`, `InteractiveRelationManager`, `ErrMFARequired`, `ErrEmailNotVerified`, `schema.Custom`, `ValidateWizardStep` (use `ValidateWizardStepByID`), `Field.Format`, `Field.Tooltips`, `RelatedRepository.PaginateFor` (use `ForParent(p).Paginate`), and the exported `Make*Command` types (use `commands.All`).
+- **Breaking changes in the endpoints:** `/_schema/options` is a `POST` request with the form state. The alias `/_imports/{id}/failed-rows` is removed.
+- **Breaking changes in `@filago/react` and `@filago/core`:** `useTranslate` replaces `translateUI` and the `translations` props. The field components are no longer exported. `FilagoRequestError` replaces `formatHttpError`. `ActionModalStack` needs `onLayerPatch`.
+- An error from an action, a page, or a cell update is a server error with a general message, unless `web.Errorf` made it with a 4xx status.
+- The client gets only the values of form fields, and the display text of entries and cells. Raw record values stay on the server.
+- A panel with sign-in pages needs an `AuthProvider`, and a panel with MFA needs an `MFAStore`. `Boot()` reports an error when one is missing.
+- Browser requests without a session, a verified email address, or MFA are redirected. Only JSON clients get `401` or `403`.
+- The user returns to the requested page after sign-in.
+- Row actions appear as View, Edit, your own actions in the order of the resource, and then the delete actions. Before, they had alphabetical order.
+- An empty text value is saved as `NULL` in a nullable field.
+- A record without a value in a column no longer matches `neq`, `not_in`, and similar filters.
 - `Action` now has a `Target` (`AsRow`/`AsHeader`/`AsBulk`) so registered actions are automatically surfaced in the correct table location.
 - `data.QuerySpec` now carries `Pagination`, `EagerLoads`, `WithCounts`, and `WithAggregates`; the Laravel Go adapter implements real cursor pagination and relationship count/aggregate loading.
 - `Panel` now emits breadcrumbs derived from the active cluster, resource, record title, and page.
@@ -62,6 +91,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Security:**
+  - Password confirmation, sign-in, MFA, and password reset forms have attempt limits for each IP address and each account.
+  - The server uses only its own TOTP secret for MFA enrolment, and a TOTP code works only once, also with more than one server.
+  - New recovery codes need the current password, and have 80 bits.
+  - `AbilityPolicy` denies each ability that has no function. Row reordering needs the `Reorder` permission.
+  - Relation actions reach only the records of the parent record and the tenant.
+  - Submitted values for fields in a disabled repeater or builder are ignored.
+  - `SanitizeHTML` removes `<embed>` and self-closed `<script/>` tags, and links accept only safe URL schemes.
+  - Exported values that a spreadsheet could run as a formula get a leading apostrophe.
+- **Sign-in:**
+  - Password reset and email verification links work without routes of your own.
+  - The QR codes for authenticator apps scan correctly. The timing pattern was wrong.
+- **Bulk actions:** all records are loaded and authorised before the first one changes. "Select all" has no limit on the number of records.
+- **Uploads:** a file of a failed save is removed, and the user can submit the form again. A form or modal cannot be submitted while a file uploads.
+- **Filters:** a filter with an unknown operator or an incomplete range returns an error instead of all records. The user can clear a default filter.
+- **Tables:**
+  - Grouped tables sort by the group first, so each group appears once.
+  - Row reordering keeps the positions of rows on other pages.
+  - Minimum and maximum summaries work for dates and text.
+  - Fast changes to search, sort, and filters are combined, and the last change is no longer lost.
+- **Boot:** URL conflicts, unknown clusters, and unknown parent resources are reported at start. Record keys with special characters work in URLs.
+- **Read-only fields in `@filago/react`:** select, checkbox, toggle, radio, slider, table select, query builder, repeater, and builder fields can no longer change when they are read-only.
+- **Input in `@filago/react`:** masks can contain fixed digits (for example `+44 9999`), colour fields use the format that you set, and the calendar supports the keyboard.
+- **Validation errors in `@filago/react`:** the tab, section, or wizard step that contains the first error opens.
+- **Layout in `@filago/react`:**
+  - The menu of an action group is no longer cut off by the table.
+  - The browser margin around the panel, and the menu button on desktop, are gone.
+  - The sidebar stays in view, and the top bar, breadcrumbs, and toolbar menus fit on a phone.
+  - Charts with values below 1 are no longer flat, and the axis has round values.
+- **Accessibility in `@filago/react`:** a closed mobile menu cannot get the keyboard focus, and each field has a unique id.
+- **Errors:** background errors (live updates, notifications, clean-up) go to the error log. Before, some of them were lost.
+- **Documentation:** the guides now show the middleware that sign-in needs.
   - `/mfa/setup` and `/mfa/enable` no longer let a user who has only the password replace an existing TOTP secret. They return `403` until the session passes the MFA challenge.
   - Context tokens for nested resources now contain the signed parent key (`pk`). Reactive forms, inline cells, reordering, and actions (including "select all" bulk actions) stay limited to the authorised parent record. Before this fix, they could reach the records of other parents.
   - A record key that cannot be loaded now returns `404` instead of running the action without a record.
@@ -109,10 +169,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`make:filago-widget --type=chart|custom` now honors its flag.**
 - **Comprehensive security hardening audit fixes:**
   - Enforced strict session-ID claim verification in `security.HMACSigner` and removed the untrusted `X-Filago-Session` header fallback.
-  - Added `filago.BulkKeyValidator` to validate submitted `bulk_record_keys` against authorization and tenant boundaries, re-asserted `tenant_id` and parent `ForeignKey` on updates/cell mutations, and defaulted nil `RelationManager` write callbacks to the parent resource's `Update` policy (`filago.ParentCanUpdate`).
+  - Validated submitted `bulk_record_keys` against authorization and tenant boundaries, re-asserted `tenant_id` and parent `ForeignKey` on updates/cell mutations, and defaulted nil `RelationManager` write callbacks to the parent resource's `Update` policy (`filago.ParentCanUpdate`).
   - Made `data/laravelgo` fail closed on empty `AllowedColumns`, verify tenant ownership on `Update`/`Attach`/`Sync`, escape SQL `LIKE` wildcards (`%`, `_`, `\`), and strictly validate filter operators and `between` bounds.
   - Hardened `auth.go` and `security/mfa.go` with TOTP time-step replay prevention (`VerifyTOTPStep`), atomic single-use recovery codes, unbiased `GenerateNumericOTP`, fail-closed MFA `503` on store error, in-memory fallback rate limiting + dual-key IP/email throttling + registration rate limit, generic login/reset errors, and fail-closed `RequiresPasswordConfirmation`.
-  - Hardened uploads and HTML handling with `schema.CommitUploadsWithExisting`, committed-upload rollback cleanup (`CleanupCommittedUploads`), `Content-Security-Policy: sandbox` + `Content-Disposition: attachment` on active upload previews, `Select.AllowHTML` server sanitization, server-side choice option allow-list validation, discarding untrusted action state keys when `Action.Schema == nil`, and defence-in-depth client `sanitizeHtml` / `safeExtraAttributes`.
+  - Hardened uploads and HTML handling with `schema.CommitUploads` with rollback, `Content-Security-Policy: sandbox` + `Content-Disposition: attachment` on active upload previews, `Select.AllowHTML` server sanitization, server-side choice option allow-list validation, discarding untrusted action state keys when `Action.Schema == nil`, and defence-in-depth client `sanitizeHtml` / `safeExtraAttributes`.
 - **Frontend UX, state & WCAG accessibility fixes:**
   - Fixed `ActionModalStack` Escape handling, `FileUploadField` `maxFiles` overflow & `blob:` URL revocation & client MIME/size validation & `ImageEditorModal` error handling, `PanelLayout` toast timer resets & SPA `UnsavedChangesAlerts` & `html.dark` class sync, `RichEditorField` inline link input (removing `window.prompt`), `MarkdownEditorField`/`CodeEditorField` caret restoration and Escape-to-untrap keyboard mode, valid ARIA combobox/tablist/focus-trap patterns across modals/drawers/popovers, and outside-click closing on dropdowns/popovers.
 - **End-to-end Laravel Go & browser runtime hardening:**

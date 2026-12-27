@@ -9,14 +9,18 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 	"go.laravel.com/broadcast"
+	"go.laravel.com/web"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/report"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -36,7 +40,9 @@ type ProgressReporter func(ctx context.Context, evt wire.JobProgressEvent)
 func ReverbProgressReporter(channelName string) ProgressReporter {
 	ch := broadcast.Private(channelName)
 	return func(ctx context.Context, evt wire.JobProgressEvent) {
-		_ = broadcast.SendNow(ctx, ch, "filago.job.progress", evt)
+		if err := broadcast.SendNow(ctx, ch, progressEvent, evt); err != nil {
+			report.Error(ctx, fmt.Errorf("filago/action: broadcast progress of %s: %w", evt.JobID, err))
+		}
 	}
 }
 
@@ -61,10 +67,43 @@ func exportRow[T any](columns []ExportColumn[T], rec T) []string {
 		if col.Format != nil {
 			row[i] = col.Format(rec)
 		} else if val, ok := data.ReadPath(rec, col.Key); ok && val != nil {
-			row[i] = fmt.Sprint(val)
+			row[i] = convert.Display(val)
 		}
 	}
 	return row
+}
+
+// spreadsheetSafe returns value in a form that spreadsheet programs show as text. A
+// program can run a cell that starts with =, +, -, @, a tab, or a carriage return as a
+// formula, so such a value gets a leading apostrophe. Plain numbers do not change.
+func spreadsheetSafe(value string) string {
+	if !startsLikeFormula(value) {
+		return value
+	}
+	if _, err := strconv.ParseFloat(value, 64); err == nil {
+		return value
+	}
+	return "'" + value
+}
+
+// spreadsheetSafeRow applies spreadsheetSafe to each value of row in place.
+func spreadsheetSafeRow(row []string) []string {
+	for i, value := range row {
+		row[i] = spreadsheetSafe(value)
+	}
+	return row
+}
+
+// fromSpreadsheet reverses spreadsheetSafe, so that an exported file can be imported again.
+func fromSpreadsheet(value string) string {
+	if rest, quoted := strings.CutPrefix(value, "'"); quoted && startsLikeFormula(rest) {
+		return rest
+	}
+	return value
+}
+
+func startsLikeFormula(value string) bool {
+	return value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0]))
 }
 
 // exportSink receives export rows. close runs once after the last row.
@@ -96,17 +135,13 @@ func runExport[T any](
 
 	evt := wire.JobProgressEvent{
 		WireVersion: wire.Version,
-		Event:       "filago.job.progress",
+		Event:       progressEvent,
 		JobID:       jobID,
 		Kind:        "export",
 		Label:       label,
 		Status:      "running",
 	}
-	trackDB := hasTransferTable(ctx, "filago_exports")
 	publish := func() {
-		if trackDB {
-			_ = updateExportProgress(ctx, jobID, evt, "")
-		}
 		if reporter != nil {
 			reporter(ctx, evt)
 		}
@@ -149,7 +184,8 @@ func runExport[T any](
 }
 
 // ExportCSV streams records matching spec from repo into w as CSV in bounded page chunks,
-// invoking reporter after each chunk and upon completion.
+// invoking reporter after each chunk and upon completion. A value that a spreadsheet
+// program could run as a formula gets a leading apostrophe.
 func ExportCSV[T any](
 	ctx context.Context,
 	jobID string,
@@ -165,7 +201,7 @@ func ExportCSV[T any](
 	}
 
 	cw := csv.NewWriter(w)
-	if err := cw.Write(exportHeaders(columns)); err != nil {
+	if err := cw.Write(spreadsheetSafeRow(exportHeaders(columns))); err != nil {
 		return wire.JobProgressEvent{}, fmt.Errorf("filago/action: write CSV header: %w", err)
 	}
 	flush := func() error {
@@ -173,7 +209,7 @@ func ExportCSV[T any](
 		return cw.Error()
 	}
 	return runExport(ctx, jobID, label, repo, spec, columns, reporter, exportSink{
-		writeRow: cw.Write,
+		writeRow: func(row []string) error { return cw.Write(spreadsheetSafeRow(row)) },
 		endPage:  flush,
 		close:    flush,
 	})
@@ -185,7 +221,7 @@ type ImportColumn struct {
 	Label    string
 	Example  string
 	Required bool
-	Validate func(val string) error
+	Validate func(val string) error // The user can read the text of the error
 }
 
 // ImportRowError records a failed row number, optional captured values, and reason during streaming CSV import.
@@ -226,7 +262,8 @@ func SampleCSV(columns []ImportColumn) []byte {
 }
 
 // WriteFailedRowsCSV writes failed import rows to w as CSV containing row, error,
-// and any captured column values sorted deterministically by column key.
+// and any captured column values sorted deterministically by column key. Values get the
+// same formula protection as in ExportCSV.
 func WriteFailedRowsCSV(w io.Writer, errs []ImportRowError) error {
 	cw := csv.NewWriter(w)
 
@@ -241,7 +278,7 @@ func WriteFailedRowsCSV(w io.Writer, errs []ImportRowError) error {
 	header := make([]string, 0, 2+len(dataKeys))
 	header = append(header, "row", "error")
 	header = append(header, dataKeys...)
-	if err := cw.Write(header); err != nil {
+	if err := cw.Write(spreadsheetSafeRow(header)); err != nil {
 		return fmt.Errorf("filago/action: write failed rows CSV header: %w", err)
 	}
 
@@ -252,7 +289,7 @@ func WriteFailedRowsCSV(w io.Writer, errs []ImportRowError) error {
 		for i, k := range dataKeys {
 			rowBuf[2+i] = e.Data[k]
 		}
-		if err := cw.Write(rowBuf); err != nil {
+		if err := cw.Write(spreadsheetSafeRow(rowBuf)); err != nil {
 			return fmt.Errorf("filago/action: write failed rows CSV row: %w", err)
 		}
 	}
@@ -275,9 +312,11 @@ func ImportCSV(
 }
 
 // ImportCSVWithMapping streams CSV rows from r using an optional columnMap mapping
-// CSV header names to ImportColumn keys (falling back to Key/Label matching), validates
-// columns, populates SuccessfulRows and FailedRowsURL when errors occur, and updates DB
-// tracking when filago_imports is available.
+// CSV header names to ImportColumn keys (falling back to Key/Label matching). A row that is not
+// valid, or that handleRow returns an error for, is in the Errors of the result.
+//
+// The user can read the Errors. The text of a web.Errorf error with a 4xx status goes there.
+// Any other error of handleRow goes to the error log, and the user gets a general text.
 func ImportCSVWithMapping(
 	ctx context.Context,
 	jobID string,
@@ -288,141 +327,135 @@ func ImportCSVWithMapping(
 	handleRow func(ctx context.Context, row map[string]string) error,
 	reporter ProgressReporter,
 ) (ImportResult, error) {
-	if jobID == "" {
-		jobID = newTransferID("imp")
-	}
-
 	cr := csv.NewReader(r)
-	headerRow, err := cr.Read()
+	headers, err := cr.Read()
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("filago/action: read CSV header: %w", err)
 	}
+	positions := columnPositions(headers, columns, columnMap)
 
-	// Excel saves UTF-8 CSV files with a byte order mark before the first header.
-	headerRow[0] = strings.TrimPrefix(headerRow[0], "\ufeff")
-
-	headerIndex := make(map[string]int, len(headerRow))
-	for i, h := range headerRow {
-		norm := strings.ToLower(strings.TrimSpace(h))
-		headerIndex[norm] = i
-	}
-
-	colIndex := make(map[string]int, len(columns))
-	for csvHeader, colKey := range columnMap {
-		colKey = strings.TrimSpace(colKey)
-		if colKey == "" {
-			continue
-		}
-		normHeader := strings.ToLower(strings.TrimSpace(csvHeader))
-		if idx, ok := headerIndex[normHeader]; ok {
-			colIndex[colKey] = idx
-		}
-	}
-	for _, c := range columns {
-		if _, mapped := colIndex[c.Key]; mapped {
-			continue
-		}
-		if idx, ok := headerIndex[strings.ToLower(strings.TrimSpace(c.Key))]; ok {
-			colIndex[c.Key] = idx
-		} else if c.Label != "" {
-			if idx, ok := headerIndex[strings.ToLower(strings.TrimSpace(c.Label))]; ok {
-				colIndex[c.Key] = idx
-			}
-		}
-	}
-
-	evt := wire.JobProgressEvent{
+	result := ImportResult{Event: wire.JobProgressEvent{
 		WireVersion: wire.Version,
-		Event:       "filago.job.progress",
-		JobID:       jobID,
+		Event:       progressEvent,
+		JobID:       cmp.Or(jobID, newTransferID("imp")),
 		Kind:        "import",
 		Label:       label,
 		Status:      "running",
-	}
-	trackDB := hasTransferTable(ctx, "filago_imports")
+	}}
+	evt := &result.Event
 	publish := func() {
-		if trackDB {
-			_ = updateImportProgress(ctx, jobID, evt)
-		}
 		if reporter != nil {
-			reporter(ctx, evt)
+			reporter(ctx, *evt)
 		}
 	}
-	var rowErrors []ImportRowError
 	finish := func(status string, err error) (ImportResult, error) {
 		evt.Status = status
-		if evt.FailedRows > 0 {
-			u := failedRowsURL(jobID)
-			evt.FailedRowsURL = &u
-		}
 		publish()
-		return ImportResult{Event: evt, Errors: rowErrors}, err
+		return result, err
 	}
-	rowNum := 1 // 1-based data row index (excluding header)
 
-	for {
+	for rowNumber := 1; ; rowNumber++ {
 		if err := ctx.Err(); err != nil {
 			return finish("failed", err)
 		}
-
 		record, err := cr.Read()
 		if err == io.EOF {
-			break
+			return finish("completed", nil)
 		}
-		var parseErr *csv.ParseError
-		if errors.As(err, &parseErr) {
-			evt.FailedRows++
-			evt.TotalRows++
-			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Message: err.Error()})
-			rowNum++
-			continue
-		}
-		if err != nil {
+
+		var row map[string]string
+		var problem string
+		if _, isParseError := errors.AsType[*csv.ParseError](err); isParseError {
+			problem = err.Error()
+		} else if err != nil {
 			// The source itself failed, so each later read fails in the same way.
-			return finish("failed", fmt.Errorf("filago/action: read CSV row %d: %w", rowNum, err))
-		}
-
-		rowMap := make(map[string]string, len(columns))
-		var validationErr string
-		for _, c := range columns {
-			val := ""
-			if idx, ok := colIndex[c.Key]; ok && idx < len(record) {
-				val = strings.TrimSpace(record[idx])
-			}
-			rowMap[c.Key] = val
-			if validationErr == "" {
-				if c.Required && val == "" {
-					validationErr = fmt.Sprintf("column %q is required", c.Key)
-				} else if c.Validate != nil && val != "" {
-					if verr := c.Validate(val); verr != nil {
-						validationErr = fmt.Sprintf("column %q: %v", c.Key, verr)
-					}
-				}
-			}
-		}
-
-		if validationErr != "" {
-			evt.FailedRows++
-			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Data: rowMap, Message: validationErr})
-		} else if err := handleRow(ctx, rowMap); err != nil {
-			evt.FailedRows++
-			rowErrors = append(rowErrors, ImportRowError{Row: rowNum, Data: rowMap, Message: err.Error()})
+			return finish("failed", fmt.Errorf("filago/action: read CSV row %d: %w", rowNumber, err))
 		} else {
-			evt.ProcessedRows++
-			evt.SuccessfulRows++
+			row, problem = importRow(record, columns, positions)
 		}
+		if problem == "" {
+			if err := handleRow(ctx, row); err != nil {
+				problem = rowErrorText(ctx, rowNumber, err)
+			}
+		}
+
+		if problem == "" {
+			evt.SuccessfulRows++
+		} else {
+			evt.FailedRows++
+			result.Errors = append(result.Errors, ImportRowError{Row: rowNumber, Data: row, Message: problem})
+		}
+		evt.ProcessedRows++
 		evt.TotalRows++
-		if evt.TotalRows%50 == 0 {
+		if evt.TotalRows%importProgressRows == 0 {
 			publish()
 		}
-		rowNum++
 	}
-
-	return finish("completed", nil)
 }
 
-func failedRowsURL(jobID string) string {
-	return fmt.Sprintf("/_imports/%s/failed-rows", jobID)
+// importProgressRows is the number of rows between two progress events of an import.
+const importProgressRows = 50
+
+// columnPositions returns the position in headers of each column, by column key. The mapping of
+// the user has precedence over a header that equals the key or the label.
+func columnPositions(headers []string, columns []ImportColumn, columnMap map[string]string) map[string]int {
+	normalize := func(header string) string { return strings.ToLower(strings.TrimSpace(header)) }
+	byHeader := make(map[string]int, len(headers))
+	for i, header := range headers {
+		if i == 0 {
+			// Excel saves UTF-8 CSV files with a byte order mark before the first header.
+			header = strings.TrimPrefix(header, "\ufeff")
+		}
+		byHeader[normalize(header)] = i
+	}
+
+	positions := make(map[string]int, len(columns))
+	for header, key := range columnMap {
+		if i, ok := byHeader[normalize(header)]; ok {
+			positions[strings.TrimSpace(key)] = i
+		}
+	}
+	for _, column := range columns {
+		for _, header := range []string{column.Key, column.Label} {
+			_, found := positions[column.Key]
+			if i, ok := byHeader[normalize(header)]; ok && !found && header != "" {
+				positions[column.Key] = i
+			}
+		}
+	}
+	return positions
+}
+
+// importRow returns the values of a CSV record by column key, and the first problem in them.
+func importRow(record []string, columns []ImportColumn, positions map[string]int) (row map[string]string, problem string) {
+	row = make(map[string]string, len(columns))
+	for _, column := range columns {
+		value := ""
+		if i, ok := positions[column.Key]; ok && i < len(record) {
+			value = fromSpreadsheet(strings.TrimSpace(record[i]))
+		}
+		row[column.Key] = value
+
+		switch {
+		case problem != "":
+		case value == "" && column.Required:
+			problem = fmt.Sprintf("%s: a value is required", cmp.Or(column.Label, column.Key))
+		case value != "" && column.Validate != nil:
+			if err := column.Validate(value); err != nil {
+				problem = fmt.Sprintf("%s: %v", cmp.Or(column.Label, column.Key), err)
+			}
+		}
+	}
+	return row, problem
+}
+
+// rowErrorText returns the text about a row that handleRow could not save.
+func rowErrorText(ctx context.Context, rowNumber int, err error) string {
+	if web.StatusOf(err) < http.StatusInternalServerError {
+		return err.Error()
+	}
+	report.Error(ctx, fmt.Errorf("filago/action: import row %d: %w", rowNumber, err))
+	return "This row could not be saved."
 }
 
 func transferAction(
@@ -593,24 +626,15 @@ func ImportActionWithMapping(
 // ExtractColumnMap converts formData["column_map"] (map[string]string or map[string]any)
 // into a clean map[string]string suitable for ImportCSVWithMapping.
 func ExtractColumnMap(formData map[string]any) map[string]string {
+	out := make(map[string]string)
 	switch m := formData["column_map"].(type) {
 	case map[string]string:
-		if len(m) == 0 {
-			return nil
-		}
-		return maps.Clone(m)
+		maps.Copy(out, m)
 	case map[string]any:
-		out := make(map[string]string, len(m))
-		for k, v := range m {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				out[k] = strings.TrimSpace(s)
-			}
+		for header, value := range m {
+			out[header], _ = value.(string)
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	default:
-		return nil
 	}
+	maps.DeleteFunc(out, func(_, key string) bool { return strings.TrimSpace(key) == "" })
+	return out
 }

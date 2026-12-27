@@ -23,10 +23,10 @@ Read the relevant guide before writing code:
 - `architecture.md` — Immutable AST, `data.Repository[T]` / `laravelgo.NewRelated`, `security.HMACSigner`, Auth & MFA
 - `wire-protocol.md` — Wire Protocol `v1.0` endpoints, Inertia shared props, Wizard step validation, transfers, Reverb envelopes
 - `resources.md` — `Resource[T]`, `BaseResource[T]`, `LifecycleHooks[T]`, `ResourcePolicy[T]`, interactive `RelationManager[Parent, Child]`, `CustomPageBuilder`
-- `schemas.md` — Layouts (`FusedGroup`, `Section.Relationship`, `Wizard`), 25 Form Fields (incl. `TableSelect`, `ModalTableSelect`, `CustomField`, `MoneyMask`), Infolist Entries, reactive `Live()` + `../` parent paths, 35 localized validation rules, MIME-sniffed `DiskUploadStager` + existing-state verification & rollback
+- `schemas.md` — Layouts (`FusedGroup`, `Section.Relationship`, `Wizard`), 25 Form Fields (incl. `TableSelect`, `ModalTableSelect`, `CustomField`, `MoneyMask`), Infolist Entries, reactive `Live()` + `../` parent paths, 35 localized validation rules, MIME-sniffed `DiskUploadStager` + `CommitUploads` with rollback
 - `tables.md` — Display (`ImageColumn.Disk`), layout (`Split`/`Stack`/`Panel`), relation-aggregate, and inline editable columns, `FormFilter`/`DateRangeFilter`/`QueryBuilderFilter`, `EmptyStateActions`, `RecordClasses`, `ReorderableColumns`, Summarizers, selective session persistence
-- `actions.md` — Unified `Action`, lazy `/_action/mount` & `/_action/submit`, stacked modals, `SubmitWithOptions` (deferred upload commit + bulk key validation), bulk `SelectAll`, queued & streaming CSV + pure-Go XLSX `ExportCSV`/`ExportXLSX`/`ExportJob`/`ImportJob`
-- `widgets-notifications.md` — `StatsOverview`, `Chart` (with hover tooltips), `TableWidget`, `CustomWidget`, `DashboardPage.WithCanAccess`, `BuildInertiaPropsWithLive`, `notify.LaravelBroadcaster`
+- `actions.md` — Unified `Action`, lazy `/_action/mount` & `/_action/submit`, stacked modals, `SubmitWithOptions` (bulk key validation), bulk `SelectAll`, queued & streaming CSV + pure-Go XLSX `ExportCSV`/`ExportXLSX`/`ExportJob`/`ImportJob`
+- `widgets-notifications.md` — `StatsOverview`, `Chart` (with hover tooltips), `TableWidget`, `CustomWidget`, `DashboardPage.WithCanAccess`, `BuildInertiaProps`, `notify.LaravelBroadcaster`
 - `multi-tenancy-plugins.md` — `TenantProvider` (`SubdomainTenantProvider`, `TenantRegistrar`, `TenantProfileProvider`, `TenantBillingProvider`), `Cluster`, `Plugin`, 9 Render Hook slots, `createFilagoReactApp`, `@filago/react/theme.css`, standalone helpers
 - `cli-and-testing.md` — all 14 `make:filago-*` commands, `filago:prune-tmp-uploads`, and the Filament-style `filagotest` DSL (`FillForm`, `SearchTable`, `FilterTable`, `SortTable`, `CallAction`, `CallTableAction`, `CallBulkAction`, `AssertFormSet`, `AssertCanSeeTableRecords`, `AssertTableColumnVisible`, etc.)
 
@@ -42,6 +42,9 @@ For a compact exact-signature lookup, read `references/api-cheatsheet.md`.
    - Read and mutate per-request form state exclusively through `*schema.EvalContext` (`ec.Get(path)`, `ec.Set(path, val)`, `../` parent paths via `ec.Parent`, `ec.T(...)`, `schema.RecordAs[T](ec)`).
 3. **Wire Native Auth, Generic Resources & Relations:**
    - Attach integrated Laravel Go auth + TOTP QR/Email OTP MFA via `filago.WithLaravelAuth[User](panel, cfg...)` (or custom `AuthProvider` / `EmailOTPProvider` via `panel.WithAuthProvider(...)`).
+   - Append `auth.Session[models.User]{}` and `inertia.Middleware{}` to the `web` middleware group in `bootstrap/app.go`. Without `auth.Session`, sign-in fails with status 500.
+   - Supply a `filago.MFAStore` that uses the database when the panel has `MFA()`.
+   - Return `web.Errorf(4xx, "…")` for errors that the user must see. All other errors give a general message and go to the error log.
    - Enable `panel.StrictAuthorization(true)` in production so resources without an explicit `Policy()` default to `filago.DenyAllPolicy[T]{}`.
    - Embed `filago.BaseResource[T]` and wrap with `filago.BindResource(res)` when passing to `panel.Resources(...)`.
    - Wrap interactive `filago.RelationManager[Parent, Child]` with `filago.BindRelationManager(rm)` and back SQL relations with `data/laravelgo.NewRelated[Parent, Child](cfg)` (calling `.ForParent(parent)` per request).
@@ -52,7 +55,7 @@ For a compact exact-signature lookup, read `references/api-cheatsheet.md`.
    - Never interpolate client column/filter strings into raw SQL; declare every filterable/sortable column on `table.Blueprint` and `AllowedColumns` (empty `AllowedColumns` fails closed).
    - Implement `ResourcePolicy[T]` (or `AbilityPolicy[U, T]`) for non-trivial authorization; rely on `schema.ValidateAndCollectDehydratable` + `FieldAccessor[T].Dehydrate` to strip hidden/disabled/non-dehydrated fields and validate choice option allow-lists automatically.
    - Scope `Unique(ignoreRecord, scopedToTenant, fn)` / `Exists(scopedToTenant, fn)` and `TenantProvider` consistently in multi-tenant panels.
-   - Rely on `DiskUploadStager` MIME sniffing + `UploadInspector` per-field validation, `schema.CommitUploadsWithExisting` + `CleanupCommittedUploads` rollback, and sandboxed previews.
+   - Rely on `DiskUploadStager` MIME sniffing + `UploadInspector` per-field validation, `schema.CommitUploads` with `Finish()` / `Rollback()`, and sandboxed previews.
 5. **Frontend Extensibility (`@filago/react`):**
    - Never fork `@filago/react` to add custom fields, entries, columns, widgets, pages, icons, or Render Hook slots; register them through `createFilagoReactApp({ fields, entries, columns, widgets, pages, icons, hooks, router })`.
    - Use `useFilagoRouter()` for SPA navigation, `<FilagoIcon />` for geometric/custom icons, `sanitizeHtml` / `safeExtraAttributes` for untrusted markup/attributes, and `@filago/react/theme.css` + `@filago/react/styles.css` (`--fg-*` tokens and `.fg-*` classes) so dynamic 50–950 `panel.colors`, dark mode, i18n translations, and `dir="rtl"` work automatically.

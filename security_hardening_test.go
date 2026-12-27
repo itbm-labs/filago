@@ -300,7 +300,7 @@ func TestSecurityUploadPathInjectionAndChoiceAllowlist(t *testing.T) {
 	// Table context token MUST be rejected with 403 on /_schema/options!
 	idx := ft.VisitResource("docs")
 	tblTok := filagotest.TableToken(t, idx)
-	ft.Client().GetJSON("/admin/_schema/options?context_token=" + tblTok + "&path=customer_id&q=North").AssertForbidden()
+	ft.SearchOptions(wire.SchemaOptionsRequest{ContextToken: tblTok, Path: "customer_id", Search: "North"}).AssertForbidden()
 }
 
 //  4. Custom bulk action filters out cross-tenant / non-existent keys;
@@ -436,10 +436,7 @@ func (a *hardenedMFAProvider) MFAStatus(_ context.Context, _ filago.PanelUser) (
 	}, nil
 }
 func (a *hardenedMFAProvider) SetupTOTP(_ *web.Request, _ filago.PanelUser) (filago.TOTPSetup, error) {
-	sec, err := security.GenerateTOTPSecret()
-	if err != nil {
-		return filago.TOTPSetup{}, err
-	}
+	sec := security.GenerateTOTPSecret()
 	cfg := security.TOTPConfig{Issuer: "Acme Admin"}
 	uri := security.TOTPProvisioningURI(sec, "mfa@example.com", cfg)
 	svg, err := security.GenerateQRCodeSVG(uri)
@@ -464,7 +461,7 @@ func (a *hardenedMFAProvider) EnableTOTP(_ *web.Request, _ filago.PanelUser, sec
 	a.totpSecret = secret
 	a.mfaEnabled = true
 	a.lastStep = step
-	codes, _, _ := security.GenerateRecoveryCodes(4)
+	codes, _ := security.GenerateRecoveryCodes(4)
 	a.recoveryLeft = codes
 	return codes, nil
 }
@@ -493,10 +490,7 @@ func (a *hardenedMFAProvider) VerifyMFA(_ *web.Request, _ filago.PanelUser, code
 func (a *hardenedMFAProvider) SendEmailOTP(_ *web.Request, _ filago.PanelUser) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	code, err := security.GenerateNumericOTP(6)
-	if err != nil {
-		return err
-	}
+	code := security.GenerateNumericOTP(6)
 	a.emailCode = code
 	return nil
 }
@@ -522,7 +516,7 @@ func TestSecurityRequireMFAEnrollmentEmailOTPAndFailClosed(t *testing.T) {
 
 	// 1. User without MFA enrolled when MFAStatus.Required=true is blocked from dashboard,
 	//    directed to /admin/mfa with mfa_enrollment_required=true, and CAN enrol via /admin/mfa/setup + /admin/mfa/enable!
-	ft.Visit("").AssertForbidden()
+	ft.Client().GetJSON("/admin").AssertForbidden().AssertJSONPath("mfa_enrollment_required", true)
 	mfaPage := ft.Client().WithHeader("X-Inertia", "true").Get("/admin/mfa")
 	mfaPage.AssertOK()
 	mfaPage.AssertProp("mfa_enrollment_required", true)
@@ -562,14 +556,11 @@ func TestSecurityRequireMFAEnrollmentEmailOTPAndFailClosed(t *testing.T) {
 	prov.mu.Unlock()
 
 	ft2 := filagotest.New(t, panel)
-	ft2.Visit("").AssertForbidden()
+	ft2.Visit("").AssertProp("mode", "mfa")
 
 	// A session that has passed only the password step cannot replace the enabled factor.
 	ft2.Client().PostJSON("/admin/mfa/setup", map[string]any{}).AssertForbidden()
-	attackerSecret, err := security.GenerateTOTPSecret()
-	if err != nil {
-		t.Fatalf("GenerateTOTPSecret: %v", err)
-	}
+	attackerSecret := security.GenerateTOTPSecret()
 	attackerCode, err := security.GenerateTOTP(attackerSecret, time.Now(), security.TOTPConfig{})
 	if err != nil {
 		t.Fatalf("GenerateTOTP: %v", err)
@@ -578,7 +569,7 @@ func TestSecurityRequireMFAEnrollmentEmailOTPAndFailClosed(t *testing.T) {
 		"secret": attackerSecret,
 		"code":   attackerCode,
 	}).AssertForbidden()
-	ft2.Visit("").AssertForbidden()
+	ft2.Visit("").AssertProp("mode", "mfa")
 
 	ft2.Client().PostJSON("/admin/mfa/email-otp/send", map[string]any{}).AssertOK()
 	prov.mu.Lock()

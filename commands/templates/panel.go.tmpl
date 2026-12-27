@@ -1,0 +1,40 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago"
+	"github.com/itbm-labs/filago/wire"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+
+// {{.Name}} returns the {{.Title}} panel.
+{{- if .ModelName}}
+//
+// Sign-in needs auth.Session[{{.ModelName}}]{} and inertia.Middleware{} in the web middleware
+// group of bootstrap/app.go.
+{{- end}}
+func {{.Name}}() *filago.Panel {
+	panel := filago.NewPanel("{{.Slug}}").
+		SetPath("/{{.Slug}}").
+		BrandName({{printf "%q" .Title}}).
+		Colors(wire.ColorPalette{
+			Primary: "amber",
+			Danger:  "rose",
+			Success: "emerald",
+			Warning: "amber",
+			Info:    "sky",
+			Gray:    "zinc",
+		}).
+		DatabaseTransactions()
+{{if .ModelName}}
+	return filago.WithLaravelAuth[{{.ModelName}}](panel.Login().Profile())
+{{- else}}
+	// To add the sign-in pages, give the panel your user model:
+	//
+	//	return filago.WithLaravelAuth[models.User](panel.Login().Profile())
+	//
+	// Then add auth.Session[models.User]{} and inertia.Middleware{} to the web middleware
+	// group in bootstrap/app.go.
+	return panel
+{{- end}}
+}

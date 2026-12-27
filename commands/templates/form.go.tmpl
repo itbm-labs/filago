@@ -1,0 +1,18 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago/schema"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+
+// Build{{.TypeName}} constructs an immutable reactive form Blueprint.
+func Build{{.TypeName}}() *schema.Blueprint {
+	return schema.NewBuilder[{{.ModelName}}]().
+		Components(
+			schema.Section("Details",
+				schema.TextInput("name").Label("Name").Required(),
+			).ColumnsCount(2),
+		).
+		Build()
+}

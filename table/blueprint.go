@@ -4,11 +4,17 @@
 package table
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"iter"
+	"slices"
 	"strings"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/naming"
 	"github.com/itbm-labs/filago/internal/optional"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
@@ -30,7 +36,27 @@ type GroupConfig struct {
 	Label       string
 	Description string
 	Collapsible bool
-	ValueOf     func(record any) string
+	// ValueOf gives the group of a record. The default is the value of the Key column.
+	ValueOf func(record any) string
+	// SortColumn is the column that puts the records of a group together. The default is
+	// Key when ValueOf is not set. Without a column, the table groups only the records of
+	// the page.
+	SortColumn string
+}
+
+func (g GroupConfig) sortColumn() string {
+	if g.SortColumn == "" && g.ValueOf == nil {
+		return g.Key
+	}
+	return g.SortColumn
+}
+
+func (g GroupConfig) groupOf(record any) string {
+	if g.ValueOf != nil {
+		return g.ValueOf(record)
+	}
+	value, _ := data.ReadPath(record, g.Key)
+	return convert.Display(value)
 }
 
 // RowActionFunc resolves lightweight ActionDescriptors for an individual table row.
@@ -70,7 +96,6 @@ type Blueprint struct {
 	eagerLoads           []string
 	cardGrid             *wire.ResponsiveSpan
 	reorderable          wire.ReorderConfig
-	searchable           bool
 }
 
 // ID returns the table identifier.
@@ -82,24 +107,18 @@ func (bp *Blueprint) Columns() []*Column { return bp.columns }
 // Filters returns the immutable ordered filter list.
 func (bp *Blueprint) Filters() []*Filter { return bp.filters }
 
-// walkColumns traverses all columns (including children of Split/Stack/Panel layout columns) in pre-order.
-func (bp *Blueprint) walkColumns(fn func(*Column)) {
-	if bp == nil {
-		return
-	}
-	walkColumnSlice(bp.columns, fn)
+// allColumns returns the columns, and the columns inside the layout columns, in order.
+func (bp *Blueprint) allColumns() iter.Seq[*Column] {
+	return func(yield func(*Column) bool) { yieldColumns(bp.columns, yield) }
 }
 
-func walkColumnSlice(cols []*Column, fn func(*Column)) {
-	for _, c := range cols {
-		if c == nil {
-			continue
-		}
-		fn(c)
-		if len(c.children) > 0 {
-			walkColumnSlice(c.children, fn)
+func yieldColumns(columns []*Column, yield func(*Column) bool) bool {
+	for _, c := range columns {
+		if !yield(c) || !yieldColumns(c.children, yield) {
+			return false
 		}
 	}
+	return true
 }
 
 // ColumnByKey looks up a column definition strictly from the server AST registry.
@@ -149,74 +168,55 @@ func (bp *Blueprint) RecordAction() string { return bp.recordAction }
 
 // EagerLoads returns a copy of configured relationship eager loads.
 func (bp *Blueprint) EagerLoads() []string {
-	if bp == nil || len(bp.eagerLoads) == 0 {
+	if bp == nil {
 		return nil
 	}
-	return append([]string(nil), bp.eagerLoads...)
+	return slices.Clone(bp.eagerLoads)
 }
 
 // SearchableColumns returns all column keys marked searchable (including inside layout columns).
 func (bp *Blueprint) SearchableColumns() []string {
-	var cols []string
-	bp.walkColumns(func(c *Column) {
+	var keys []string
+	for c := range bp.allColumns() {
 		if c.searchable {
-			cols = append(cols, c.key)
+			keys = append(keys, c.key)
 		}
-	})
-	return cols
+	}
+	return keys
 }
 
 // GroupByKey reports whether key is a registered server-side grouping option.
 func (bp *Blueprint) GroupByKey(key string) bool {
-	if bp == nil || key == "" {
-		return false
-	}
-	for _, g := range bp.groups {
-		if g.Key == key {
-			return true
-		}
-	}
-	return false
+	return bp != nil && bp.groupIndex(key) >= 0
 }
 
-// NormalizePerPage clamps a client-requested page size to the configured
-// default/options range (and a hard safety ceiling).
+// groupIndex returns the index of the grouping option with key, or -1.
+func (bp *Blueprint) groupIndex(key string) int {
+	return slices.IndexFunc(bp.groups, func(g GroupConfig) bool { return key != "" && g.Key == key })
+}
+
+// maxPerPage is the highest page size that a client can ask for.
+const maxPerPage = 500
+
+// NormalizePerPage returns the page size for a request. It is not more than the largest option
+// of the table, and it is the default of the table when n is not positive.
 func (bp *Blueprint) NormalizePerPage(n int) int {
-	if bp == nil {
-		if n <= 0 {
-			return 25
-		}
-		return min(n, 500)
-	}
 	if n <= 0 {
-		if bp.perPage > 0 {
-			return bp.perPage
-		}
-		return 25
+		return bp.perPage
 	}
-	limit := bp.perPage
-	for _, opt := range bp.perPageOptions {
-		limit = max(limit, opt)
-	}
-	if limit <= 0 {
-		limit = 500
-	}
-	return min(n, limit, 500)
+	return min(n, slices.Max(append([]int{bp.perPage}, bp.perPageOptions...)), maxPerPage)
 }
 
 // AggregateRequests collects all column summary aggregate requests defined on this table.
 func (bp *Blueprint) AggregateRequests() []data.AggregateRequest {
 	var reqs []data.AggregateRequest
-	bp.walkColumns(func(col *Column) {
+	for col := range bp.allColumns() {
 		for _, s := range col.summaries {
 			for _, fn := range s.aggregateFuncs() {
-				reqs = append(reqs, data.AggregateRequest{
-					Column: col.key,
-					Func:   fn,
-				})
+				reqs = append(reqs, data.AggregateRequest{Column: col.key, Func: fn})
 			}
 		}
-	})
+	}
 	return reqs
 }
 
@@ -243,27 +243,19 @@ func NewBuilder[T any](tableID string) *Builder[T] {
 
 func (b *Builder[T]) Columns(cols ...*Column) *Builder[T] {
 	for _, c := range cols {
-		if c == nil {
-			continue
+		if c != nil {
+			b.bp.columns = append(b.bp.columns, c)
 		}
-		b.bp.columns = append(b.bp.columns, c)
-		walkColumnSlice([]*Column{c}, func(col *Column) {
-			b.bp.columnMap[col.key] = col
-			if col.searchable {
-				b.bp.searchable = true
-			}
-		})
 	}
 	return b
 }
 
 func (b *Builder[T]) Filters(filters ...*Filter) *Builder[T] {
 	for _, f := range filters {
-		if f == nil {
-			continue
+		if f != nil {
+			b.bp.filters = append(b.bp.filters, f)
+			b.bp.filterMap[f.key] = f
 		}
-		b.bp.filters = append(b.bp.filters, f)
-		b.bp.filterMap[f.key] = f
 	}
 	return b
 }
@@ -274,7 +266,10 @@ func (b *Builder[T]) FiltersLayout(layout string) *Builder[T] {
 }
 
 func (b *Builder[T]) Groups(groups ...GroupConfig) *Builder[T] {
-	b.bp.groups = append(b.bp.groups, groups...)
+	for _, g := range groups {
+		g.Label = cmp.Or(g.Label, naming.HumanizePath(g.Key))
+		b.bp.groups = append(b.bp.groups, g)
+	}
 	return b
 }
 
@@ -282,7 +277,7 @@ func (b *Builder[T]) Tabs(tabs ...Tab[T]) *Builder[T] {
 	for _, t := range tabs {
 		b.bp.tabs = append(b.bp.tabs, wire.TableTab{
 			Key:   t.Key,
-			Label: t.Label,
+			Label: cmp.Or(t.Label, naming.Humanize(t.Key, "-_")),
 			Badge: t.Badge,
 			Color: t.Color,
 			Icon:  t.Icon,
@@ -328,15 +323,12 @@ func (b *Builder[T]) RowActions(fn func(ctx context.Context, record T, key strin
 
 // EmptyState configures the heading, description, icon, and call-to-action buttons shown when zero rows match.
 func (b *Builder[T]) EmptyState(heading, description, icon string, actions ...wire.ActionDescriptor) *Builder[T] {
-	es := &wire.TableEmptyState{
+	b.bp.emptyState = &wire.TableEmptyState{
 		Heading:     heading,
 		Description: description,
 		Icon:        icon,
+		Actions:     slices.Clone(actions),
 	}
-	if len(actions) > 0 {
-		es.Actions = append([]wire.ActionDescriptor(nil), actions...)
-	}
-	b.bp.emptyState = es
 	return b
 }
 
@@ -427,8 +419,7 @@ func (b *Builder[T]) ReorderableColumns(v ...bool) *Builder[T] {
 // EagerLoad appends relationship names to eager load on every paginated query.
 func (b *Builder[T]) EagerLoad(relations ...string) *Builder[T] {
 	for _, rel := range relations {
-		rel = strings.TrimSpace(rel)
-		if rel != "" {
+		if !slices.Contains(b.bp.eagerLoads, rel) {
 			b.bp.eagerLoads = append(b.bp.eagerLoads, rel)
 		}
 	}
@@ -445,7 +436,7 @@ func (b *Builder[T]) PerPage(n int, options ...int) *Builder[T] {
 		b.bp.perPage = n
 	}
 	if len(options) > 0 {
-		b.bp.perPageOptions = options
+		b.bp.perPageOptions = slices.Clone(options)
 	}
 	return b
 }
@@ -468,11 +459,13 @@ func (b *Builder[T]) DeferLoading(enabled ...bool) *Builder[T] {
 }
 
 func (b *Builder[T]) CardGrid(span wire.ResponsiveSpan) *Builder[T] {
-	s := span
-	b.bp.cardGrid = &s
+	b.bp.cardGrid = &span
 	return b
 }
 
+// Reorderable lets the user drag rows to change their order in column. The rows can move only
+// while the table is sorted by column in ascending order. That is the default sort order when
+// DefaultSort is not set.
 func (b *Builder[T]) Reorderable(column string) *Builder[T] {
 	b.bp.reorderable = wire.ReorderConfig{Enabled: true, Column: column}
 	return b
@@ -480,6 +473,13 @@ func (b *Builder[T]) Reorderable(column string) *Builder[T] {
 
 // Build freezes and returns the immutable Table Blueprint.
 func (b *Builder[T]) Build() *Blueprint {
+	for col := range b.bp.allColumns() {
+		b.bp.columnMap[col.key] = col
+	}
+	if !slices.Contains(b.bp.perPageOptions, b.bp.perPage) {
+		b.bp.perPageOptions = append(b.bp.perPageOptions, b.bp.perPage)
+		slices.Sort(b.bp.perPageOptions)
+	}
 	return b.bp
 }
 
@@ -499,6 +499,9 @@ type RequestParams struct {
 	ContextToken  string
 	ExplicitKeys  map[string]bool
 	ResetSession  bool
+	// EvalContext gives the forms in table filters the user, translations, and relationship
+	// options of the request. It is optional.
+	EvalContext *schema.EvalContext
 }
 
 // BuildQuerySpec compiles RequestParams against the immutable Blueprint AST into a
@@ -511,108 +514,63 @@ func (bp *Blueprint) BuildQuerySpec(params RequestParams) (data.QuerySpec, *wire
 	}
 
 	groupBy := ""
-	if params.GroupBy != "" && bp.GroupByKey(params.GroupBy) {
+	if bp.GroupByKey(params.GroupBy) {
 		groupBy = params.GroupBy
 	}
-
-	var eagerLoads []string
-	if len(bp.eagerLoads) > 0 {
-		seenEager := make(map[string]struct{}, len(bp.eagerLoads))
-		for _, rel := range bp.eagerLoads {
-			if _, dup := seenEager[rel]; !dup {
-				seenEager[rel] = struct{}{}
-				eagerLoads = append(eagerLoads, rel)
-			}
-		}
-	}
-
-	var withCounts []string
-	var withAggregates []data.RelationAggregate
-	seenCounts := make(map[string]struct{})
-	seenAggs := make(map[data.RelationAggregate]struct{})
-	bp.walkColumns(func(col *Column) {
-		if col.relAgg == nil {
-			return
-		}
-		if col.relAgg.Func == "count" {
-			if _, dup := seenCounts[col.relAgg.Relation]; !dup {
-				seenCounts[col.relAgg.Relation] = struct{}{}
-				withCounts = append(withCounts, col.relAgg.Relation)
-			}
-			return
-		}
-		agg := *col.relAgg
-		if _, dup := seenAggs[agg]; !dup {
-			seenAggs[agg] = struct{}{}
-			withAggregates = append(withAggregates, agg)
-		}
-	})
-
 	spec := data.QuerySpec{
-		TenantID:       params.TenantID,
-		TabKey:         params.Tab,
-		Search:         strings.TrimSpace(params.Search),
-		SearchColumns:  bp.SearchableColumns(),
-		GroupBy:        groupBy,
-		Pagination:     bp.paginationMode,
-		Page:           params.Page,
-		PerPage:        bp.NormalizePerPage(params.PerPage),
-		Cursor:         params.Cursor,
-		EagerLoads:     eagerLoads,
-		WithCounts:     withCounts,
-		WithAggregates: withAggregates,
+		TenantID:      params.TenantID,
+		TabKey:        bp.activeTab(params.Tab),
+		Search:        strings.TrimSpace(params.Search),
+		SearchColumns: bp.SearchableColumns(),
+		GroupBy:       groupBy,
+		Pagination:    bp.paginationMode,
+		Page:          max(params.Page, 1),
+		PerPage:       bp.NormalizePerPage(params.PerPage),
+		Cursor:        params.Cursor,
+		EagerLoads:    bp.EagerLoads(),
 	}
-	if spec.Page <= 0 {
-		spec.Page = 1
-	}
-
-	// Validate sort column against AST registry.
-	var activeSort *wire.SortState
-	if params.SortColumn != "" {
-		if col, ok := bp.ColumnByKey(params.SortColumn); ok && col.sortable {
-			dir := "asc"
-			if strings.EqualFold(params.SortDirection, "desc") {
-				dir = "desc"
+	for col := range bp.allColumns() {
+		switch agg := col.relAgg; {
+		case agg == nil:
+		case agg.Func == "count":
+			if !slices.Contains(spec.WithCounts, agg.Relation) {
+				spec.WithCounts = append(spec.WithCounts, agg.Relation)
 			}
-			activeSort = &wire.SortState{Column: col.key, Direction: dir}
-			spec.Sorts = []data.SortSpec{{Column: col.key, Direction: dir}}
+		case !slices.Contains(spec.WithAggregates, *agg):
+			spec.WithAggregates = append(spec.WithAggregates, *agg)
 		}
-	} else if bp.defaultSort != nil {
-		dir := "asc"
-		if strings.EqualFold(bp.defaultSort.Direction, "desc") {
-			dir = "desc"
-		}
-		activeSort = &wire.SortState{Column: bp.defaultSort.Column, Direction: dir}
-		spec.Sorts = []data.SortSpec{{Column: bp.defaultSort.Column, Direction: dir}}
 	}
 
-	// Translate registered filters into QuerySpec clauses + removable filter indicators.
-	// Apply Filter.defaultVal when the filter key is absent unless filters were explicitly cleared.
+	if i := bp.groupIndex(groupBy); i >= 0 {
+		if column := bp.groups[i].sortColumn(); column != "" {
+			spec.Sorts = append(spec.Sorts, data.SortSpec{Column: column, Direction: "asc"})
+		}
+	}
+	activeSort := bp.activeSort(params)
+	if activeSort != nil {
+		spec.Sorts = append(spec.Sorts, data.SortSpec{Column: activeSort.Column, Direction: activeSort.Direction})
+	}
+
+	// The filters have their default values until the request contains filters.
 	var indicators []wire.FilterIndicator
 	activeFilters := make(map[string]any)
-	explicitlyClearedAll := params.ExplicitKeys != nil && params.ExplicitKeys["filters"] && len(params.Filters) == 0
-
 	for _, f := range bp.filters {
 		rawVal, exists := params.Filters[f.key]
-		if !exists {
-			if !f.hasDefault || explicitlyClearedAll || (params.ExplicitKeys != nil && params.ExplicitKeys["clear_filter:"+f.key]) {
-				continue
-			}
+		if !exists && !params.ExplicitKeys["filters"] {
 			rawVal = f.defaultVal
 		}
 		if rawVal == nil || rawVal == "" {
 			continue
 		}
 		if f.kind == "trashed" {
-			mode := fmt.Sprint(rawVal)
-			if mode == "with" || mode == "only" {
+			if mode := convert.Display(rawVal); mode == "with" || mode == "only" {
 				spec.Trashed = mode
 				activeFilters[f.key] = mode
-				indicators = append(indicators, f.singleIndicator(mode, fmt.Sprintf("%s: %s", f.label, mode))...)
+				indicators = append(indicators, f.indicate(mode, f.selectionLabel(params.EvalContext, []string{mode}))...)
 			}
 			continue
 		}
-		clauses, inds := f.compileAll(rawVal)
+		clauses, inds := f.compileAll(params.EvalContext, rawVal)
 		if len(clauses) > 0 {
 			spec.Filters = append(spec.Filters, clauses...)
 			activeFilters[f.key] = rawVal
@@ -621,6 +579,48 @@ func (bp *Blueprint) BuildQuerySpec(params RequestParams) (data.QuerySpec, *wire
 	}
 
 	return spec, activeSort, activeFilters, indicators
+}
+
+// activeTab returns the key of the tab to show, which is the first tab when the table has no
+// tab with key.
+func (bp *Blueprint) activeTab(key string) string {
+	if len(bp.tabs) == 0 {
+		return key
+	}
+	if slices.ContainsFunc(bp.tabs, func(t wire.TableTab) bool { return t.Key == key }) {
+		return key
+	}
+	return bp.tabs[0].Key
+}
+
+// activeSort returns the sort order that the user chose, or else the default. It accepts only
+// sortable columns of the table.
+func (bp *Blueprint) activeSort(params RequestParams) *wire.SortState {
+	if col, ok := bp.ColumnByKey(params.SortColumn); ok && col.sortable {
+		return newSortState(col.key, params.SortDirection)
+	}
+	if bp.defaultSort != nil {
+		return newSortState(bp.defaultSort.Column, bp.defaultSort.Direction)
+	}
+	if bp.reorderable.Enabled && bp.reorderable.Column != "" {
+		return newSortState(bp.reorderable.Column, "asc")
+	}
+	return nil
+}
+
+func newSortState(column, direction string) *wire.SortState {
+	if strings.EqualFold(direction, "desc") {
+		return &wire.SortState{Column: column, Direction: "desc"}
+	}
+	return &wire.SortState{Column: column, Direction: "asc"}
+}
+
+// reorderConfig turns reordering off while the rows are not in the order that it changes.
+func (bp *Blueprint) reorderConfig(sort *wire.SortState, groupBy string) wire.ReorderConfig {
+	config := bp.reorderable
+	config.Enabled = config.Enabled && groupBy == "" && sort != nil &&
+		sort.Column == config.Column && sort.Direction == "asc"
+	return config
 }
 
 // Execute runs bp against repo using server-validated RequestParams and returns a wire.TablePayload.
@@ -634,131 +634,40 @@ func Execute[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T],
 // per-row policies without issuing N+1 repo.Find queries.
 func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Repository[T], params RequestParams) (wire.TablePayload, []T, error) {
 	if bp == nil {
-		return wire.TablePayload{}, nil, fmt.Errorf("filago/table: blueprint is nil")
+		return wire.TablePayload{}, nil, errors.New("filago/table: blueprint is nil")
 	}
 
 	// Build server-validated QuerySpec (Security Invariant #5: zero raw client SQL column names).
 	spec, activeSort, activeFilters, indicators := bp.BuildQuerySpec(params)
+
+	ec := params.EvalContext
+	if ec == nil {
+		ec = schema.NewEvalContext(ctx)
+		ec.TenantID = params.TenantID
+	}
 
 	pageRes, err := repo.Paginate(ctx, spec, bp.AggregateRequests())
 	if err != nil {
 		return wire.TablePayload{}, nil, fmt.Errorf("filago/table: paginate %q: %w", bp.id, err)
 	}
 
-	// Serialize columns (including nested layout children) honoring toggle visibility.
-	wireCols := make([]wire.TableColumn, 0, len(bp.columns))
-	var hiddenCols []string
-	for _, col := range bp.columns {
-		if col == nil {
-			continue
+	var group *GroupConfig
+	if i := bp.groupIndex(spec.GroupBy); i >= 0 {
+		group = &bp.groups[i]
+		if group.sortColumn() == "" {
+			slices.SortStableFunc(pageRes.Items, func(a, b T) int {
+				return cmp.Compare(group.groupOf(a), group.groupOf(b))
+			})
 		}
-		visible := col.resolveVisible(params.HiddenColumns)
-		if !visible {
-			hiddenCols = append(hiddenCols, col.key)
-		}
-		wireCols = append(wireCols, col.toWire(visible, params.HiddenColumns, &hiddenCols))
+	}
+	rows := make([]wire.TableRow, len(pageRes.Items))
+	for i, item := range pageRes.Items {
+		rows[i] = bp.evaluateRow(ec, item, repo.KeyOf(item), group)
+		rows[i].Trashed = data.IsRecordTrashed(repo, item)
 	}
 
-	// Find active group resolver if GroupBy matches a registered GroupConfig.
-	var activeGroup *GroupConfig
-	wireGroups := make([]wire.TableGroup, 0, len(bp.groups))
-	for i := range bp.groups {
-		g := bp.groups[i]
-		wireGroups = append(wireGroups, wire.TableGroup{
-			Key:         g.Key,
-			Label:       g.Label,
-			Description: g.Description,
-			Collapsible: g.Collapsible,
-		})
-		if g.Key == spec.GroupBy {
-			activeGroup = &bp.groups[i]
-		}
-	}
-
-	// Serialize rows, evaluating all leaf columns (including those inside Split/Stack/Panel layouts).
-	wireRows := make([]wire.TableRow, 0, len(pageRes.Items))
-	for _, item := range pageRes.Items {
-		key := repo.KeyOf(item)
-		cells := make(map[string]wire.CellValue, len(bp.columnMap))
-		bp.walkColumns(func(col *Column) {
-			if !col.isLayout() {
-				cells[col.key] = col.evaluateCell(ctx, item)
-			}
-		})
-		var rowActs []wire.ActionDescriptor
-		if bp.rowActions != nil {
-			rowActs = bp.rowActions(ctx, item, key)
-		}
-		rowURL := ""
-		if bp.recordURL != nil {
-			rowURL = bp.recordURL(ctx, item, key)
-		}
-		rowClasses := ""
-		if bp.recordClasses != nil {
-			rowClasses = bp.recordClasses(ctx, item, key)
-		}
-		groupVal := ""
-		if activeGroup != nil {
-			if activeGroup.ValueOf != nil {
-				groupVal = activeGroup.ValueOf(item)
-			} else if v, ok := data.ReadPath(item, activeGroup.Key); ok && v != nil {
-				groupVal = fmt.Sprint(v)
-			}
-		}
-		wireRows = append(wireRows, wire.TableRow{
-			Key:          key,
-			Group:        groupVal,
-			URL:          rowURL,
-			Classes:      rowClasses,
-			RecordAction: bp.recordAction,
-			Trashed:      data.IsRecordTrashed(repo, item),
-			Cells:        cells,
-			Actions:      rowActs,
-		})
-	}
-
-	// Evaluate ListRecords tabs + dynamic badges.
-	wireTabs := make([]wire.TableTab, len(bp.tabs))
-	for i, t := range bp.tabs {
-		t.Active = t.Key == params.Tab || (params.Tab == "" && i == 0)
-		if fn, ok := bp.tabBadges[t.Key]; ok {
-			t.Badge = fn(ctx, params.TenantID)
-		}
-		wireTabs[i] = t
-	}
-
-	// Evaluate filter schema nodes for UI rendering.
-	var filtersLayout *wire.FiltersLayout
-	if len(bp.filters) > 0 {
-		ec := schema.NewEvalContext(ctx)
-		ec.TenantID = params.TenantID
-		ec.State = activeFilters
-		nodes := make([]wire.SchemaNode, 0, len(bp.filters))
-		for _, f := range bp.filters {
-			nodes = append(nodes, f.toSchemaNode(ec))
-		}
-		filtersLayout = &wire.FiltersLayout{
-			Layout: bp.filtersLayout,
-			Nodes:  nodes,
-		}
-	}
-
-	// Format column summaries.
-	summaries := formatSummaries(bp, pageRes.Summaries)
-
-	var headerActions []wire.ActionDescriptor
-	if len(bp.headerActions) > 0 {
-		headerActions = append([]wire.ActionDescriptor(nil), bp.headerActions...)
-	}
-	var bulkActions []wire.ActionDescriptor
-	if len(bp.bulkActions) > 0 {
-		bulkActions = append([]wire.ActionDescriptor(nil), bp.bulkActions...)
-	}
-	var perPageOpts []int
-	if len(bp.perPageOptions) > 0 {
-		perPageOpts = append([]int(nil), bp.perPageOptions...)
-	}
-
+	var hiddenColumns []string
+	columns := columnsToWire(ec, bp.columns, params.HiddenColumns, &hiddenColumns)
 	return wire.TablePayload{
 		TableID:              bp.id,
 		ContextToken:         params.ContextToken,
@@ -770,44 +679,115 @@ func ExecuteWithRecords[T any](ctx context.Context, bp *Blueprint, repo data.Rep
 		SelectAllAcrossPages: bp.selectAllAcrossPages,
 		DeselectAfterBulk:    bp.deselectAfterBulk,
 		ReorderableColumns:   bp.reorderableColumns,
-		HiddenColumns:        hiddenCols,
-		EmptyState:           cloneEmptyState(bp.emptyState),
+		HiddenColumns:        hiddenColumns,
+		EmptyState:           bp.wireEmptyState(ec),
 		CardGrid:             bp.cardGrid,
-		Reorderable:          bp.reorderable,
-		Tabs:                 wireTabs,
+		Reorderable:          bp.reorderConfig(activeSort, spec.GroupBy),
+		Tabs:                 bp.wireTabs(ec, params.TenantID, spec.TabKey),
 		Query: wire.TableQueryState{
-			Tab:     params.Tab,
+			Tab:     spec.TabKey,
 			Search:  spec.Search,
 			Sort:    activeSort,
 			Filters: activeFilters,
 			GroupBy: spec.GroupBy,
 		},
 		ActiveIndicators: indicators,
-		Columns:          wireCols,
-		FiltersSchema:    filtersLayout,
-		HeaderActions:    headerActions,
-		BulkActions:      bulkActions,
-		Rows:             wireRows,
-		Groups:           wireGroups,
-		Summaries:        summaries,
+		Columns:          columns,
+		FiltersSchema:    bp.wireFilters(ec.WithState(activeFilters)),
+		HeaderActions:    translateActions(ec, bp.headerActions),
+		BulkActions:      translateActions(ec, bp.bulkActions),
+		Rows:             rows,
+		Groups:           bp.wireGroups(ec),
+		Summaries:        formatSummaries(ec, bp, pageRes.Summaries),
 		Pagination: wire.PaginationState{
 			Mode:           bp.paginationMode,
 			Page:           pageRes.Page,
 			PerPage:        pageRes.PerPage,
-			PerPageOptions: perPageOpts,
+			PerPageOptions: slices.Clone(bp.perPageOptions),
 			Total:          pageRes.Total,
 			NextCursor:     pageRes.NextCursor,
 		},
 	}, pageRes.Items, nil
 }
 
-func cloneEmptyState(src *wire.TableEmptyState) *wire.TableEmptyState {
-	if src == nil {
+func (bp *Blueprint) evaluateRow(ec *schema.EvalContext, record any, key string, group *GroupConfig) wire.TableRow {
+	row := wire.TableRow{Key: key, RecordAction: bp.recordAction, Cells: make(map[string]wire.CellValue, len(bp.columnMap))}
+	for col := range bp.allColumns() {
+		if !col.isLayout() {
+			row.Cells[col.key] = col.evaluateCell(ec, record)
+		}
+	}
+	if group != nil {
+		row.Group = group.groupOf(record)
+	}
+	if bp.rowActions != nil {
+		row.Actions = translateActions(ec, bp.rowActions(ec.Ctx, record, key))
+	}
+	if bp.recordURL != nil {
+		row.URL = schema.SafeURL(bp.recordURL(ec.Ctx, record, key))
+	}
+	if bp.recordClasses != nil {
+		row.Classes = bp.recordClasses(ec.Ctx, record, key)
+	}
+	return row
+}
+
+func (bp *Blueprint) wireTabs(ec *schema.EvalContext, tenantID, active string) []wire.TableTab {
+	tabs := slices.Clone(bp.tabs)
+	for i := range tabs {
+		tab := &tabs[i]
+		tab.Active = tab.Key == active
+		tab.Label = ec.Text(tab.Label)
+		if badge, ok := bp.tabBadges[tab.Key]; ok {
+			tab.Badge = badge(ec.Ctx, tenantID)
+		}
+	}
+	return tabs
+}
+
+func (bp *Blueprint) wireGroups(ec *schema.EvalContext) []wire.TableGroup {
+	groups := make([]wire.TableGroup, len(bp.groups))
+	for i, g := range bp.groups {
+		groups[i] = wire.TableGroup{
+			Key:         g.Key,
+			Label:       ec.Text(g.Label),
+			Description: ec.Text(g.Description),
+			Collapsible: g.Collapsible,
+		}
+	}
+	return groups
+}
+
+// wireFilters returns the filters of the table. The state of ec holds the active values.
+func (bp *Blueprint) wireFilters(ec *schema.EvalContext) *wire.FiltersLayout {
+	if len(bp.filters) == 0 {
 		return nil
 	}
-	cp := *src
-	if len(src.Actions) > 0 {
-		cp.Actions = append([]wire.ActionDescriptor(nil), src.Actions...)
+	nodes := make([]wire.SchemaNode, len(bp.filters))
+	for i, f := range bp.filters {
+		nodes[i] = f.toSchemaNode(ec)
 	}
-	return &cp
+	return &wire.FiltersLayout{Layout: bp.filtersLayout, Nodes: nodes}
+}
+
+func (bp *Blueprint) wireEmptyState(ec *schema.EvalContext) *wire.TableEmptyState {
+	if bp.emptyState == nil {
+		return nil
+	}
+	return &wire.TableEmptyState{
+		Heading:     ec.Text(bp.emptyState.Heading),
+		Description: ec.Text(bp.emptyState.Description),
+		Icon:        bp.emptyState.Icon,
+		Actions:     translateActions(ec, bp.emptyState.Actions),
+	}
+}
+
+// translateActions returns a copy of actions with their labels in the language of the panel.
+func translateActions(ec *schema.EvalContext, actions []wire.ActionDescriptor) []wire.ActionDescriptor {
+	out := slices.Clone(actions)
+	for i := range out {
+		out[i].Label = ec.Text(out[i].Label)
+		out[i].Group = translateActions(ec, out[i].Group)
+	}
+	return out
 }

@@ -15,7 +15,7 @@ import {
 import {
   applyNodePatches,
   applyStatePatch,
-  formatHttpError,
+  FilagoRequestError,
   safeParseJson,
   sendJson,
   type FetchFn,
@@ -25,6 +25,8 @@ export interface ActiveModalLayer {
   frame: MountFrame;
   operation: string;
   actionToken: string;
+  /** False for an action that runs without a modal. */
+  opensModal: boolean;
   modal: ModalConfig;
   schema?: SchemaPayload;
   bulkRecordKeys?: string[];
@@ -35,10 +37,8 @@ export interface ActiveModalLayer {
 
 export interface ModalLayerPatch {
   state?: Record<string, unknown>;
-  statePatch?: Record<string, unknown>;
   state_patch?: Record<string, unknown>;
   nodes?: SchemaNode[];
-  nodePatches?: Record<string, NodePatch>;
   node_patches?: Record<string, NodePatch>;
   revision?: number;
   errors?: Record<string, string[]>;
@@ -92,35 +92,18 @@ export class ActionStackClient {
     const layer = this.layers[index];
     let nextSchema = layer.schema;
     if (nextSchema) {
-      let nextState = patch.state ?? nextSchema.state;
-      if (patch.statePatch) {
-        nextState = applyStatePatch(nextState, patch.statePatch);
-      }
-      if (patch.state_patch) {
-        nextState = applyStatePatch(nextState, patch.state_patch);
-      }
-
-      let nextNodes = patch.nodes ?? nextSchema.nodes;
-      if (patch.nodePatches) {
-        nextNodes = applyNodePatches(nextNodes, patch.nodePatches);
-      }
-      if (patch.node_patches) {
-        nextNodes = applyNodePatches(nextNodes, patch.node_patches);
-      }
-
-      const nextRevision = patch.revision !== undefined ? patch.revision : nextSchema.revision;
       nextSchema = {
         ...nextSchema,
-        revision: nextRevision,
-        state: nextState,
-        nodes: nextNodes,
+        revision: patch.revision ?? nextSchema.revision,
+        state: applyStatePatch(patch.state ?? nextSchema.state, patch.state_patch),
+        nodes: applyNodePatches(patch.nodes ?? nextSchema.nodes, patch.node_patches),
       };
     }
 
     const updated: ActiveModalLayer = {
       ...layer,
       schema: nextSchema,
-      errors: patch.errors !== undefined ? patch.errors : layer.errors,
+      errors: patch.errors ?? layer.errors,
     };
     this.layers = this.layers.map((item, i) => (i === index ? updated : item));
     return updated;
@@ -152,7 +135,7 @@ export class ActionStackClient {
 
     if (!res.ok) {
       const errBody = await safeParseJson(res);
-      throw new Error(formatHttpError('Filago action mount failed', errBody, res.status));
+      throw new FilagoRequestError('Filago action mount failed', errBody, res.status);
     }
 
     const body = (await res.json()) as ActionMountResponse;
@@ -160,6 +143,7 @@ export class ActionStackClient {
       frame: params.frame,
       operation: body.operation,
       actionToken: body.action_token,
+      opensModal: body.opens_modal,
       modal: body.modal,
       schema: body.schema,
       bulkRecordKeys: params.bulkRecordKeys,
@@ -207,7 +191,7 @@ export class ActionStackClient {
     const parsed = await safeParseJson<ActionSubmitResponse & { error?: string; message?: string }>(res);
 
     if (!res.ok && res.status !== 422) {
-      throw new Error(formatHttpError('Filago action submit failed', parsed, res.status));
+      throw new FilagoRequestError('Filago action submit failed', parsed, res.status);
     }
 
     const body: ActionSubmitResponse = {

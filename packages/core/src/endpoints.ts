@@ -20,7 +20,6 @@ export interface FilagoEndpoints {
   notificationsRead: string;
   logout: string;
   profile: string;
-  mfa: string;
 }
 
 /**
@@ -55,7 +54,6 @@ export function createFilagoEndpoints(panel: PanelConfig, auth?: AuthProps): Fil
     notificationsRead: `${base}/_notifications/read`,
     logout: auth?.logout_url || panel.auth_urls?.logout || `${panelPath}/logout`,
     profile: auth?.profile_url || panel.auth_urls?.profile || `${base}/profile`,
-    mfa: panel.auth_urls?.mfa || `${panelPath}/mfa`,
   };
 }
 

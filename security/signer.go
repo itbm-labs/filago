@@ -3,6 +3,7 @@
 package security
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -82,11 +83,8 @@ func NewHMACSigner(secret []byte, opts ...SignerOption) (*HMACSigner, error) {
 	if len(secret) == 0 {
 		return nil, ErrEmptySecret
 	}
-	keyCopy := make([]byte, len(secret))
-	copy(keyCopy, secret)
-
 	s := &HMACSigner{
-		secret:     keyCopy,
+		secret:     bytes.Clone(secret),
 		defaultTTL: 2 * time.Hour,
 		now:        time.Now,
 	}
@@ -117,31 +115,19 @@ func (s *HMACSigner) Sign(claims ContextClaims) (string, error) {
 	}
 
 	encodedPayload := base64.RawURLEncoding.EncodeToString(payload)
-	sig := s.computeMAC(encodedPayload)
-	encodedSig := base64.RawURLEncoding.EncodeToString(sig)
-	return encodedPayload + "." + encodedSig, nil
+	return encodedPayload + "." + base64.RawURLEncoding.EncodeToString(s.computeMAC(encodedPayload)), nil
 }
 
 // Verify checks the HMAC signature, expiration, and scope bindings in constant time.
 func (s *HMACSigner) Verify(token string, expectedUserID, expectedSessionID, expectedTenantID string) (ContextClaims, error) {
 	var zero ContextClaims
 
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	encodedPayload, encodedSignature, _ := strings.Cut(token, ".")
+	signature, err := base64.RawURLEncoding.DecodeString(encodedSignature)
+	if err != nil || !hmac.Equal(signature, s.computeMAC(encodedPayload)) {
 		return zero, ErrInvalidToken
 	}
-
-	gotSig, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return zero, ErrInvalidToken
-	}
-
-	wantSig := s.computeMAC(parts[0])
-	if !hmac.Equal(gotSig, wantSig) {
-		return zero, ErrInvalidToken
-	}
-
-	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	payload, err := base64.RawURLEncoding.DecodeString(encodedPayload)
 	if err != nil {
 		return zero, ErrInvalidToken
 	}
@@ -155,16 +141,9 @@ func (s *HMACSigner) Verify(token string, expectedUserID, expectedSessionID, exp
 		return zero, ErrExpiredToken
 	}
 
-	if claims.UserID != expectedUserID {
+	if claims.UserID != expectedUserID || claims.SessionID != expectedSessionID || claims.TenantID != expectedTenantID {
 		return zero, ErrScopeMismatch
 	}
-	if claims.SessionID != expectedSessionID {
-		return zero, ErrScopeMismatch
-	}
-	if claims.TenantID != expectedTenantID {
-		return zero, ErrScopeMismatch
-	}
-
 	return claims, nil
 }
 

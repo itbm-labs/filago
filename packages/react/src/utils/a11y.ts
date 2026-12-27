@@ -14,25 +14,25 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-  return nodes.filter((el) => {
-    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
-    if (el.offsetParent === null && typeof window !== 'undefined') {
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
+  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((element) => {
+    if (element.getAttribute('aria-hidden') === 'true') return false;
+    // This also finds the content of a closed <details> element, which has no other sign.
+    if (typeof element.checkVisibility === 'function') {
+      return element.checkVisibility({ visibilityProperty: true });
     }
-    return true;
+    const { display, visibility } = window.getComputedStyle(element);
+    return display !== 'none' && visibility !== 'hidden';
   });
 }
 
 /**
- * Invokes onEscape before other Escape handlers while active (SSR-safe). Use it for the
+ * Invokes onEscape before other Escape handlers while active. Use it for the
  * topmost overlay, because it stops the event from reaching the layers below.
  */
 export function useEscapeKey(active: boolean, onEscape: () => void): void {
   const onEscapeRef = useLatest(onEscape);
   useEffect(() => {
-    if (!active || typeof window === 'undefined') return;
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -45,22 +45,18 @@ export function useEscapeKey(active: boolean, onEscape: () => void): void {
 }
 
 /**
- * Invokes onClose when the user clicks or touches outside ref.current (SSR-safe).
+ * Invokes onClose when the user clicks or touches outside ref.current.
  */
 export function useOutsideClick<T extends HTMLElement>(
   ref: RefObject<T | null>,
   onClose: () => void,
   active = true,
 ): void {
+  const onCloseRef = useLatest(onClose);
   useEffect(() => {
-    if (!active || typeof document === 'undefined') return;
+    if (!active) return;
     const handlePointerDown = (event: MouseEvent | TouchEvent) => {
-      const el = ref.current;
-      if (!el) return;
-      const target = event.target as Node | null;
-      if (target && !el.contains(target)) {
-        onClose();
-      }
+      if (ref.current && !ref.current.contains(event.target as Node)) onCloseRef.current();
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('touchstart', handlePointerDown, { passive: true });
@@ -68,7 +64,7 @@ export function useOutsideClick<T extends HTMLElement>(
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('touchstart', handlePointerDown);
     };
-  }, [ref, onClose, active]);
+  }, [ref, onCloseRef, active]);
 }
 
 /**
@@ -78,7 +74,6 @@ export function useDetailsOutsideClose(
   ref: RefObject<HTMLDetailsElement | null>,
 ): void {
   useEffect(() => {
-    if (typeof document === 'undefined') return;
     const handlePointerDown = (event: MouseEvent | TouchEvent) => {
       const el = ref.current;
       if (!el || !el.open) return;
@@ -110,66 +105,49 @@ export function useDetailsOutsideClose(
 }
 
 /**
- * Traps keyboard Tab / Shift+Tab focus inside a modal dialog or slide-over drawer,
- * moving initial focus inside if necessary and restoring previous focus on close.
- * Pass a different layer value when ref moves to another dialog of a stack.
+ * Moves the focus into ref.current while active, keeps Tab inside it, and gives the focus
+ * back on close. Set isTopmost to false for a dialog that has another dialog on top of it.
  */
 export function useFocusTrap<T extends HTMLElement>(
   ref: RefObject<T | null>,
   active = true,
-  layer?: unknown,
+  isTopmost = true,
 ): void {
   useEffect(() => {
-    if (!active || typeof document === 'undefined') return;
     const container = ref.current;
-    if (!container) return;
-
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-    if (!container.contains(document.activeElement)) {
-      const focusables = getFocusableElements(container);
-      if (focusables.length > 0) {
-        focusables[0].focus();
-      } else {
-        if (!container.hasAttribute('tabindex')) {
-          container.setAttribute('tabindex', '-1');
-        }
-        container.focus();
-      }
+    if (!active || !container) return;
+    const previous = document.activeElement;
+    if (!container.contains(previous)) {
+      const [first] = getFocusableElements(container);
+      if (!first) container.tabIndex = -1;
+      (first ?? container).focus();
     }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
-      const el = ref.current;
-      if (!el) return;
-      const focusables = getFocusableElements(el);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        el.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const activeEl = document.activeElement as HTMLElement | null;
-
-      if (event.shiftKey) {
-        if (!activeEl || activeEl === first || !el.contains(activeEl)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (!activeEl || activeEl === last || !el.contains(activeEl)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      if (previouslyFocused && document.contains(previouslyFocused)) {
-        previouslyFocused.focus();
+      if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
+    };
+  }, [ref, active]);
+
+  useEffect(() => {
+    if (!active || !isTopmost) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const container = ref.current;
+      if (event.key !== 'Tab' || !container) return;
+      const focusable = getFocusableElements(container);
+      const first = focusable[0] ?? container;
+      const last = focusable[focusable.length - 1] ?? container;
+      const current = document.activeElement;
+      const isOutside = !current || !container.contains(current);
+      if (isOutside || current === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
       }
     };
-  }, [ref, active, layer]);
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [ref, active, isTopmost]);
+}
+
+/** A ref for a popover: shows all of it when it opens in a container that scrolls. */
+export function scrollIntoView(element: HTMLElement | null): void {
+  element?.scrollIntoView?.({ block: 'nearest' });
 }

@@ -104,6 +104,7 @@ export interface TenantSummary {
   id: string;
   slug: string;
   name: string;
+  url: string;
 }
 
 export interface NavGroup {
@@ -155,7 +156,10 @@ export interface RenderHookEntry {
 }
 
 export interface SearchResult {
+  /** Slug of the resource. */
   resource: string;
+  /** Name of the resource for the user. */
+  resource_label?: string;
   title: string;
   url: string;
   details?: Record<string, string>;
@@ -252,6 +256,14 @@ export interface WizardValidateResponse {
   wire_version: string;
   valid: boolean;
   errors?: Record<string, string[]>;
+}
+
+export interface SchemaOptionsRequest {
+  wire_version: string;
+  context_token: string;
+  path: string;
+  search: string;
+  state?: Record<string, unknown>;
 }
 
 export interface SchemaOptionsResponse {
@@ -383,7 +395,8 @@ export interface TableGroup {
 
 export interface CellValue {
   value: unknown;
-  formatted?: string;
+  /** Display text. Show an empty string as empty, not as the raw value. */
+  formatted: string;
   badge_color?: string;
   icon?: string;
   url?: string;
@@ -474,6 +487,8 @@ export interface ActionMountResponse {
   wire_version: string;
   operation: string;
   action_token: string;
+  /** When false, the client submits the action at once and shows no modal. */
+  opens_modal: boolean;
   modal: ModalConfig;
   schema?: SchemaPayload;
 }
@@ -487,6 +502,7 @@ export interface ModalConfig {
   slide_over: boolean;
   sticky_header?: boolean;
   sticky_footer?: boolean;
+  /** Empty when there is nothing to submit. */
   submit_label: string;
   submit_color?: string;
   cancel_label: string;
@@ -558,6 +574,8 @@ export interface NotificationAction {
   color?: string;
   url?: string;
   close?: boolean;
+  /** The browser opens the URL itself, for example to download a file. */
+  external?: boolean;
 }
 
 export interface ResourceChangedEvent {
@@ -594,11 +612,16 @@ export interface WidgetPayload {
   heading?: string;
   column_span: ResponsiveSpan;
   sort: number;
+  /** The data is in the page prop `widget_<id>`. */
   defer?: boolean;
+  /** The data comes after the page. */
+  loading?: boolean;
   live_events?: string[];
   poll_interval?: string;
   component?: string;
   data?: unknown;
+  /** The server could not load the data of this widget. */
+  failed?: boolean;
 }
 
 export interface StatItem {

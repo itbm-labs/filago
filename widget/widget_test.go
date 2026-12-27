@@ -82,16 +82,12 @@ func TestConcurrentWidgetEvaluationAndAuthorization(t *testing.T) {
 
 	// BuildInertiaProps separates deferred widgets cleanly.
 	stats.WithDefer(true)
-	props, err := widget.BuildInertiaProps(context.Background(), []widget.Widget{stats, chart}, map[string]any{"range": "30d"})
-	if err != nil {
-		t.Fatalf("BuildInertiaProps: %v", err)
-	}
+	props := widget.BuildInertiaProps(context.Background(), []widget.Widget{stats, chart}, map[string]any{"range": "30d"}, "")
 	if _, hasDeferred := props["widget_revenue_stats"]; !hasDeferred {
 		t.Fatalf("expected deferred widget prop widget_revenue_stats")
 	}
-	immediate := props["widgets"].([]wire.WidgetPayload)
-	if len(immediate) != 1 || immediate[0].ID != "orders_chart" {
-		t.Fatalf("expected 1 immediate widget orders_chart, got %+v", immediate)
+	if _, separate := props["widget_orders_chart"]; separate {
+		t.Fatalf("a widget that is not deferred must be in the widgets prop only")
 	}
 }
 
@@ -115,10 +111,7 @@ func TestDeferredWidgetRescueAndLivePropsInertiaIntegration(t *testing.T) {
 		Routes: laravel.Routes{
 			Web: func(r *routing.Router, _ *config.Config) {
 				r.Get("/dashboard", func(req *web.Request) *web.Response {
-					props, err := widget.BuildInertiaPropsWithLive(req.Context(), widgets, map[string]any{}, panelChannel)
-					if err != nil {
-						return web.Fail(err)
-					}
+					props := widget.BuildInertiaProps(req.Context(), widgets, map[string]any{}, panelChannel)
 					return inertia.Render("Filago/Dashboard", props)
 				})
 			},
@@ -129,7 +122,6 @@ func TestDeferredWidgetRescueAndLivePropsInertiaIntegration(t *testing.T) {
 		Component     string              `json:"component"`
 		Props         map[string]any      `json:"props"`
 		DeferredProps map[string][]string `json:"deferredProps"`
-		RescuedProps  []string            `json:"rescuedProps"`
 		LiveProps     map[string]struct {
 			Listeners []struct {
 				Channel struct {
@@ -169,19 +161,28 @@ func TestDeferredWidgetRescueAndLivePropsInertiaIntegration(t *testing.T) {
 		t.Fatalf("expected liveProps.widget_broken_chart with 2 events, got %+v", page.LiveProps)
 	}
 
-	// 2. Partial reload for the failing deferred widget is rescued instead of returning 500.
+	// 2. The failing deferred widget says that it failed, and its error goes to the log.
 	partial := client.
 		WithHeader("X-Inertia", "true").
 		WithHeader("X-Inertia-Partial-Component", "Filago/Dashboard").
 		WithHeader("X-Inertia-Partial-Data", "widget_broken_chart").
 		Get("/dashboard")
-	partial.AssertOK()
+	partial.AssertOK().AssertProp("widget_broken_chart.failed", true).AssertPropMissing("widget_broken_chart.data")
+}
 
-	var partialPage inertiaPage
-	if err := json.Unmarshal([]byte(partial.Body), &partialPage); err != nil {
-		t.Fatalf("unmarshal partial Inertia page: %v", err)
+func TestEvaluateAllKeepsTheWidgetsThatWork(t *testing.T) {
+	t.Parallel()
+
+	payloads, err := widget.EvaluateAll(t.Context(), []widget.Widget{
+		widget.NewCustom("broken", "Broken", func(context.Context, map[string]any) (any, error) {
+			return "partial", errors.New("timeout")
+		}),
+		widget.NewCustom("works", "Works", func(context.Context, map[string]any) (any, error) { return "ok", nil }),
+	}, nil)
+	if err != nil {
+		t.Fatalf("EvaluateAll: %v", err)
 	}
-	if len(partialPage.RescuedProps) != 1 || partialPage.RescuedProps[0] != "widget_broken_chart" {
-		t.Fatalf("expected widget_broken_chart in rescuedProps, got %+v", partialPage.RescuedProps)
+	if len(payloads) != 2 || !payloads[0].Failed || payloads[0].Data != nil || payloads[1].Failed || payloads[1].Data != "ok" {
+		t.Fatalf("expected one failed and one loaded widget, got %+v", payloads)
 	}
 }

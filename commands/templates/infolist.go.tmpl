@@ -1,0 +1,19 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago/schema"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+
+// Build{{.TypeName}} constructs an immutable Infolist Blueprint.
+func Build{{.TypeName}}() *schema.Blueprint {
+	return schema.NewBuilder[{{.ModelName}}]().
+		Components(
+			schema.Section("Overview",
+				schema.TextEntry("id").Copyable(),
+				schema.TextEntry("name"),
+			).ColumnsCount(2),
+		).
+		Build()
+}

@@ -1,9 +1,12 @@
 package table
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/itbm-labs/filago/internal/convert"
 	"github.com/itbm-labs/filago/internal/naming"
 	"github.com/itbm-labs/filago/internal/optional"
+	"github.com/itbm-labs/filago/internal/report"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -42,6 +46,7 @@ type Column struct {
 	markdown           bool
 	listWithLineBreaks bool
 	bulleted           bool
+	since              bool
 	separator          string
 	placeholder        string
 	prefix             string
@@ -101,26 +106,17 @@ func (c *Column) Label(label string) *Column {
 }
 
 func (c *Column) Sortable(v ...bool) *Column {
-	c.sortable = true
-	if len(v) > 0 {
-		c.sortable = v[0]
-	}
+	c.sortable = optional.Bool(v)
 	return c
 }
 
 func (c *Column) Searchable(v ...bool) *Column {
-	c.searchable = true
-	if len(v) > 0 {
-		c.searchable = v[0]
-	}
+	c.searchable = optional.Bool(v)
 	return c
 }
 
 func (c *Column) Toggleable(v ...bool) *Column {
-	c.toggleable = true
-	if len(v) > 0 {
-		c.toggleable = v[0]
-	}
+	c.toggleable = optional.Bool(v)
 	return c
 }
 
@@ -212,13 +208,13 @@ func (c *Column) DateTime(layout string) *Column {
 func (c *Column) Boolean() *Column {
 	c.props["boolean"] = true
 	c.iconFn = func(_ any, val any) string {
-		if b, ok := val.(bool); ok && b {
+		if val == true {
 			return "heroicon-o-check-circle"
 		}
 		return "heroicon-o-x-circle"
 	}
 	c.colorFn = func(_ any, val any) string {
-		if b, ok := val.(bool); ok && b {
+		if val == true {
 			return "success"
 		}
 		return "danger"
@@ -249,10 +245,7 @@ func (c *Column) AlignEnd() *Column {
 }
 
 func (c *Column) Wrap(v ...bool) *Column {
-	c.wrap = true
-	if len(v) > 0 {
-		c.wrap = v[0]
-	}
+	c.wrap = optional.Bool(v)
 	return c
 }
 
@@ -274,17 +267,8 @@ func (c *Column) Words(n int) *Column {
 
 // Since formats a time.Time, *time.Time, or RFC3339 string as a relative human-readable offset.
 func (c *Column) Since() *Column {
+	c.since = true
 	c.props["since"] = true
-	c.formatFn = func(_ any, val any) string {
-		t, ok := convert.Time(val)
-		if !ok {
-			if isEmptyCellValue(val) {
-				return ""
-			}
-			return fmt.Sprint(val)
-		}
-		return formatSince(t, time.Now())
-	}
 	return c
 }
 
@@ -304,15 +288,10 @@ func (c *Column) HTML() *Column {
 
 // Numeric formats numeric values with thousands separators and the given decimal precision.
 func (c *Column) Numeric(decimals int) *Column {
-	if decimals < 0 {
-		decimals = 0
-	}
+	decimals = max(decimals, 0)
 	c.props["numeric"] = true
 	c.props["decimals"] = decimals
 	c.formatFn = func(_ any, val any) string {
-		if isEmptyCellValue(val) {
-			return ""
-		}
 		if n, ok := convert.Float(val); ok {
 			return convert.FormatNumber(n, decimals)
 		}
@@ -358,13 +337,8 @@ func (c *Column) Suffix(s string) *Column {
 }
 
 func (c *Column) OpenURLInNewTab(v ...bool) *Column {
-	val := optional.Bool(v)
-	c.openURLInNewTab = val
-	if val {
-		c.props["open_in_new_tab"] = true
-	} else {
-		delete(c.props, "open_in_new_tab")
-	}
+	c.openURLInNewTab = optional.Bool(v)
+	c.props["open_in_new_tab"] = c.openURLInNewTab
 	return c
 }
 
@@ -466,67 +440,39 @@ func (c *Column) Grow(v ...bool) *Column {
 
 // --- Relationship Aggregate Column Methods ---
 
-func (c *Column) Counts(relation string) *Column {
-	relation = strings.TrimSpace(relation)
-	if relation != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Func: "count"}
-		c.props["counts"] = relation
-	}
-	return c
-}
+// Counts shows the number of related records.
+func (c *Column) Counts(relation string) *Column { return c.aggregateRelation("count", relation, "") }
 
-func (c *Column) Exists(relation string) *Column {
-	relation = strings.TrimSpace(relation)
-	if relation != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Func: "exists"}
-		c.props["exists"] = relation
-	}
-	return c
-}
+// Exists shows whether there is a related record.
+func (c *Column) Exists(relation string) *Column { return c.aggregateRelation("exists", relation, "") }
 
+// SumRelation shows the sum of column in the related records.
 func (c *Column) SumRelation(relation, column string) *Column {
-	relation = strings.TrimSpace(relation)
-	column = strings.TrimSpace(column)
-	if relation != "" && column != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Column: column, Func: "sum"}
-		c.props["relation_aggregate"] = map[string]string{"func": "sum", "relation": relation, "column": column}
-	}
-	return c
+	return c.aggregateRelation("sum", relation, column)
 }
 
+// AvgRelation shows the average of column in the related records.
 func (c *Column) AvgRelation(relation, column string) *Column {
-	relation = strings.TrimSpace(relation)
-	column = strings.TrimSpace(column)
-	if relation != "" && column != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Column: column, Func: "avg"}
-		c.props["relation_aggregate"] = map[string]string{"func": "avg", "relation": relation, "column": column}
-	}
-	return c
+	return c.aggregateRelation("avg", relation, column)
 }
 
+// MinRelation shows the lowest value of column in the related records.
 func (c *Column) MinRelation(relation, column string) *Column {
-	relation = strings.TrimSpace(relation)
-	column = strings.TrimSpace(column)
-	if relation != "" && column != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Column: column, Func: "min"}
-		c.props["relation_aggregate"] = map[string]string{"func": "min", "relation": relation, "column": column}
-	}
-	return c
+	return c.aggregateRelation("min", relation, column)
 }
 
+// MaxRelation shows the highest value of column in the related records.
 func (c *Column) MaxRelation(relation, column string) *Column {
-	relation = strings.TrimSpace(relation)
-	column = strings.TrimSpace(column)
-	if relation != "" && column != "" {
-		c.relAgg = &data.RelationAggregate{Relation: relation, Column: column, Func: "max"}
-		c.props["relation_aggregate"] = map[string]string{"func": "max", "relation": relation, "column": column}
-	}
+	return c.aggregateRelation("max", relation, column)
+}
+
+func (c *Column) aggregateRelation(fn, relation, column string) *Column {
+	c.relAgg = &data.RelationAggregate{Relation: relation, Column: column, Func: fn}
 	return c
 }
 
 func (c *Column) Options(opts ...wire.SelectOption) *Column {
-	c.options = append([]wire.SelectOption(nil), opts...)
-	c.props["options"] = c.options
+	c.options = slices.Clone(opts)
 	return c
 }
 
@@ -554,225 +500,228 @@ func (c *Column) Prop(key string, val any) *Column {
 	return c
 }
 
-func (c *Column) resolveVisible(hiddenColumns map[string]bool) bool {
-	visible := !c.hiddenByDefault
-	if hiddenColumns != nil {
-		if hidden, explicit := hiddenColumns[c.key]; explicit && c.toggleable {
-			visible = !hidden
-		}
+// isVisible reports whether the user sees the column. The hiddenColumns are the choice of the
+// user, or nil when the user did not choose. Only toggleable columns can change.
+func (c *Column) isVisible(hiddenColumns map[string]bool) bool {
+	if hiddenColumns != nil && c.toggleable {
+		return !hiddenColumns[c.key]
 	}
-	return visible
+	return !c.hiddenByDefault
 }
 
-func (c *Column) toWire(visible bool, hiddenColumns map[string]bool, hiddenOut *[]string) wire.TableColumn {
-	var props map[string]any
-	if len(c.props) > 0 {
-		props = make(map[string]any, len(c.props))
-		for k, v := range c.props {
-			props[k] = v
+// columnsToWire returns the columns for the client, and adds the keys of the hidden ones to
+// hidden.
+func columnsToWire(ec *schema.EvalContext, columns []*Column, hiddenColumns map[string]bool, hidden *[]string) []wire.TableColumn {
+	out := make([]wire.TableColumn, len(columns))
+	for i, c := range columns {
+		visible := c.isVisible(hiddenColumns)
+		if !visible {
+			*hidden = append(*hidden, c.key)
+		}
+		out[i] = wire.TableColumn{
+			Key:        c.key,
+			Kind:       c.kind,
+			Label:      ec.Text(c.label),
+			Sortable:   c.sortable,
+			Toggleable: c.toggleable,
+			Visible:    visible,
+			Copyable:   c.copyable,
+			Align:      c.align,
+			Wrap:       c.wrap,
+			Props:      c.wireProps(ec),
+			Children:   columnsToWire(ec, c.children, hiddenColumns, hidden),
 		}
 	}
-	var children []wire.TableColumn
-	if len(c.children) > 0 {
-		children = make([]wire.TableColumn, 0, len(c.children))
-		for _, child := range c.children {
-			if child == nil {
-				continue
-			}
-			childVisible := child.resolveVisible(hiddenColumns)
-			if !childVisible && hiddenOut != nil {
-				*hiddenOut = append(*hiddenOut, child.key)
-			}
-			children = append(children, child.toWire(childVisible, hiddenColumns, hiddenOut))
-		}
-	}
-	return wire.TableColumn{
-		Key:        c.key,
-		Kind:       c.kind,
-		Label:      c.label,
-		Sortable:   c.sortable,
-		Toggleable: c.toggleable,
-		Visible:    visible,
-		Copyable:   c.copyable,
-		Align:      c.align,
-		Wrap:       c.wrap,
-		Props:      props,
-		Children:   children,
-	}
+	return out
 }
 
-func (c *Column) evaluateCell(ctx context.Context, record any) wire.CellValue {
+func (c *Column) wireProps(ec *schema.EvalContext) map[string]any {
+	props := maps.Clone(c.props)
+	if len(c.options) > 0 {
+		props["options"] = ec.TranslateOptions(c.options)
+	}
+	return props
+}
+
+func (c *Column) evaluateCell(ec *schema.EvalContext, record any) wire.CellValue {
 	val, _ := data.ReadPath(record, c.key)
-	cell := wire.CellValue{Value: val}
-	setExtra := func(k string, v any) {
-		if cell.Extra == nil {
-			cell.Extra = make(map[string]any)
-		}
-		cell.Extra[k] = v
+	cell := wire.CellValue{Extra: make(map[string]any)}
+	if c.inlineEditable || c.kind == "icon" || c.kind == "custom" {
+		// The other columns show only the text, which FormatStateUsing can make safe to show.
+		cell.Value = val
 	}
 
-	isEmpty := isEmptyCellValue(val)
-	formatted := ""
-	if c.formatFn != nil {
-		formatted = c.formatFn(record, val)
-	} else if !isEmpty && (c.separator != "" || c.listWithLineBreaks || c.bulleted) {
-		items, isList := extractCellList(val, c.separator)
-		if isList {
-			if len(items) > 0 {
-				setExtra("items", items)
-				switch {
-				case c.bulleted:
-					bulleted := make([]string, len(items))
-					for i, item := range items {
-						bulleted[i] = "• " + item
-					}
-					formatted = strings.Join(bulleted, "\n")
-				case c.listWithLineBreaks:
-					formatted = strings.Join(items, "\n")
-				case c.separator != "":
-					formatted = strings.Join(items, c.separator)
-				}
-			}
-		} else if hl, ok := val.(hasLabel); ok {
-			formatted = hl.Label()
-		} else {
-			formatted = fmt.Sprint(val)
-		}
-	} else if hl, ok := val.(hasLabel); ok {
-		formatted = hl.Label()
-	} else if !isEmpty {
-		formatted = fmt.Sprint(val)
+	text := c.cellText(ec, record, val, cell.Extra)
+	switch {
+	case text != "":
+		text = ec.Text(c.prefix) + text + ec.Text(c.suffix)
+	case c.placeholder != "":
+		text = ec.Text(c.placeholder)
+	case c.kind == "image":
+		text = c.defaultImageURL
 	}
+	cell.Formatted = text
 
-	// Image list overflow metadata and Disk URL resolution for ImageColumn.
-	if c.kind == "image" && !isEmpty {
-		diskName, _ := c.props["disk"].(string)
-		if imgs, isSlice := extractSliceStrings(val); isSlice && len(imgs) > 0 {
-			if diskName != "" {
-				resolved := make([]string, len(imgs))
-				for i, p := range imgs {
-					resolved[i] = resolveDiskImageURL(ctx, diskName, p)
-				}
-				imgs = resolved
-			}
-			if c.limitImages > 0 && len(imgs) > c.limitImages {
-				setExtra("images", imgs[:c.limitImages])
-				setExtra("remaining_count", len(imgs)-c.limitImages)
-			} else {
-				setExtra("images", imgs)
-			}
-			if len(imgs) > 0 && c.formatFn == nil {
-				formatted = imgs[0]
-			}
-		} else if diskName != "" && formatted != "" && c.formatFn == nil {
-			formatted = resolveDiskImageURL(ctx, diskName, formatted)
+	option := c.optionOf(val)
+	call := func(fn func(record any, val any) string) string {
+		if fn == nil {
+			return ""
+		}
+		return fn(record, val)
+	}
+	cell.BadgeColor = call(c.colorFn)
+	if c.colorFn == nil {
+		cell.BadgeColor = option.Color
+		if enum, ok := val.(hasColor); ok {
+			cell.BadgeColor = enum.Color()
 		}
 	}
-
-	if formatted != "" {
-		if c.limitWords > 0 {
-			words := strings.Fields(formatted)
-			if len(words) > c.limitWords {
-				formatted = strings.Join(words[:c.limitWords], " ") + "..."
-			}
-		}
-		if c.limitChars > 0 {
-			runes := []rune(formatted)
-			if len(runes) > c.limitChars {
-				formatted = string(runes[:c.limitChars]) + "..."
-			}
+	cell.Icon = call(c.iconFn)
+	if c.iconFn == nil {
+		cell.Icon = option.Icon
+		if enum, ok := val.(hasIcon); ok {
+			cell.Icon = enum.Icon()
 		}
 	}
-
-	if c.html && formatted != "" {
-		formatted = schema.SanitizeHTML(formatted)
-	}
-
-	if formatted == "" {
-		if c.placeholder != "" {
-			formatted = c.placeholder
-		} else if c.kind == "image" && c.defaultImageURL != "" {
-			formatted = c.defaultImageURL
-		}
-	} else if c.prefix != "" || c.suffix != "" {
-		formatted = c.prefix + formatted + c.suffix
-	}
-	cell.Formatted = formatted
-
-	if c.colorFn != nil {
-		cell.BadgeColor = c.colorFn(record, val)
-	} else if hc, ok := val.(hasColor); ok {
-		cell.BadgeColor = hc.Color()
-	} else if len(c.options) > 0 && !isEmpty {
-		s := fmt.Sprint(val)
-		for _, opt := range c.options {
-			if opt.Value == s && opt.Color != "" {
-				cell.BadgeColor = opt.Color
-				break
-			}
-		}
-	}
-
-	if c.iconFn != nil {
-		cell.Icon = c.iconFn(record, val)
-	} else if hi, ok := val.(hasIcon); ok {
-		cell.Icon = hi.Icon()
-	}
-	if c.urlFn != nil {
-		cell.URL = c.urlFn(record, val)
-	}
-	if c.openURLInNewTab && cell.URL != "" {
-		cell.OpenInNewTab = true
-	}
-	if c.tooltipFn != nil {
-		cell.Tooltip = c.tooltipFn(record, val)
-	}
-	if c.descFn != nil {
-		cell.Description = c.descFn(record, val)
-	}
-	if c.descAboveFn != nil {
-		cell.DescriptionAbove = c.descAboveFn(record, val)
-	}
-	if c.descBelowFn != nil {
-		cell.DescriptionBelow = c.descBelowFn(record, val)
-	}
-
+	cell.URL = schema.SafeURL(call(c.urlFn))
+	cell.OpenInNewTab = c.openURLInNewTab && cell.URL != ""
+	cell.Tooltip = call(c.tooltipFn)
+	cell.Description = call(c.descFn)
+	cell.DescriptionAbove = call(c.descAboveFn)
+	cell.DescriptionBelow = call(c.descBelowFn)
 	return cell
 }
 
-func resolveDiskImageURL(ctx context.Context, diskName, raw string) (resolved string) {
-	resolved = raw
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" ||
-		strings.HasPrefix(trimmed, "http://") ||
-		strings.HasPrefix(trimmed, "https://") ||
-		strings.HasPrefix(trimmed, "data:") ||
-		strings.HasPrefix(trimmed, "/") {
-		return raw
+// optionOf returns the option for val, or an empty option.
+func (c *Column) optionOf(val any) wire.SelectOption {
+	if len(c.options) == 0 || isEmptyCellValue(val) {
+		return wire.SelectOption{}
 	}
-	if ctx == nil {
-		return raw
+	value := convert.Display(val)
+	if i := slices.IndexFunc(c.options, func(opt wire.SelectOption) bool { return opt.Value == value }); i >= 0 {
+		return c.options[i]
 	}
-	defer func() {
-		if recover() != nil {
-			resolved = raw
+	return wire.SelectOption{}
+}
+
+// cellText returns the text of a cell without its prefix and suffix. It adds the items of a
+// list and the URLs of the images to extra.
+func (c *Column) cellText(ec *schema.EvalContext, record, val any, extra map[string]any) string {
+	text := c.formatValue(ec, record, val, extra)
+	if c.kind == "image" && !isEmptyCellValue(val) {
+		if images := c.imageURLs(ec.Ctx, val, text, extra); len(images) > 0 && c.formatFn == nil {
+			text = images[0]
 		}
-	}()
-	disk := storage.Use(diskName)
-	if disk == nil {
-		return raw
 	}
-	if link, err := disk.URL(ctx, trimmed); err == nil && link != "" {
-		return link
+	if words := strings.Fields(text); c.limitWords > 0 && len(words) > c.limitWords {
+		text = strings.Join(words[:c.limitWords], " ") + "..."
 	}
-	return raw
+	if runes := []rune(text); c.limitChars > 0 && len(runes) > c.limitChars {
+		text = string(runes[:c.limitChars]) + "..."
+	}
+	if c.html {
+		text = schema.SanitizeHTML(text)
+	}
+	return text
+}
+
+func (c *Column) formatValue(ec *schema.EvalContext, record, val any, extra map[string]any) string {
+	if c.formatFn != nil {
+		return c.formatFn(record, val)
+	}
+	if isEmptyCellValue(val) {
+		return ""
+	}
+	if c.since {
+		if t, ok := convert.Time(val); ok {
+			return ec.Text(convert.RelativeTime(t, time.Now()))
+		}
+		return convert.Display(val)
+	}
+	if option := c.optionOf(val); option.Label != "" {
+		return ec.Text(option.Label)
+	}
+	if enum, ok := val.(hasLabel); ok {
+		return ec.Text(enum.Label())
+	}
+
+	items, isList := c.listItems(val)
+	if !isList {
+		return convert.Display(val)
+	}
+	if c.separator != "" || c.listWithLineBreaks || c.bulleted {
+		extra["items"] = items
+	}
+	switch {
+	case c.bulleted && len(items) > 0:
+		return "• " + strings.Join(items, "\n• ")
+	case c.listWithLineBreaks:
+		return strings.Join(items, "\n")
+	default:
+		return strings.Join(items, cmp.Or(c.separator, ", "))
+	}
+}
+
+// listItems returns the texts of a list. A text is a list when the column has a separator.
+func (c *Column) listItems(val any) ([]string, bool) {
+	if items, ok := convert.Labels(val); ok {
+		return items, true
+	}
+	text, ok := val.(string)
+	if !ok || c.separator == "" {
+		return nil, false
+	}
+	var items []string
+	for part := range strings.SplitSeq(text, c.separator) {
+		if part = strings.TrimSpace(part); part != "" {
+			items = append(items, part)
+		}
+	}
+	return items, true
+}
+
+// imageURLs returns the URLs of the images in a cell. For a list of images, it adds the ones
+// to show to extra.
+func (c *Column) imageURLs(ctx context.Context, val any, text string, extra map[string]any) []string {
+	images, isList := convert.Labels(val)
+	if !isList {
+		images = []string{text}
+	}
+	if disk, _ := c.props["disk"].(string); disk != "" {
+		for i, path := range images {
+			images[i] = diskImageURL(ctx, disk, path)
+		}
+	}
+	if isList {
+		shown := images
+		if c.limitImages > 0 && len(images) > c.limitImages {
+			shown = images[:c.limitImages]
+			extra["remaining_count"] = len(images) - c.limitImages
+		}
+		extra["images"] = shown
+	}
+	return images
+}
+
+// diskImageURL returns the public URL of a file on a disk. A value that already is a URL
+// does not change. An image of a private disk has no URL, so the cell shows no image.
+func diskImageURL(ctx context.Context, disk, path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "://") || strings.HasPrefix(path, "data:") {
+		return path
+	}
+	url, err := storage.Use(disk).URL(ctx, path)
+	if err != nil {
+		report.Error(ctx, fmt.Errorf("filago/table: URL of image %q on disk %q: %w", path, disk, err))
+		return ""
+	}
+	return url
 }
 
 func isEmptyCellValue(val any) bool {
-	if val == nil {
-		return true
-	}
 	switch v := val.(type) {
+	case nil:
+		return true
 	case string:
 		return v == ""
 	case time.Time:
@@ -782,96 +731,12 @@ func isEmptyCellValue(val any) bool {
 	}
 	rv := reflect.ValueOf(val)
 	switch rv.Kind() {
-	case reflect.Pointer, reflect.Interface:
+	case reflect.Pointer:
 		return rv.IsNil()
 	case reflect.Slice, reflect.Map:
-		return rv.IsNil() || rv.Len() == 0
+		return rv.Len() == 0
 	}
 	return false
-}
-
-func extractSliceStrings(val any) ([]string, bool) {
-	if val == nil {
-		return nil, false
-	}
-	rv := reflect.ValueOf(val)
-	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-		return nil, false
-	}
-	items := make([]string, 0, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		elem := rv.Index(i).Interface()
-		if elem == nil {
-			continue
-		}
-		var s string
-		if hl, ok := elem.(hasLabel); ok {
-			s = hl.Label()
-		} else {
-			s = fmt.Sprint(elem)
-		}
-		if s != "" {
-			items = append(items, s)
-		}
-	}
-	return items, true
-}
-
-func extractCellList(val any, sep string) ([]string, bool) {
-	if items, ok := extractSliceStrings(val); ok {
-		return items, true
-	}
-	if s, ok := val.(string); ok && sep != "" {
-		rawParts := strings.Split(s, sep)
-		items := make([]string, 0, len(rawParts))
-		for _, p := range rawParts {
-			p = strings.TrimSpace(p)
-			if p != "" {
-				items = append(items, p)
-			}
-		}
-		return items, true
-	}
-	return nil, false
-}
-
-func formatSince(t time.Time, now time.Time) string {
-	diff := now.Sub(t)
-	future := false
-	if diff < 0 {
-		future = true
-		diff = -diff
-	}
-	if diff < 5*time.Second {
-		return "just now"
-	}
-	plural := func(n int, unit string) string {
-		if n == 1 {
-			return "1 " + unit
-		}
-		return fmt.Sprintf("%d %ss", n, unit)
-	}
-	var label string
-	switch {
-	case diff < time.Minute:
-		label = plural(int(diff.Seconds()), "second")
-	case diff < time.Hour:
-		label = plural(int(diff.Minutes()), "minute")
-	case diff < 24*time.Hour:
-		label = plural(int(diff.Hours()), "hour")
-	case diff < 7*24*time.Hour:
-		label = plural(int(diff.Hours()/24), "day")
-	case diff < 30*24*time.Hour:
-		label = plural(int(diff.Hours()/(24*7)), "week")
-	case diff < 365*24*time.Hour:
-		label = plural(int(diff.Hours()/(24*30)), "month")
-	default:
-		label = plural(int(diff.Hours()/(24*365)), "year")
-	}
-	if future {
-		return "in " + label
-	}
-	return label + " ago"
 }
 
 // --- Display Column Constructors ---
@@ -888,64 +753,32 @@ func CustomColumn(key, component string) *Column {
 // --- Layout Column Constructors (CardGrid & Collapsible Row Panels) ---
 
 // SplitColumns arranges child columns side-by-side in a split flex layout.
-func SplitColumns(key string, cols ...*Column) *Column {
-	c := newColumn("split", key)
-	c.toggleable = false
-	for _, child := range cols {
-		if child != nil {
-			c.children = append(c.children, child)
-		}
-	}
-	return c
-}
+func SplitColumns(key string, cols ...*Column) *Column { return newLayoutColumn("split", key, cols) }
 
 // StackColumns stacks child columns vertically inside a cell or card section.
-func StackColumns(key string, cols ...*Column) *Column {
-	c := newColumn("stack", key)
-	c.toggleable = false
-	for _, child := range cols {
-		if child != nil {
-			c.children = append(c.children, child)
-		}
-	}
-	return c
-}
+func StackColumns(key string, cols ...*Column) *Column { return newLayoutColumn("stack", key, cols) }
 
 // PanelColumn renders child columns inside a collapsible detail panel.
 func PanelColumn(key string, cols ...*Column) *Column {
-	c := newColumn("panel", key)
+	return newLayoutColumn("panel", key, cols).Collapsible()
+}
+
+func newLayoutColumn(kind, key string, cols []*Column) *Column {
+	c := newColumn(kind, key)
 	c.toggleable = false
-	c.props["collapsible"] = true
-	for _, child := range cols {
-		if child != nil {
-			c.children = append(c.children, child)
-		}
-	}
+	c.children = slices.DeleteFunc(slices.Clone(cols), func(child *Column) bool { return child == nil })
 	return c
 }
 
 // --- Inline Editable Column Constructors ---
 
-func SelectColumn(key string) *Column {
-	c := newColumn("select_inline", key)
-	c.inlineEditable = true
-	return c
-}
+func SelectColumn(key string) *Column    { return newInlineColumn("select_inline", key) }
+func ToggleColumn(key string) *Column    { return newInlineColumn("toggle_inline", key) }
+func TextInputColumn(key string) *Column { return newInlineColumn("text_input_inline", key) }
+func CheckboxColumn(key string) *Column  { return newInlineColumn("checkbox_inline", key) }
 
-func ToggleColumn(key string) *Column {
-	c := newColumn("toggle_inline", key)
-	c.inlineEditable = true
-	return c
-}
-
-func TextInputColumn(key string) *Column {
-	c := newColumn("text_input_inline", key)
-	c.inlineEditable = true
-	return c
-}
-
-func CheckboxColumn(key string) *Column {
-	c := newColumn("checkbox_inline", key)
+func newInlineColumn(kind, key string) *Column {
+	c := newColumn(kind, key)
 	c.inlineEditable = true
 	return c
 }

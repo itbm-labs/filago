@@ -1,0 +1,17 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/itbm-labs/filago/widget"
+	"github.com/itbm-labs/filago/wire"
+)
+
+// New{{.TypeName}} builds the {{.Key}} dashboard widget.
+func New{{.TypeName}}() *widget.StatsOverviewWidget {
+	return widget.NewStatsOverview("{{.Key}}", func(_ context.Context, _ map[string]any) ([]wire.StatItem, error) {
+		return []wire.StatItem{
+			widget.Stat("Total", "0"),
+		}, nil
+	})
+}

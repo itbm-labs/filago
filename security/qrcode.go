@@ -3,6 +3,8 @@ package security
 import (
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 )
 
@@ -20,6 +22,17 @@ type qrVersionSpec struct {
 	blocksG2   int
 	dataG2     int
 	alignPos   []int
+}
+
+// dataCodewords returns the number of codewords for the mode, the length, and the data.
+func (s qrVersionSpec) dataCodewords() int { return s.blocksG1*s.dataG1 + s.blocksG2*s.dataG2 }
+
+// lengthBits returns the size of the field with the number of bytes.
+func (s qrVersionSpec) lengthBits() int {
+	if s.version >= 10 {
+		return 16
+	}
+	return 8
 }
 
 var qrVersionsL = []qrVersionSpec{
@@ -41,58 +54,42 @@ var qrVersionsL = []qrVersionSpec{
 // and returns the boolean dark-module matrix (size x size).
 func GenerateQRCodeMatrix(data string) ([][]bool, error) {
 	raw := []byte(data)
-	var spec *qrVersionSpec
-	for i := range qrVersionsL {
-		v := &qrVersionsL[i]
-		totalData := v.blocksG1*v.dataG1 + v.blocksG2*v.dataG2
-		countBits := 8
-		if v.version >= 10 {
-			countBits = 16
-		}
-		headerBits := 4 + countBits
-		if headerBits+len(raw)*8 <= totalData*8 {
-			spec = v
-			break
-		}
-	}
-	if spec == nil {
+	fits := slices.IndexFunc(qrVersionsL, func(s qrVersionSpec) bool {
+		return 4+s.lengthBits()+len(raw)*8 <= s.dataCodewords()*8
+	})
+	if fits < 0 {
 		return nil, ErrQRContentTooLong
 	}
+	spec := qrVersionsL[fits]
 
-	codewords := encodeQRCodewords(raw, *spec)
+	codewords := encodeQRCodewords(raw, spec)
 	size := spec.version*4 + 17
 	modules := make([][]bool, size)
 	isFunc := make([][]bool, size)
-	for y := 0; y < size; y++ {
+	for y := range size {
 		modules[y] = make([]bool, size)
 		isFunc[y] = make([]bool, size)
 	}
 
-	drawFunctionPatterns(modules, isFunc, *spec)
+	drawFunctionPatterns(modules, isFunc, spec)
 	placeDataBits(modules, isFunc, codewords)
 
-	bestMask := 0
-	bestPenalty := int(^uint(0) >> 1)
-	for mask := 0; mask < 8; mask++ {
-		cand := cloneMatrix(modules)
-		applyQRMask(cand, isFunc, mask)
-		drawFormatBits(cand, mask)
-		if spec.version >= 7 {
-			drawVersionBits(cand, spec.version)
-		}
-		p := qrPenaltyScore(cand)
-		if p < bestPenalty {
-			bestPenalty = p
-			bestMask = mask
-		}
-	}
-
-	applyQRMask(modules, isFunc, bestMask)
-	drawFormatBits(modules, bestMask)
 	if spec.version >= 7 {
 		drawVersionBits(modules, spec.version)
 	}
-	return modules, nil
+
+	// Each mask gives a valid code. The one with the lowest penalty is the easiest to scan.
+	var best [][]bool
+	bestPenalty := math.MaxInt
+	for mask := range 8 {
+		candidate := cloneMatrix(modules)
+		applyQRMask(candidate, isFunc, mask)
+		drawFormatBits(candidate, mask)
+		if penalty := qrPenaltyScore(candidate); penalty < bestPenalty {
+			best, bestPenalty = candidate, penalty
+		}
+	}
+	return best, nil
 }
 
 // GenerateQRCodeSVG renders data as a compact, self-contained SVG QR code suitable
@@ -107,8 +104,8 @@ func GenerateQRCodeSVG(data string) (string, error) {
 	dim := n + quiet*2
 
 	var path strings.Builder
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
+	for y := range n {
+		for x := range n {
 			if matrix[y][x] {
 				fmt.Fprintf(&path, "M%d,%dh1v1h-1z", x+quiet, y+quiet)
 			}
@@ -122,7 +119,7 @@ func GenerateQRCodeSVG(data string) (string, error) {
 }
 
 func encodeQRCodewords(raw []byte, spec qrVersionSpec) []byte {
-	totalData := spec.blocksG1*spec.dataG1 + spec.blocksG2*spec.dataG2
+	totalData := spec.dataCodewords()
 	var bits []byte
 	appendBits := func(val, length int) {
 		for i := length - 1; i >= 0; i-- {
@@ -131,20 +128,12 @@ func encodeQRCodewords(raw []byte, spec qrVersionSpec) []byte {
 	}
 	// Byte mode indicator (0100).
 	appendBits(0x4, 4)
-	if spec.version >= 10 {
-		appendBits(len(raw), 16)
-	} else {
-		appendBits(len(raw), 8)
-	}
+	appendBits(len(raw), spec.lengthBits())
 	for _, b := range raw {
 		appendBits(int(b), 8)
 	}
 	// Terminator (up to 4 zero bits).
-	rem := totalData*8 - len(bits)
-	if rem > 4 {
-		rem = 4
-	}
-	appendBits(0, rem)
+	appendBits(0, min(4, totalData*8-len(bits)))
 	// Byte-align.
 	for len(bits)%8 != 0 {
 		bits = append(bits, 0)
@@ -153,7 +142,7 @@ func encodeQRCodewords(raw []byte, spec qrVersionSpec) []byte {
 	dataBytes := make([]byte, 0, totalData)
 	for i := 0; i < len(bits); i += 8 {
 		var b byte
-		for j := 0; j < 8; j++ {
+		for j := range 8 {
 			b = (b << 1) | bits[i+j]
 		}
 		dataBytes = append(dataBytes, b)
@@ -166,35 +155,28 @@ func encodeQRCodewords(raw []byte, spec qrVersionSpec) []byte {
 	// Split into blocks and compute Reed-Solomon ECC per block.
 	gen := rsGeneratorPoly(spec.ecPerBlock)
 	numBlocks := spec.blocksG1 + spec.blocksG2
-	dataBlocks := make([][]byte, 0, numBlocks)
-	eccBlocks := make([][]byte, 0, numBlocks)
-	offset := 0
-	for i := 0; i < spec.blocksG1; i++ {
-		blk := dataBytes[offset : offset+spec.dataG1]
-		offset += spec.dataG1
-		dataBlocks = append(dataBlocks, blk)
-		eccBlocks = append(eccBlocks, rsRemainder(blk, gen))
-	}
-	for i := 0; i < spec.blocksG2; i++ {
-		blk := dataBytes[offset : offset+spec.dataG2]
-		offset += spec.dataG2
-		dataBlocks = append(dataBlocks, blk)
-		eccBlocks = append(eccBlocks, rsRemainder(blk, gen))
+	dataBlocks := make([][]byte, numBlocks)
+	eccBlocks := make([][]byte, numBlocks)
+	rest := dataBytes
+	for i := range numBlocks {
+		size := spec.dataG1
+		if i >= spec.blocksG1 {
+			size = spec.dataG2
+		}
+		dataBlocks[i], rest = rest[:size], rest[size:]
+		eccBlocks[i] = rsRemainder(dataBlocks[i], gen)
 	}
 
+	// The code has the first byte of each block, then the second byte of each block, and so on.
 	out := make([]byte, 0, spec.totalCode)
-	maxDataLen := spec.dataG1
-	if spec.dataG2 > maxDataLen {
-		maxDataLen = spec.dataG2
-	}
-	for i := 0; i < maxDataLen; i++ {
-		for _, blk := range dataBlocks {
-			if i < len(blk) {
-				out = append(out, blk[i])
+	for i := range max(spec.dataG1, spec.dataG2) {
+		for _, block := range dataBlocks {
+			if i < len(block) {
+				out = append(out, block[i])
 			}
 		}
 	}
-	for i := 0; i < spec.ecPerBlock; i++ {
+	for i := range spec.ecPerBlock {
 		for _, ecc := range eccBlocks {
 			out = append(out, ecc[i])
 		}
@@ -221,8 +203,8 @@ func rsGeneratorPoly(degree int) []byte {
 	poly := make([]byte, degree)
 	poly[degree-1] = 1
 	root := byte(1)
-	for i := 0; i < degree; i++ {
-		for j := 0; j < degree; j++ {
+	for range degree {
+		for j := range degree {
 			poly[j] = gfMul(poly[j], root)
 			if j+1 < degree {
 				poly[j] ^= poly[j+1]
@@ -255,20 +237,11 @@ func drawFunctionPatterns(modules, isFunc [][]bool, spec qrVersionSpec) {
 		}
 	}
 
-	// Timing patterns.
-	for i := 0; i < size; i++ {
-		setFunc(6, i, i%2 == 0)
-		setFunc(i, 6, i%2 == 0)
-	}
-
 	// Finder patterns + separators.
 	drawFinder := func(cx, cy int) {
 		for dy := -4; dy <= 4; dy++ {
 			for dx := -4; dx <= 4; dx++ {
-				dist := absInt(dx)
-				if ady := absInt(dy); ady > dist {
-					dist = ady
-				}
+				dist := max(dx, -dx, dy, -dy)
 				setFunc(cx+dx, cy+dy, dist != 2 && dist != 4)
 			}
 		}
@@ -286,11 +259,7 @@ func drawFunctionPatterns(modules, isFunc [][]bool, spec qrVersionSpec) {
 			}
 			for dy := -2; dy <= 2; dy++ {
 				for dx := -2; dx <= 2; dx++ {
-					dist := absInt(dx)
-					if ady := absInt(dy); ady > dist {
-						dist = ady
-					}
-					setFunc(cx+dx, cy+dy, dist != 1)
+					setFunc(cx+dx, cy+dy, max(dx, -dx, dy, -dy) != 1)
 				}
 			}
 		}
@@ -307,10 +276,16 @@ func drawFunctionPatterns(modules, isFunc [][]bool, spec qrVersionSpec) {
 	}
 	setFunc(8, size-8, true)
 
+	// Timing patterns. They come after the format areas, which cross them.
+	for i := 8; i < size-8; i++ {
+		setFunc(6, i, i%2 == 0)
+		setFunc(i, 6, i%2 == 0)
+	}
+
 	// Reserve version info areas for version >= 7.
 	if spec.version >= 7 {
-		for i := 0; i < 6; i++ {
-			for j := 0; j < 3; j++ {
+		for i := range 6 {
+			for j := range 3 {
 				setFunc(size-11+j, i, false)
 				setFunc(i, size-11+j, false)
 			}
@@ -326,8 +301,8 @@ func placeDataBits(modules, isFunc [][]bool, codewords []byte) {
 		if right == 6 {
 			right = 5
 		}
-		for vert := 0; vert < size; vert++ {
-			for j := 0; j < 2; j++ {
+		for vert := range size {
+			for j := range 2 {
 				x := right - j
 				upward := ((right + 1) & 2) == 0
 				y := vert
@@ -349,8 +324,8 @@ func placeDataBits(modules, isFunc [][]bool, codewords []byte) {
 
 func applyQRMask(modules, isFunc [][]bool, mask int) {
 	size := len(modules)
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
+	for y := range size {
+		for x := range size {
 			if isFunc[y][x] {
 				continue
 			}
@@ -385,7 +360,7 @@ func drawFormatBits(modules [][]bool, mask int) {
 	// ECC Level L format indicator = 01 (binary) -> value 1.
 	data := (1 << 3) | mask
 	rem := data
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		rem = (rem << 1) ^ ((rem >> 9) * 0x537)
 	}
 	bits := ((data << 10) | rem) ^ 0x5412
@@ -399,7 +374,7 @@ func drawFormatBits(modules [][]bool, mask int) {
 	for i := 9; i < 15; i++ {
 		modules[8][14-i] = ((bits >> i) & 1) != 0
 	}
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		modules[8][size-1-i] = ((bits >> i) & 1) != 0
 	}
 	for i := 8; i < 15; i++ {
@@ -411,11 +386,11 @@ func drawFormatBits(modules [][]bool, mask int) {
 func drawVersionBits(modules [][]bool, version int) {
 	size := len(modules)
 	rem := version
-	for i := 0; i < 12; i++ {
+	for range 12 {
 		rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
 	}
 	bits := (version << 12) | rem
-	for i := 0; i < 18; i++ {
+	for i := range 18 {
 		bit := ((bits >> i) & 1) != 0
 		a := size - 11 + (i % 3)
 		b := i / 3
@@ -427,44 +402,30 @@ func drawVersionBits(modules [][]bool, version int) {
 func qrPenaltyScore(modules [][]bool) int {
 	size := len(modules)
 	penalty := 0
-	// Adjacent same-color runs in rows and columns.
-	for y := 0; y < size; y++ {
-		runColor := modules[y][0]
-		runLen := 1
-		for x := 1; x < size; x++ {
-			if modules[y][x] == runColor {
-				runLen++
-				if runLen == 5 {
+	// Runs of five or more modules with the same colour, in rows and in columns.
+	runs := func(at func(line, i int) bool) {
+		for line := range size {
+			length := 1
+			for i := 1; i < size; i++ {
+				if at(line, i) != at(line, i-1) {
+					length = 1
+					continue
+				}
+				length++
+				if length == 5 {
 					penalty += 3
-				} else if runLen > 5 {
+				} else if length > 5 {
 					penalty++
 				}
-			} else {
-				runColor = modules[y][x]
-				runLen = 1
 			}
 		}
 	}
-	for x := 0; x < size; x++ {
-		runColor := modules[0][x]
-		runLen := 1
-		for y := 1; y < size; y++ {
-			if modules[y][x] == runColor {
-				runLen++
-				if runLen == 5 {
-					penalty += 3
-				} else if runLen > 5 {
-					penalty++
-				}
-			} else {
-				runColor = modules[y][x]
-				runLen = 1
-			}
-		}
-	}
+	runs(func(y, x int) bool { return modules[y][x] })
+	runs(func(x, y int) bool { return modules[y][x] })
+
 	// 2x2 blocks of same color.
-	for y := 0; y < size-1; y++ {
-		for x := 0; x < size-1; x++ {
+	for y := range size - 1 {
+		for x := range size - 1 {
 			c := modules[y][x]
 			if c == modules[y][x+1] && c == modules[y+1][x] && c == modules[y+1][x+1] {
 				penalty += 3
@@ -477,14 +438,7 @@ func qrPenaltyScore(modules [][]bool) int {
 func cloneMatrix(src [][]bool) [][]bool {
 	out := make([][]bool, len(src))
 	for i := range src {
-		out[i] = append([]bool(nil), src[i]...)
+		out[i] = slices.Clone(src[i])
 	}
 	return out
-}
-
-func absInt(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
 }

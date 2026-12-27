@@ -9,23 +9,12 @@ import (
 )
 
 // All returns all Filago CLI commands ready to pass into laravel.Options.Commands
-// or filago.Package(panel).WithCommands(commands.All()...).
+// or filago.Package(panel).WithCommands(commands.All()...). The stagers are those whose
+// abandoned uploads filago:prune-tmp-uploads deletes.
 func All(stagers ...schema.TempUploadStager) []laravel.Command {
-	return []laravel.Command{
-		&MakePanelCommand{},
-		&MakeResourceCommand{},
-		&MakePageCommand{},
-		&MakeWidgetCommand{},
-		&MakeRelationCommand{},
-		&MakeClusterCommand{},
-		&MakeExporterCommand{},
-		&MakeImporterCommand{},
-		&MakePluginCommand{},
-		&MakeUserCommand{},
-		&MakeThemeCommand{},
-		&MakeFormCommand{},
-		&MakeTableCommand{},
-		&MakeInfolistCommand{},
-		&PruneTmpUploadsCommand{Stagers: stagers},
+	list := make([]laravel.Command, 0, len(generators)+1)
+	for _, g := range generators {
+		list = append(list, &makeCommand{generator: g})
 	}
+	return append(list, &PruneTmpUploadsCommand{Stagers: stagers})
 }

@@ -1,0 +1,16 @@
+package {{.Package}}
+
+import (
+	"context"
+	"io"
+
+	"github.com/itbm-labs/filago/action"
+)
+
+// Import{{.Name}} reads and validates CSV rows from r.
+func Import{{.Name}}(ctx context.Context, r io.Reader, handleRow func(ctx context.Context, row map[string]string) error, reporter action.ProgressReporter) (action.ImportResult, error) {
+	cols := []action.ImportColumn{
+		{Key: "name", Label: "Name", Required: true},
+	}
+	return action.ImportCSV(ctx, "", {{printf "%q" .Title}}, r, cols, handleRow, reporter)
+}

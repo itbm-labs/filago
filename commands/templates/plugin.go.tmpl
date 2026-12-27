@@ -1,0 +1,16 @@
+package {{.Package}}
+
+import "github.com/itbm-labs/filago"
+
+// {{.TypeName}} extends any Filago Panel without modifying core packages.
+type {{.TypeName}} struct{}
+
+func (*{{.TypeName}}) ID() string { return "{{.Slug}}" }
+
+func (*{{.TypeName}}) Register(_ *filago.Panel) error {
+	return nil
+}
+
+func (*{{.TypeName}}) Boot(_ *filago.Panel) error {
+	return nil
+}

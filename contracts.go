@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/filago/action"
+	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/security"
 	"github.com/itbm-labs/filago/table"
@@ -80,16 +81,68 @@ type NavGroupConfig struct {
 	Sort        int
 }
 
+// Ability is an operation that a ResourcePolicy can permit.
+type Ability string
+
+// The abilities that RegisteredResource.CanAccess checks.
+const (
+	AbilityViewAny     Ability = "viewAny"
+	AbilityView        Ability = "view"
+	AbilityCreate      Ability = "create"
+	AbilityUpdate      Ability = "update"
+	AbilityDelete      Ability = "delete"
+	AbilityRestore     Ability = "restore"
+	AbilityForceDelete Ability = "forceDelete"
+	AbilityReorder     Ability = "reorder"
+)
+
+// RecordSource is the table of a resource or of a relation manager, with its records and
+// actions. The sub-protocol routes of the Panel use it. The methods check the policy for the
+// current user, and they reach only the records of the current tenant and parent record.
+type RecordSource interface {
+	// EvalContext returns the context to evaluate a form or an action of a record.
+	EvalContext(ctx context.Context, op, recordKey string, record any) *schema.EvalContext
+	// LoadRecord returns a record, also when it is in the trash.
+	LoadRecord(ctx context.Context, recordKey string) (any, error)
+	ResolveAction(ctx context.Context, stack []wire.MountFrame) (*action.Action, error)
+	MutateTableCell(ctx context.Context, req wire.TableCellMutationRequest) table.CellMutationResult
+	ReorderTable(ctx context.Context, orderedKeys []string) error
+	// ResolveBulkKeys returns the keys of all records that match the table state.
+	ResolveBulkKeys(ctx context.Context, query *wire.TableQueryState) ([]string, error)
+	// FilterAuthorizedBulkKeys removes the keys of unknown records from keys. It returns
+	// action.ErrActionUnauthorized when the user cannot view one of the records.
+	FilterAuthorizedBulkKeys(ctx context.Context, keys []string) ([]string, error)
+	SearchFilterOptions(ec *schema.EvalContext, path, search string) ([]wire.SelectOption, error)
+}
+
 // RegisteredResource is the non-generic runtime interface stored by Panel so
 // heterogeneous Resource[T] types coexist without Go generic slice covariance issues.
+// BindResource returns one.
 type RegisteredResource interface {
+	RecordSource
+
 	Slug() string
 	Cluster() string
 	ParentSlug() string
 	IsSingular() bool
+	// SingularKey returns the key of the only record of a singular resource.
+	SingularKey(ctx context.Context) string
 	Navigation(ctx context.Context, basePath string) wire.NavItem
-	CanAccess(ctx context.Context, user PanelUser, ability string, recordKey string) bool
+	CanAccess(ctx context.Context, user PanelUser, ability Ability, recordKey string) bool
 	GlobalSearch(ctx context.Context, query string, limit int) ([]wire.SearchResult, error)
+
+	// ResolveSchema returns the form of the "create", "edit", or "view" page, with the saved
+	// state and the record.
+	ResolveSchema(ctx context.Context, op, recordKey string) (*schema.Blueprint, map[string]any, any, error)
+	// RecordTitle returns the title of a record, or an empty string when it has none.
+	RecordTitle(ctx context.Context, recordKey string) string
+	// RecordSubNavigation returns the links of a record page. The result is false when the
+	// resource has no links of its own.
+	RecordSubNavigation(ctx context.Context, recordKey, recordURL string) ([]wire.NavItem, bool)
+	RelationManagerByKey(key string) (RegisteredRelationManager, bool)
+	// LoadRelationshipOptions returns the options of schema.Select(...).Relationship fields
+	// that refer to this resource.
+	LoadRelationshipOptions(ctx context.Context, user PanelUser, query schema.RelationshipOptionsQuery) ([]wire.SelectOption, error)
 
 	// Unified Laravel Go handlers invoked by Panel's router.
 	HandleIndex(r *web.Request) *web.Response
@@ -99,85 +152,19 @@ type RegisteredResource interface {
 	HandleEdit(r *web.Request) *web.Response
 	HandleUpdate(r *web.Request) *web.Response
 	HandleDelete(r *web.Request) *web.Response
-
-	// Sub-protocol evaluators invoked by Panel's central sub-protocol routes.
-	ResolveSchema(ctx context.Context, op string, recordKey string) (*schema.Blueprint, map[string]any, error)
-	ResolveTable(ctx context.Context, relation string, parentKey string) (*table.Blueprint, error)
-	ResolveAction(ctx context.Context, stack []wire.MountFrame) (*action.Action, error)
-	MutateTableCell(ctx context.Context, user PanelUser, tenantID string, req wire.TableCellMutationRequest) table.CellMutationResult
-	ReorderTable(ctx context.Context, user PanelUser, tenantID string, orderedKeys []string) error
-}
-
-// RecordSchemaResolver is optionally implemented by RegisteredResource to return
-// the loaded typed record alongside the schema Blueprint and hydrated state so
-// schema.RecordAs[T](ec) works during /_schema/evaluate, /_schema/options, and
-// /_schema/validate-step sub-protocol calls.
-type RecordSchemaResolver interface {
-	ResolveSchemaWithRecord(ctx context.Context, op string, recordKey string) (*schema.Blueprint, map[string]any, any, error)
-}
-
-// RecordLoader is optionally implemented by RegisteredResource so sub-protocol
-// handlers can populate EvalContext.Record (including soft-deleted records).
-type RecordLoader interface {
-	LoadRecord(ctx context.Context, recordKey string) (any, error)
-}
-
-// BulkKeyResolver is optionally implemented by RegisteredResource to resolve all
-// matching record keys across every page for SelectAll bulk actions.
-type BulkKeyResolver interface {
-	ResolveBulkKeys(ctx context.Context, tenantID string, query *wire.TableQueryState) ([]string, error)
-}
-
-// BulkKeyValidator is optionally implemented by RegisteredResource (and InteractiveRelationManager)
-// to verify and filter client-supplied bulk_record_keys against tenant/parent scope and view access.
-type BulkKeyValidator interface {
-	FilterAuthorizedBulkKeys(ctx context.Context, user PanelUser, tenantID string, keys []string) ([]string, error)
-}
-
-// RelationshipOptionSource is optionally implemented by RegisteredResource to back
-// schema.Select(...).Relationship(name, titleAttr) fields automatically.
-type RelationshipOptionSource interface {
-	LoadRelationshipOptions(ctx context.Context, user PanelUser, titleAttr, search string, limit int) ([]wire.SelectOption, error)
-}
-
-// RecordStateHydrator is optionally implemented by RegisteredResource to hydrate an existing
-// record into state before validating upload references during action submits.
-type RecordStateHydrator interface {
-	HydrateRecordState(ctx context.Context, record any) (map[string]any, error)
-}
-
-// RelationManagerLookup is optionally implemented by RegisteredResource so Panel
-// sub-protocol routes can look up a bound relation manager by key.
-type RelationManagerLookup interface {
-	RelationManagerByKey(key string) (RegisteredRelationManager, bool)
-}
-
-// RecordNavigationProvider is optionally implemented by RegisteredResource so
-// Panel breadcrumbs and record sub-navigation can inspect record titles and links.
-type RecordNavigationProvider interface {
-	RecordTitleByKey(ctx context.Context, recordKey string) string
-	RecordSubNavigationByKey(ctx context.Context, recordKey string, baseURL string) ([]wire.NavItem, bool)
 }
 
 // RegisteredRelationManager is the non-generic wrapper for RelationManager[Parent, Child].
+// BindRelationManager returns one. The context must carry the parent record, which the Panel
+// adds for each request.
 type RegisteredRelationManager interface {
+	RecordSource
+
 	Key() string
 	Title(ctx context.Context) string
 	RelationshipType() string // "has_many" | "has_many_through" | "belongs_to_many" | "morph_many" | "morph_to_many"
 	CanViewForParent(ctx context.Context, parent any) bool
-	ResolveTable(ctx context.Context, parentKey string) (*table.Blueprint, error)
-	ExecuteTable(ctx context.Context, parentKey string, params table.RequestParams) (wire.TablePayload, error)
-}
-
-// InteractiveRelationManager extends RegisteredRelationManager with full CRUD actions,
-// reactive modal schemas, inline cell mutations, drag-and-drop reordering, and bulk key resolution.
-type InteractiveRelationManager interface {
-	RegisteredRelationManager
-	ResolveAction(ctx context.Context, parentKey string, stack []wire.MountFrame) (*action.Action, error)
-	ResolveSchema(ctx context.Context, parentKey string, op string, recordKey string) (*schema.Blueprint, map[string]any, any, error)
-	MutateTableCell(ctx context.Context, user PanelUser, tenantID string, parentKey string, req wire.TableCellMutationRequest) table.CellMutationResult
-	ReorderTable(ctx context.Context, user PanelUser, tenantID string, parentKey string, orderedKeys []string) error
-	ResolveBulkKeys(ctx context.Context, tenantID string, parentKey string, query *wire.TableQueryState) ([]string, error)
+	ExecuteTable(ctx context.Context, params table.RequestParams) (wire.TablePayload, error)
 }
 
 // Page defines a custom page mounted inside a Panel.
@@ -209,8 +196,9 @@ type FormPage interface {
 
 // PageSchemaResolver is optionally implemented by Pages exposing reactive schemas
 // (such as custom form pages or dashboard filter forms) to /_schema/* sub-protocols.
+// ResolvePageSchema returns the form and its saved values.
 type PageSchemaResolver interface {
-	ResolvePageSchema(ctx context.Context, op string) (*schema.Blueprint, map[string]any, error)
+	ResolvePageSchema(r *web.Request, op string) (*schema.Blueprint, map[string]any, error)
 }
 
 // Cluster groups related Resources and Pages under a shared URL prefix,
@@ -236,15 +224,19 @@ type RenderHookFunc func(ctx context.Context) (wire.RenderHookEntry, bool)
 // Middleware wraps a Laravel Go handler inside Panel's execution pipeline.
 type Middleware func(next func(*web.Request) *web.Response) func(*web.Request) *web.Response
 
-// Enum helper interfaces auto-detected by Columns, Entries, Filters, and Select fields.
-type HasLabel interface{ Label() string }
-type HasColor interface{ Color() string }
-type HasIcon interface{ Icon() string }
-type HasDescription interface{ Description() string }
+// Columns, entries, filters, and select fields use these methods of an enum value.
+type (
+	HasLabel       interface{ Label() string }
+	HasColor       interface{ Color() string }
+	HasIcon        interface{ Icon() string }
+	HasDescription interface{ Description() string }
+)
 
-// Security type aliases exposed at the root filago package for ergonomic imports.
-type ContextSigner = security.ContextSigner
-type ContextClaims = security.ContextClaims
+// Aliases for the types that Panel.ContextSigner uses.
+type (
+	ContextSigner = security.ContextSigner
+	ContextClaims = security.ContextClaims
+)
 
 // Request context keys for active Panel, PanelUser, Tenant, and SessionID.
 type ctxKey int
@@ -254,6 +246,9 @@ const (
 	ctxKeyUser
 	ctxKeyTenant
 	ctxKeySessionID
+	ctxKeyResource
+	ctxKeyPage
+	ctxKeyParentSlug
 	ctxKeyParentKey
 	ctxKeyParentRecord
 	ctxKeyParentCanUpdate
@@ -283,6 +278,17 @@ func CurrentTenantID(ctx context.Context) string {
 		return t.TenantID()
 	}
 	return ""
+}
+
+// CurrentPanelURL returns the path of the active panel, with the tenant, without a slash at the
+// end. Use it to make links to the pages and downloads of the panel.
+func CurrentPanelURL(ctx context.Context) string {
+	panel, ok := CurrentPanel(ctx)
+	if !ok {
+		return ""
+	}
+	tenant, _ := CurrentTenant(ctx)
+	return panel.activeBaseURL(tenant)
 }
 
 // CurrentSessionID returns the bound session identifier attached to the request context.
@@ -318,26 +324,32 @@ func withRequestContext(r *web.Request, p *Panel, user PanelUser, tenant Tenant,
 	ctx = context.WithValue(ctx, ctxKeyUser, user)
 	if tenant != nil {
 		ctx = context.WithValue(ctx, ctxKeyTenant, tenant)
+		ctx = data.ContextWithTenant(ctx, tenant.TenantID())
 	}
 	ctx = context.WithValue(ctx, ctxKeySessionID, sessionID)
 	return r.WithContext(ctx)
 }
 
-func withParentKey(r *web.Request, parentKey string) *web.Request {
-	if parentKey == "" {
-		return r
-	}
-	ctx := context.WithValue(r.Context(), ctxKeyParentKey, parentKey)
-	return r.WithContext(ctx)
+// withParent returns the context for the records that belong to one record of the resource
+// parentSlug.
+func withParent(ctx context.Context, parentSlug, parentKey string) context.Context {
+	ctx = context.WithValue(ctx, ctxKeyParentSlug, parentSlug)
+	return context.WithValue(ctx, ctxKeyParentKey, parentKey)
 }
 
-func withParentRecord(ctx context.Context, parent any) context.Context {
-	if parent == nil {
-		return ctx
+// parentKeyOf returns the key of the active parent record when it is a record of the
+// resource parentSlug, or else an empty string.
+func parentKeyOf(ctx context.Context, parentSlug string) string {
+	if active, _ := ctx.Value(ctxKeyParentSlug).(string); active != parentSlug {
+		return ""
 	}
-	return context.WithValue(ctx, ctxKeyParentRecord, parent)
+	return CurrentParentKey(ctx)
 }
 
-func withParentCanUpdate(ctx context.Context, allowed bool) context.Context {
-	return context.WithValue(ctx, ctxKeyParentCanUpdate, allowed)
+// withRelationParent returns the context for the relation managers of a record of the
+// resource parentSlug.
+func withRelationParent(ctx context.Context, parentSlug, parentKey string, parent any, canUpdate bool) context.Context {
+	ctx = withParent(ctx, parentSlug, parentKey)
+	ctx = context.WithValue(ctx, ctxKeyParentRecord, parent)
+	return context.WithValue(ctx, ctxKeyParentCanUpdate, canUpdate)
 }

@@ -1,18 +1,42 @@
 package data
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/internal/dotpath"
+	"github.com/itbm-labs/filago/internal/naming"
 )
+
+var (
+	// ErrNumberOutOfRange indicates a number that the model field cannot hold.
+	ErrNumberOutOfRange = errors.New("filago/data: number is out of range")
+	// ErrNotWholeNumber indicates a number with a fraction for an integer model field.
+	ErrNotWholeNumber = errors.New("filago/data: number is not a whole number")
+)
+
+// FieldValueError indicates a state value that the model field at Path cannot hold.
+// Filago shows it to the user as a validation error of that field.
+type FieldValueError struct {
+	Path string
+	Err  error
+}
+
+func (e *FieldValueError) Error() string {
+	return fmt.Sprintf("filago/data: dehydrate field %q: %v", e.Path, e.Err)
+}
+
+func (e *FieldValueError) Unwrap() error { return e.Err }
 
 type compiledField struct {
 	path  string
@@ -28,15 +52,10 @@ type structAccessor[T any] struct {
 // CompileAccessor inspects T once at Panel boot and builds an immutable,
 // race-free FieldAccessor[T] mapping dot-notation paths to struct field indices.
 func CompileAccessor[T any]() FieldAccessor[T] {
-	var zero T
-	t := reflect.TypeOf(zero)
-	return &structAccessor[T]{fields: compileFields(t)}
+	return &structAccessor[T]{fields: compileFields(reflect.TypeFor[T]())}
 }
 
 func compileFields(t reflect.Type) []compiledField {
-	if t == nil {
-		return nil
-	}
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -58,8 +77,8 @@ func compileStructFields(t reflect.Type, prefixIdx []int, prefixPath string, anc
 			continue
 		}
 
-		name, skip := fieldPathName(sf)
-		if skip {
+		name, ok := naming.FieldPath(sf)
+		if !ok {
 			continue
 		}
 
@@ -102,81 +121,42 @@ func implementsJSON(t reflect.Type) bool {
 	return t.Implements(jsonMarshaler) || reflect.PointerTo(t).Implements(jsonMarshaler)
 }
 
-func fieldPathName(sf reflect.StructField) (string, bool) {
-	for _, tagKey := range []string{"filago", "json", "db"} {
-		tag, ok := sf.Tag.Lookup(tagKey)
-		if !ok {
-			continue
-		}
-		name := strings.Split(tag, ",")[0]
-		if name == "-" {
-			return "", true
-		}
-		if name != "" {
-			return name, false
-		}
-	}
-	return ToSnakeCase(sf.Name), false
-}
-
-// ToSnakeCase converts CamelCase Go identifiers into snake_case column/state keys.
-func ToSnakeCase(s string) string {
-	var b strings.Builder
-	runes := []rune(s)
-	for i, r := range runes {
-		if unicode.IsUpper(r) {
-			if i > 0 {
-				prev := runes[i-1]
-				nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-				if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
-					b.WriteByte('_')
-				}
-			}
-			b.WriteRune(unicode.ToLower(r))
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 // Hydrate reads record into a nested map[string]any keyed by dot-notation segments.
 func (a *structAccessor[T]) Hydrate(record T) (map[string]any, error) {
 	out := make(map[string]any)
-	rv := reflect.ValueOf(record)
-	if !rv.IsValid() {
-		return out, nil
-	}
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return out, nil
-		}
-		rv = rv.Elem()
-	}
+	rv := reflect.Indirect(reflect.ValueOf(record))
 	if rv.Kind() != reflect.Struct {
 		return out, nil
 	}
-
 	for _, f := range a.fields {
-		// Skip parent struct entries that have child sub-paths; leaf fields populate nested maps.
-		if f.container {
-			continue
+		// The fields of a container fill the nested map.
+		if !f.container {
+			dotpath.Set(out, f.path, interfaceOf(fieldByIndex(rv, f.index)))
 		}
-		val, ok := fieldValueByIndex(rv, f.index)
-		if !ok {
-			setNestedPath(out, f.path, nil)
-			continue
-		}
-		if val.Kind() == reflect.Pointer {
-			if val.IsNil() {
-				setNestedPath(out, f.path, nil)
-				continue
-			}
-			val = val.Elem()
-		}
-		setNestedPath(out, f.path, val.Interface())
 	}
 	return out, nil
+}
+
+// fieldByIndex returns the field at index, or an invalid value when a pointer on the way is
+// nil.
+func fieldByIndex(rv reflect.Value, index []int) reflect.Value {
+	field, err := rv.FieldByIndexErr(index)
+	if err != nil {
+		return reflect.Value{}
+	}
+	return field
+}
+
+// interfaceOf returns the value of rv, or of the value that it points to. It returns nil for
+// a nil pointer.
+func interfaceOf(rv reflect.Value) any {
+	if rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return nil
+	}
+	return rv.Interface()
 }
 
 // Dehydrate writes state values back into target, strictly honoring allowedPaths
@@ -206,7 +186,7 @@ func (a *structAccessor[T]) Dehydrate(state map[string]any, target *T, allowedPa
 			}
 		}
 
-		raw, exists := getNestedPath(state, f.path)
+		raw, exists := dotpath.Lookup(state, f.path)
 		if !exists {
 			continue
 		}
@@ -216,139 +196,81 @@ func (a *structAccessor[T]) Dehydrate(state map[string]any, target *T, allowedPa
 			continue
 		}
 		if err := assignValue(fv, raw); err != nil {
-			return fmt.Errorf("filago/data: dehydrate field %q: %w", f.path, err)
+			return &FieldValueError{Path: f.path, Err: err}
 		}
 	}
 	return nil
 }
 
-// ReadPath extracts a single dot-notation field from any struct value.
+// ReadPath returns the field at a dot-notation path of a struct or a map. The result is nil
+// for a nil pointer, and false when the record has no such field.
 func ReadPath(record any, path string) (any, bool) {
-	rv := reflect.ValueOf(record)
-	if !rv.IsValid() {
-		return nil, false
-	}
 	if m, ok := record.(map[string]any); ok {
-		return getNestedPath(m, path)
+		return dotpath.Lookup(m, path)
 	}
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
+	rv := reflect.ValueOf(record)
+	for segment := range strings.SplitSeq(path, ".") {
+		var ok bool
+		if rv, ok = findStructField(reflect.Indirect(rv), segment); !ok {
 			return nil, false
 		}
-		rv = rv.Elem()
 	}
-	if rv.Kind() != reflect.Struct {
-		return nil, false
-	}
-
-	parts := strings.Split(path, ".")
-	curr := rv
-	for _, seg := range parts {
-		if curr.Kind() == reflect.Pointer {
-			if curr.IsNil() {
-				return nil, false
-			}
-			curr = curr.Elem()
-		}
-		if curr.Kind() != reflect.Struct {
-			return nil, false
-		}
-		found, ok := findStructField(curr, seg)
-		if !ok {
-			return nil, false
-		}
-		curr = found
-	}
-	if curr.Kind() == reflect.Pointer {
-		if curr.IsNil() {
-			return nil, true
-		}
-		curr = curr.Elem()
-	}
-	return curr.Interface(), true
+	return interfaceOf(rv), true
 }
 
 // WritePath writes a single dot-notation field into a struct pointer.
 func WritePath(target any, path string, value any) error {
 	rv := reflect.ValueOf(target)
-	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
-		return fmt.Errorf("filago/data: WritePath requires non-nil pointer")
+	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
+		return errors.New("filago/data: WritePath requires a pointer to a struct")
 	}
-	rv = rv.Elem()
-	if rv.Kind() != reflect.Struct {
-		return fmt.Errorf("filago/data: WritePath requires struct pointer")
-	}
-
-	parts := strings.Split(path, ".")
-	curr := rv
-	for i, seg := range parts {
-		if curr.Kind() == reflect.Pointer {
-			if curr.IsNil() {
-				curr.Set(reflect.New(curr.Type().Elem()))
+	for segment := range strings.SplitSeq(path, ".") {
+		if rv.Kind() == reflect.Pointer {
+			if rv.IsNil() {
+				rv.Set(reflect.New(rv.Type().Elem()))
 			}
-			curr = curr.Elem()
+			rv = rv.Elem()
 		}
-		found, ok := findStructField(curr, seg)
-		if !ok {
+		var ok bool
+		if rv, ok = findStructField(rv, segment); !ok {
 			return fmt.Errorf("%w: %s", ErrInvalidColumn, path)
 		}
-		if i == len(parts)-1 {
-			return assignValue(found, value)
-		}
-		curr = found
 	}
-	return nil
+	return assignValue(rv, value)
 }
 
 // StructColumns returns the allow-list of column names derived from struct fields.
 func StructColumns[T any]() map[string]struct{} {
-	var zero T
-	t := reflect.TypeOf(zero)
 	cols := make(map[string]struct{})
-	for _, f := range compileFields(t) {
+	for _, f := range compileFields(reflect.TypeFor[T]()) {
 		cols[f.path] = struct{}{}
 	}
 	return cols
 }
 
+// findStructField returns the field of a struct with key as its state key or Go name. It also
+// finds the fields of embedded structs.
 func findStructField(rv reflect.Value, key string) (reflect.Value, bool) {
+	if rv.Kind() != reflect.Struct {
+		return reflect.Value{}, false
+	}
 	t := rv.Type()
-	for i := 0; i < t.NumField(); i++ {
+	for i := range t.NumField() {
 		sf := t.Field(i)
 		if !sf.IsExported() {
 			continue
 		}
 		if sf.Anonymous {
-			fv := rv.Field(i)
-			if fv.Kind() == reflect.Pointer && !fv.IsNil() {
-				fv = fv.Elem()
-			}
-			if fv.Kind() == reflect.Struct {
-				if sub, ok := findStructField(fv, key); ok {
-					return sub, true
-				}
+			if field, ok := findStructField(reflect.Indirect(rv.Field(i)), key); ok {
+				return field, true
 			}
 		}
-		name, skip := fieldPathName(sf)
-		if !skip && (name == key || strings.EqualFold(sf.Name, key)) {
+		name, ok := naming.FieldPath(sf)
+		if ok && (name == key || strings.EqualFold(sf.Name, key)) {
 			return rv.Field(i), true
 		}
 	}
 	return reflect.Value{}, false
-}
-
-func fieldValueByIndex(rv reflect.Value, index []int) (reflect.Value, bool) {
-	curr := rv
-	for _, i := range index {
-		if curr.Kind() == reflect.Pointer {
-			if curr.IsNil() {
-				return reflect.Value{}, false
-			}
-			curr = curr.Elem()
-		}
-		curr = curr.Field(i)
-	}
-	return curr, true
 }
 
 // ensureFieldByIndex returns the field at index and allocates nil struct pointers on the way.
@@ -366,57 +288,38 @@ func ensureFieldByIndex(rv reflect.Value, index []int) reflect.Value {
 	return curr
 }
 
-func setNestedPath(root map[string]any, path string, value any) {
-	parts := strings.Split(path, ".")
-	curr := root
-	for i := 0; i < len(parts)-1; i++ {
-		seg := parts[i]
-		next, ok := curr[seg].(map[string]any)
-		if !ok {
-			next = make(map[string]any)
-			curr[seg] = next
-		}
-		curr = next
+// compareIndexKeys orders the keys of a list that arrived as an object. Numeric keys keep
+// their numeric order, so that "10" comes after "2".
+func compareIndexKeys(a, b string) int {
+	x, errA := strconv.Atoi(a)
+	y, errB := strconv.Atoi(b)
+	if errA == nil && errB == nil {
+		return cmp.Compare(x, y)
 	}
-	curr[parts[len(parts)-1]] = value
-}
-
-func getNestedPath(root map[string]any, path string) (any, bool) {
-	if v, ok := root[path]; ok {
-		return v, true
-	}
-	parts := strings.Split(path, ".")
-	var curr any = root
-	for _, seg := range parts {
-		m, ok := curr.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		val, exists := m[seg]
-		if !exists {
-			return nil, false
-		}
-		curr = val
-	}
-	return curr, true
+	return strings.Compare(a, b)
 }
 
 func assignValue(dst reflect.Value, raw any) error {
 	if raw == nil {
-		dst.Set(reflect.Zero(dst.Type()))
+		dst.SetZero()
 		return nil
 	}
 
 	rv := reflect.ValueOf(raw)
 	if rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
-			dst.Set(reflect.Zero(dst.Type()))
+			dst.SetZero()
 			return nil
 		}
 		return assignValue(dst, rv.Elem().Interface())
 	}
 
 	if dst.Kind() == reflect.Pointer {
+		if text, ok := raw.(string); ok && strings.TrimSpace(text) == "" {
+			// An input that the user cleared is NULL in a nullable column.
+			dst.SetZero()
+			return nil
+		}
 		elem := reflect.New(dst.Type().Elem())
 		if err := assignValue(elem.Elem(), raw); err != nil {
 			return err
@@ -427,7 +330,7 @@ func assignValue(dst reflect.Value, raw any) error {
 
 	if dst.Kind() == reflect.Slice {
 		if m, ok := raw.(map[string]any); ok {
-			keys := slices.Sorted(maps.Keys(m))
+			keys := slices.SortedFunc(maps.Keys(m), compareIndexKeys)
 			out := reflect.MakeSlice(dst.Type(), 0, len(keys))
 			for _, key := range keys {
 				item := m[key]
@@ -450,10 +353,10 @@ func assignValue(dst reflect.Value, raw any) error {
 	}
 
 	// Special handling for time.Time from RFC3339/ISO date strings.
-	if dst.Type() == reflect.TypeOf(time.Time{}) {
+	if dst.Type() == reflect.TypeFor[time.Time]() {
 		if s, ok := raw.(string); ok {
 			if strings.TrimSpace(s) == "" {
-				dst.Set(reflect.Zero(dst.Type()))
+				dst.SetZero()
 				return nil
 			}
 			if parsed, ok := convert.Time(s); ok {
@@ -466,34 +369,39 @@ func assignValue(dst reflect.Value, raw any) error {
 
 	switch dst.Kind() {
 	case reflect.String:
-		dst.SetString(fmt.Sprint(raw))
+		dst.SetString(convert.Display(raw))
 		return nil
 	case reflect.Bool:
-		switch v := raw.(type) {
-		case bool:
-			dst.SetBool(v)
-			return nil
-		case string:
-			b, err := strconv.ParseBool(v)
-			if err != nil {
-				return err
-			}
-			dst.SetBool(b)
+		text := strings.TrimSpace(convert.Display(raw))
+		if text == "" {
+			dst.SetBool(false)
 			return nil
 		}
+		b, err := strconv.ParseBool(text)
+		if err != nil {
+			return err
+		}
+		dst.SetBool(b)
+		return nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n, err := toInt64(raw)
 		if err != nil {
 			return err
 		}
+		if dst.OverflowInt(n) {
+			return fmt.Errorf("%w: %v", ErrNumberOutOfRange, raw)
+		}
 		dst.SetInt(n)
 		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		n, err := toInt64(raw)
-		if err != nil || n < 0 {
-			return fmt.Errorf("cannot convert %v to unsigned integer", raw)
+		n, err := toUint64(raw)
+		if err != nil {
+			return err
 		}
-		dst.SetUint(uint64(n))
+		if dst.OverflowUint(n) {
+			return fmt.Errorf("%w: %v", ErrNumberOutOfRange, raw)
+		}
+		dst.SetUint(n)
 		return nil
 	case reflect.Float32, reflect.Float64:
 		if s, isString := raw.(string); isString && strings.TrimSpace(s) == "" {
@@ -503,6 +411,9 @@ func assignValue(dst reflect.Value, raw any) error {
 		f, ok := convert.Float(raw)
 		if !ok {
 			return fmt.Errorf("cannot convert %v to a number", raw)
+		}
+		if dst.OverflowFloat(f) {
+			return fmt.Errorf("%w: %v", ErrNumberOutOfRange, raw)
 		}
 		dst.SetFloat(f)
 		return nil
@@ -526,40 +437,72 @@ func assignValue(dst reflect.Value, raw any) error {
 	return nil
 }
 
+// toInt64 converts v without losing part of the number.
 func toInt64(v any) (int64, error) {
-	switch n := v.(type) {
-	case int:
-		return int64(n), nil
-	case int8:
-		return int64(n), nil
-	case int16:
-		return int64(n), nil
-	case int32:
-		return int64(n), nil
-	case int64:
-		return n, nil
-	case uint:
-		return int64(n), nil
-	case uint8:
-		return int64(n), nil
-	case uint16:
-		return int64(n), nil
-	case uint32:
-		return int64(n), nil
-	case uint64:
-		return int64(n), nil
-	case float32:
-		return int64(n), nil
-	case float64:
-		return int64(n), nil
-	case json.Number:
-		return n.Int64()
-	case string:
-		if strings.TrimSpace(n) == "" {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int(), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if n := rv.Uint(); n <= math.MaxInt64 {
+			return int64(n), nil
+		}
+		return 0, fmt.Errorf("%w: %v", ErrNumberOutOfRange, v)
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if f != math.Trunc(f) {
+			return 0, fmt.Errorf("%w: %v", ErrNotWholeNumber, v)
+		}
+		// The float64 value of MaxInt64 is 2^63, which an int64 cannot hold.
+		if f < math.MinInt64 || f >= math.MaxInt64 {
+			return 0, fmt.Errorf("%w: %v", ErrNumberOutOfRange, v)
+		}
+		return int64(f), nil
+	case reflect.String:
+		text := strings.TrimSpace(rv.String())
+		if text == "" {
 			return 0, nil
 		}
-		return strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		n, err := strconv.ParseInt(text, 10, 64)
+		return n, parsedNumberError(text, err)
 	default:
-		return 0, fmt.Errorf("cannot convert %T to int64", v)
+		return 0, fmt.Errorf("cannot convert %T to a whole number", v)
 	}
+}
+
+func toUint64(v any) (uint64, error) {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return rv.Uint(), nil
+	case reflect.String:
+		text := strings.TrimSpace(rv.String())
+		if text == "" {
+			return 0, nil
+		}
+		if !strings.HasPrefix(text, "-") {
+			n, err := strconv.ParseUint(text, 10, 64)
+			return n, parsedNumberError(text, err)
+		}
+	}
+	n, err := toInt64(v)
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("%w: %v", ErrNumberOutOfRange, v)
+	}
+	return uint64(n), nil
+}
+
+// parsedNumberError explains why text is not a valid integer.
+func parsedNumberError(text string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, strconv.ErrRange):
+		return fmt.Errorf("%w: %s", ErrNumberOutOfRange, text)
+	}
+	if f, ferr := strconv.ParseFloat(text, 64); ferr == nil && f != math.Trunc(f) {
+		return fmt.Errorf("%w: %s", ErrNotWholeNumber, text)
+	}
+	return err
 }

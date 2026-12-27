@@ -13,6 +13,7 @@ import (
 
 	"go.laravel.com/webtest"
 
+	"github.com/itbm-labs/filago/internal/dotpath"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -43,9 +44,11 @@ func (h *Harness) FilterTable(slug string, filters map[string]any) *webtest.Resp
 	h.t.Helper()
 	q := url.Values{}
 	if len(filters) > 0 {
-		if encoded, err := json.Marshal(filters); err == nil {
-			q.Set("filters", string(encoded))
+		encoded, err := json.Marshal(filters)
+		if err != nil {
+			h.t.Fatalf("filagotest: encode filters: %v", err)
 		}
+		q.Set("filters", string(encoded))
 	}
 	return h.visitResourceWithQuery(slug, q)
 }
@@ -128,7 +131,7 @@ func AssertFormSet(t testing.TB, res *webtest.Response, expected map[string]any)
 	res.AssertOK()
 	payload := res.Prop[wire.SchemaPayload]("schema")
 	for k, want := range expected {
-		got, ok := lookupDotPath(payload.State, k)
+		got, ok := dotpath.Lookup(payload.State, k)
 		if !ok {
 			t.Fatalf("filagotest: form state missing key %q (state=%v)", k, payload.State)
 		}
@@ -164,8 +167,7 @@ func AssertFormHasNoErrors(t testing.TB, res *webtest.Response) {
 func AssertCanSeeTableRecords(t testing.TB, res *webtest.Response, keys ...string) {
 	t.Helper()
 	res.AssertOK()
-	tbl := res.Prop[wire.TablePayload]("table")
-	visible := rowKeys(tbl.Rows)
+	visible := rowKeys(res.Prop[wire.TablePayload]("table").Rows)
 	for _, k := range keys {
 		if !slices.Contains(visible, k) {
 			t.Fatalf("filagotest: expected to see table record %q, visible keys=%v", k, visible)
@@ -177,8 +179,7 @@ func AssertCanSeeTableRecords(t testing.TB, res *webtest.Response, keys ...strin
 func AssertCanNotSeeTableRecords(t testing.TB, res *webtest.Response, keys ...string) {
 	t.Helper()
 	res.AssertOK()
-	tbl := res.Prop[wire.TablePayload]("table")
-	visible := rowKeys(tbl.Rows)
+	visible := rowKeys(res.Prop[wire.TablePayload]("table").Rows)
 	for _, k := range keys {
 		if slices.Contains(visible, k) {
 			t.Fatalf("filagotest: expected NOT to see table record %q, visible keys=%v", k, visible)
@@ -189,23 +190,13 @@ func AssertCanNotSeeTableRecords(t testing.TB, res *webtest.Response, keys ...st
 // AssertTableColumnExists asserts that column key is present in the table's column definitions.
 func AssertTableColumnExists(t testing.TB, res *webtest.Response, key string) {
 	t.Helper()
-	res.AssertOK()
-	tbl := res.Prop[wire.TablePayload]("table")
-	if _, ok := findWireColumn(tbl.Columns, key); !ok {
-		t.Fatalf("filagotest: expected table column %q to exist", key)
-	}
+	tableColumn(t, res, key)
 }
 
 // AssertTableColumnVisible asserts that column key exists and is currently visible.
 func AssertTableColumnVisible(t testing.TB, res *webtest.Response, key string) {
 	t.Helper()
-	res.AssertOK()
-	tbl := res.Prop[wire.TablePayload]("table")
-	col, ok := findWireColumn(tbl.Columns, key)
-	if !ok {
-		t.Fatalf("filagotest: expected table column %q to exist", key)
-	}
-	if !col.Visible {
+	if !tableColumn(t, res, key).Visible {
 		t.Fatalf("filagotest: expected table column %q to be visible, but it is hidden", key)
 	}
 }
@@ -213,15 +204,20 @@ func AssertTableColumnVisible(t testing.TB, res *webtest.Response, key string) {
 // AssertTableColumnHidden asserts that column key exists and is currently hidden.
 func AssertTableColumnHidden(t testing.TB, res *webtest.Response, key string) {
 	t.Helper()
+	if tableColumn(t, res, key).Visible {
+		t.Fatalf("filagotest: expected table column %q to be hidden, but it is visible", key)
+	}
+}
+
+// tableColumn returns the column with key, and fails the test when the table does not have it.
+func tableColumn(t testing.TB, res *webtest.Response, key string) wire.TableColumn {
+	t.Helper()
 	res.AssertOK()
-	tbl := res.Prop[wire.TablePayload]("table")
-	col, ok := findWireColumn(tbl.Columns, key)
+	column, ok := findWireColumn(res.Prop[wire.TablePayload]("table").Columns, key)
 	if !ok {
 		t.Fatalf("filagotest: expected table column %q to exist", key)
 	}
-	if col.Visible {
-		t.Fatalf("filagotest: expected table column %q to be hidden, but it is visible", key)
-	}
+	return column
 }
 
 func findWireColumn(cols []wire.TableColumn, key string) (wire.TableColumn, bool) {
@@ -229,10 +225,8 @@ func findWireColumn(cols []wire.TableColumn, key string) (wire.TableColumn, bool
 		if c.Key == key {
 			return c, true
 		}
-		if len(c.Children) > 0 {
-			if found, ok := findWireColumn(c.Children, key); ok {
-				return found, true
-			}
+		if found, ok := findWireColumn(c.Children, key); ok {
+			return found, true
 		}
 	}
 	return wire.TableColumn{}, false
@@ -244,27 +238,4 @@ func rowKeys(rows []wire.TableRow) []string {
 		keys[i] = r.Key
 	}
 	return keys
-}
-
-func lookupDotPath(state map[string]any, path string) (any, bool) {
-	if state == nil {
-		return nil, false
-	}
-	if v, ok := state[path]; ok {
-		return v, true
-	}
-	parts := strings.Split(path, ".")
-	var cur any = state
-	for _, p := range parts {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		v, exists := m[p]
-		if !exists {
-			return nil, false
-		}
-		cur = v
-	}
-	return cur, true
 }

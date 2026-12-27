@@ -2,6 +2,7 @@ package convert
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -43,9 +44,42 @@ func TestFormat(t *testing.T) {
 		{FormatMoney("£", -0.4, 100), "£0.00"},
 		{Display(nil), ""},
 		{Display(3), "3"},
+		{Display(12345678.0), "12345678"},
+		{Display(float32(0.1)), "0.1"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
 		}
+	}
+}
+
+func TestRelativeTime(t *testing.T) {
+	now := time.Date(2026, 5, 20, 12, 0, 0, 0, time.UTC)
+	for ago, want := range map[time.Duration]struct {
+		text  string
+		count any
+	}{
+		2 * time.Second:       {"just now", nil},
+		time.Minute:           {"1 minute ago", nil},
+		90 * time.Minute:      {"1 hour ago", nil},
+		10 * 24 * time.Hour:   {"1 week ago", nil},
+		800 * 24 * time.Hour:  {":count years ago", 2},
+		-3 * 24 * time.Hour:   {"in :count days", 3},
+		-59 * 24 * time.Hour:  {"in 1 month", nil},
+		-364 * 24 * time.Hour: {"in :count months", 12},
+	} {
+		text, params := RelativeTime(now.Add(-ago), now)
+		if text != want.text || params["count"] != want.count {
+			t.Errorf("%v ago = %q %v, want %q %v", ago, text, params, want.text, want.count)
+		}
+	}
+}
+
+func TestLabels(t *testing.T) {
+	if labels, ok := Labels([]any{"a", nil, 2.5, ""}); !ok || !slices.Equal(labels, []string{"a", "2.5"}) {
+		t.Errorf("Labels = %v, %v", labels, ok)
+	}
+	if _, ok := Labels([]byte("text")); ok || Display([]byte("text")) != "text" {
+		t.Error("bytes are text, not a list")
 	}
 }

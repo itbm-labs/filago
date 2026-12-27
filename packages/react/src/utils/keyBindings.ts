@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { ActionDescriptor } from '@filago/core';
 
 const MODIFIER_ALIASES: Record<string, 'mod' | 'ctrl' | 'meta' | 'shift' | 'alt'> = {
@@ -41,10 +41,34 @@ export function matchesKeyBinding(event: KeyboardEvent, binding: string): boolea
   } else if (mods.has('ctrl') !== event.ctrlKey || mods.has('meta') !== event.metaKey) {
     return false;
   }
-  if (mods.has('shift') !== event.shiftKey || mods.has('alt') !== event.altKey) return false;
+  if (mods.has('alt') !== event.altKey) return false;
+  // Shift can be a part of the character itself. For example, many keyboards need it for "?".
+  const isSymbol = key.length === 1 && !/[a-z0-9 ]/.test(key);
+  if (mods.has('shift') !== event.shiftKey && !(isSymbol && event.shiftKey)) return false;
 
   const typesCharacter = key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
   return !(typesCharacter && isTextEntryTarget(event.target));
+}
+
+const APPLE_SYMBOLS: Record<string, string> = {
+  mod: '⌘',
+  meta: '⌘',
+  ctrl: '⌃',
+  shift: '⇧',
+  alt: '⌥',
+};
+
+/** Returns a key binding as the keyboard of the user shows it, such as "⌘K" or "Ctrl+K". */
+export function useBindingLabel(binding: string): string {
+  const [isApple, setIsApple] = useState(false);
+  useEffect(() => setIsApple(/Mac|iPhone|iPad/.test(navigator.userAgent)), []);
+  const parts = binding.split('+').map((part) => {
+    const name = part.trim().toLowerCase();
+    const modifier = MODIFIER_ALIASES[name];
+    if (isApple) return modifier ? APPLE_SYMBOLS[modifier] : name.toUpperCase();
+    return modifier === 'mod' ? 'Ctrl' : name.charAt(0).toUpperCase() + name.slice(1);
+  });
+  return parts.join(isApple ? '' : '+');
 }
 
 export interface KeyBindingAction {

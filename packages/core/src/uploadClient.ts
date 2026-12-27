@@ -1,5 +1,5 @@
 import type { UploadStageResponse } from './wire.js';
-import { formatHttpError, safeParseJson, type FetchFn } from './schemaClient.js';
+import { FilagoRequestError, safeParseJson, type FetchFn } from './schemaClient.js';
 
 function parseJsonStringSafe(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
@@ -69,7 +69,7 @@ function stageUploadWithXhr(params: {
         resolve(parsed as unknown as UploadStageResponse);
         return;
       }
-      reject(new Error(formatHttpError('Filago upload stage failed', parsed, xhr.status)));
+      reject(new FilagoRequestError('Filago upload stage failed', parsed, xhr.status));
     };
 
     xhr.onerror = () => {
@@ -127,7 +127,7 @@ export async function stageUpload(params: {
 
   if (!res.ok) {
     const errBody = await safeParseJson(res);
-    throw new Error(formatHttpError('Filago upload stage failed', errBody, res.status));
+    throw new FilagoRequestError('Filago upload stage failed', errBody, res.status);
   }
   return (await res.json()) as UploadStageResponse;
 }
@@ -157,6 +157,6 @@ export async function deleteStagedUpload(params: {
 
   if (!res.ok) {
     const errBody = await safeParseJson(res);
-    throw new Error(formatHttpError('Filago upload delete failed', errBody, res.status));
+    throw new FilagoRequestError('Filago upload delete failed', errBody, res.status);
   }
 }

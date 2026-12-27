@@ -1,0 +1,21 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/itbm-labs/filago/widget"
+	"github.com/itbm-labs/filago/wire"
+)
+
+// New{{.TypeName}} builds the {{.Key}} chart widget.
+func New{{.TypeName}}() *widget.ChartWidget {
+	return widget.NewChart("{{.Key}}", {{printf "%q" .Title}}, func(_ context.Context, _ map[string]any) (wire.ChartPayload, error) {
+		return wire.ChartPayload{
+			Type:   "bar",
+			Labels: []string{},
+			Datasets: []wire.ChartDataset{
+				{Label: "Series", Data: []float64{}},
+			},
+		}, nil
+	})
+}

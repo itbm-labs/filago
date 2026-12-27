@@ -1,8 +1,8 @@
 import React from 'react';
-import type { Notification } from '@filago/core';
+import { isSafeLink, type Notification } from '@filago/core';
 import { isPlainLeftClick } from '../components/primitives.js';
 
-/** Action links of a toast or a notification card. */
+/** The links and buttons of a toast or a notification card. */
 export function NotificationActions({
   actions,
   onNavigate,
@@ -12,24 +12,36 @@ export function NotificationActions({
   onNavigate?: (url: string) => void;
   onClose: () => void;
 }) {
-  return actions.map((action) => (
-    <a
-      key={action.name}
-      href={action.url ?? '#'}
-      className="fg-ac-btn fg-btn-xs"
-      data-color={action.color}
-      onClick={(event) => {
-        const isExternal = /^https?:\/\//i.test(action.url ?? '');
-        if (!action.url) {
-          event.preventDefault();
-        } else if (onNavigate && !isExternal && isPlainLeftClick(event)) {
-          event.preventDefault();
-          onNavigate(action.url);
-        }
-        if (action.close) onClose();
-      }}
-    >
-      {action.label}
-    </a>
-  ));
+  return actions.map(({ name, label, color, url, external, close }) =>
+    isSafeLink(url) ? (
+      <a
+        key={name}
+        href={url}
+        className="fg-ac-btn fg-btn-xs"
+        data-color={color}
+        onClick={(event) => {
+          const isPage = !external && !/^[a-z]+:/i.test(url);
+          if (onNavigate && isPage && isPlainLeftClick(event)) {
+            event.preventDefault();
+            onNavigate(url);
+          }
+          if (close) onClose();
+        }}
+      >
+        {label}
+      </a>
+    ) : (
+      <button
+        key={name}
+        type="button"
+        className="fg-ac-btn fg-btn-xs"
+        data-color={color}
+        onClick={() => {
+          if (close) onClose();
+        }}
+      >
+        {label}
+      </button>
+    ),
+  );
 }

@@ -2,9 +2,9 @@ package schema
 
 import (
 	"bytes"
-	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -52,7 +52,6 @@ var dropSubtreeTags = map[string]bool{
 	"style":    true,
 	"iframe":   true,
 	"object":   true,
-	"embed":    true,
 	"svg":      true,
 	"math":     true,
 	"template": true,
@@ -91,7 +90,8 @@ func SanitizeHTML(raw string) string {
 				continue
 			}
 			if dropSubtreeTags[tag] {
-				if tt == html.StartTagToken {
+				// HTML parsers ignore the "/" at the end of a tag such as <script/>.
+				if tt == html.StartTagToken || tag != "svg" && tag != "math" {
 					skipDepth = 1
 				}
 				continue
@@ -113,23 +113,20 @@ func SanitizeHTML(raw string) string {
 				key := strings.ToLower(string(keyBytes))
 				val := string(valBytes)
 
-				if strings.HasPrefix(key, "on") || !allowedAttrs[key] {
+				if !allowedAttrs[key] {
 					continue
 				}
-				if key == "href" || key == "src" {
-					if !isSafeURL(val) {
+				switch key {
+				case "href", "src":
+					if val = SafeURL(val); val == "" {
 						continue
 					}
-				}
-				if key == "target" {
+				case "target":
 					if val != "_blank" && val != "_self" {
 						continue
 					}
-					if val == "_blank" {
-						targetBlank = true
-					}
-				}
-				if key == "rel" {
+					targetBlank = val == "_blank"
+				case "rel":
 					rel = val
 					continue
 				}
@@ -172,27 +169,25 @@ func SanitizeHTML(raw string) string {
 	}
 }
 
-func isSafeURL(raw string) bool {
+// linkSchemes are the URL schemes that a link in the panel can use.
+var linkSchemes = []string{"http", "https", "mailto", "tel", "sms"}
+
+// SafeURL returns raw without surrounding spaces when it is safe as the target of a link,
+// or an empty string when it is not. A safe URL is relative or uses the http, https,
+// mailto, tel, or sms scheme. Use it for URLs that contain record data, because a
+// "javascript:" URL runs code in the browser of the user who opens it.
+func SafeURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
+	// Browsers ignore some control characters, so "java\nscript:" is also a script URL.
+	if strings.ContainsFunc(trimmed, unicode.IsControl) {
+		return ""
 	}
-	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
-		return true
+	if end := strings.IndexAny(trimmed, ":/?#"); end >= 0 && trimmed[end] == ':' {
+		if !slices.Contains(linkSchemes, strings.ToLower(trimmed[:end])) {
+			return ""
+		}
 	}
-	if strings.HasPrefix(trimmed, "#") {
-		return true
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https", "mailto":
-		return true
-	default:
-		return false
-	}
+	return trimmed
 }
 
 // withRelTokens adds each missing token to a space-separated rel attribute value.

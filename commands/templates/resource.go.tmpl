@@ -1,0 +1,49 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago"
+	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/schema"
+	"github.com/itbm-labs/filago/table"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+{{if .NewModel}}
+// {{.ModelName}} represents the record managed by {{.TypeName}}.
+type {{.ModelName}} struct {
+	ID   string `json:"id" db:"id"`
+	Name string `json:"name" db:"name"`
+}
+{{end}}
+// {{.TypeName}} defines the Form, Infolist, and Table blueprints for {{.ModelName}}.
+type {{.TypeName}} struct {
+	filago.BaseResource[{{.ModelName}}]
+	Repo data.Repository[{{.ModelName}}]
+}
+
+func (r *{{.TypeName}}) Slug() string                         { return {{printf "%q" .PluralSlug}} }
+func (r *{{.TypeName}}) Repository() data.Repository[{{.ModelName}}] { return r.Repo }
+{{- if .Cluster}}
+func (r *{{.TypeName}}) ClusterSlug() string                  { return {{printf "%q" .Cluster}} }
+{{- end}}
+
+func (r *{{.TypeName}}) Form(b *schema.Builder[{{.ModelName}}]) *schema.Blueprint {
+	return b.Components(
+		schema.Section("Details",
+			schema.TextInput("name").Label("Name").Required(),
+		),
+	).Build()
+}
+
+func (r *{{.TypeName}}) Infolist(b *schema.Builder[{{.ModelName}}]) *schema.Blueprint {
+	return b.Components(
+		schema.TextEntry("id").Copyable(),
+		schema.TextEntry("name"),
+	).Build()
+}
+
+func (r *{{.TypeName}}) Table(b *table.Builder[{{.ModelName}}]) *table.Blueprint {
+	return b.Columns(
+		table.TextColumn("name").Sortable().Searchable(),
+	).Build()
+}

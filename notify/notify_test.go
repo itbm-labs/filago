@@ -175,15 +175,6 @@ func TestMultipleFlashNotificationsAndLegacyBackwardsCompatibility(t *testing.T)
 					b.SendFlash(req, notify.Info("Third toast").ID("f3").Build())
 					return web.Redirect("/read-flash")
 				})
-				r.Post("/legacy-only", func(req *web.Request) *web.Response {
-					inertia.Flash(req, "filago_notification", notify.Info("Legacy single").ID("leg_1").Build())
-					return web.Redirect("/read-flash")
-				})
-				r.Post("/legacy-then-send", func(req *web.Request) *web.Response {
-					inertia.Flash(req, "filago_notification", notify.Info("Legacy first").ID("mix_1").Build())
-					b.SendFlash(req, notify.Success("Appended second").ID("mix_2").Build())
-					return web.Redirect("/read-flash")
-				})
 				r.Get("/read-flash", func(req *web.Request) *web.Response {
 					return web.JSON(notify.FlashNotifications(req))
 				})
@@ -191,27 +182,10 @@ func TestMultipleFlashNotificationsAndLegacyBackwardsCompatibility(t *testing.T)
 		},
 	})
 
-	// 1. Multiple SendFlash calls in one request accumulate in order across redirect.
 	res := client.Post("/multi-flash", nil)
 	res.AssertRedirect("/read-flash").AssertOK()
 	got := res.JSON[[]wire.Notification]()
 	if len(got) != 3 || got[0].Title != "First toast" || got[1].Title != "Second toast" || got[2].Title != "Third toast" {
 		t.Fatalf("expected 3 ordered flash notifications, got %+v", got)
-	}
-
-	// 2. Legacy single filago_notification key remains readable.
-	legRes := client.Post("/legacy-only", nil)
-	legRes.AssertRedirect("/read-flash").AssertOK()
-	legGot := legRes.JSON[[]wire.Notification]()
-	if len(legGot) != 1 || legGot[0].ID != "leg_1" || legGot[0].Title != "Legacy single" {
-		t.Fatalf("expected legacy single flash notification, got %+v", legGot)
-	}
-
-	// 3. Mixing legacy filago_notification followed by SendFlash preserves both without duplication.
-	mixRes := client.Post("/legacy-then-send", nil)
-	mixRes.AssertRedirect("/read-flash").AssertOK()
-	mixGot := mixRes.JSON[[]wire.Notification]()
-	if len(mixGot) != 2 || mixGot[0].ID != "mix_1" || mixGot[1].ID != "mix_2" {
-		t.Fatalf("expected 2 non-duplicated flash notifications, got %+v", mixGot)
 	}
 }

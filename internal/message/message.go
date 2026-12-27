@@ -3,9 +3,10 @@ package message
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/itbm-labs/filago/internal/convert"
 )
 
 // Format replaces each ":name" placeholder in tmpl with its value from params in a
@@ -24,7 +25,7 @@ func Format(tmpl string, params map[string]any) string {
 	})
 	pairs := make([]string, 0, 2*len(names))
 	for _, name := range names {
-		pairs = append(pairs, ":"+name, fmt.Sprint(params[name]))
+		pairs = append(pairs, ":"+name, convert.Display(params[name]))
 	}
 	return strings.NewReplacer(pairs...).Replace(tmpl)
 }

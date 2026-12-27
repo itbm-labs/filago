@@ -94,7 +94,8 @@ func TestReactiveSchemaEvaluationAndDeltaPatch(t *testing.T) {
 			"is_tax_exempt": true,
 			"vat_number":    "",
 		},
-	}, prevState)
+		PrevState: prevState,
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch: %v", err)
 	}
@@ -252,6 +253,9 @@ func TestDiskUploadStagerOwnershipCommitAndPrune(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 	disk.AssertExists(finalPath)
+	if err := stager.DeleteTemp(ctx, "usr_1", tok); err != nil {
+		t.Fatalf("DeleteTemp: %v", err)
+	}
 
 	// Abandoned file is pruned by PruneExpired when clock advances.
 	if _, _, err := stager.Stage(ctx, "usr_1", "orphan.png", "image/png", bytes.NewReader(testPNGBytes)); err != nil {
@@ -382,7 +386,10 @@ func TestCommitUploadsReplacesStagedTokenWithFinalPath(t *testing.T) {
 	)
 	stager := &fakeUploadStager{}
 	state := map[string]any{"avatar": "up_staged.token"}
-	if errs := schema.CommitUploads(context.Background(), bp, stager, "usr_7", state); len(errs) != 0 {
+	ec := schema.NewEvalContext(context.Background())
+	ec.UserID = "usr_7"
+	ec.UploadStager = stager
+	if _, errs := schema.CommitUploads(ec, bp, state); len(errs) != 0 {
 		t.Fatalf("unexpected commit errors: %+v", errs)
 	}
 	if state["avatar"] != "avatars/up_staged.token" {
@@ -544,7 +551,7 @@ func TestLayoutNodeIDDeduplication(t *testing.T) {
 		TriggerEvent: "change",
 		PrevState:    map[string]any{"show_work": false},
 		State:        map[string]any{"show_work": true},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch: %v", err)
 	}
@@ -603,7 +610,9 @@ func TestEvaluatePatchPrevStateAndClearOptions(t *testing.T) {
 			"notes":         "Deliver before noon",
 		}
 
-		resp, err := schema.EvaluatePatch(bp, schema.NewEvalContext(context.Background()), wire.SchemaEvalRequest{
+		ec := schema.NewEvalContext(context.Background())
+		ec.StoredState = staleDBState
+		resp, err := schema.EvaluatePatch(bp, ec, wire.SchemaEvalRequest{
 			WireVersion:  wire.Version,
 			ContextToken: "tok",
 			Revision:     5,
@@ -612,7 +621,7 @@ func TestEvaluatePatchPrevStateAndClearOptions(t *testing.T) {
 			DirtyPaths:   []string{"notes"},
 			PrevState:    clientPrevState,
 			State:        clientCurrState,
-		}, staleDBState)
+		})
 		if err != nil {
 			t.Fatalf("EvaluatePatch: %v", err)
 		}
@@ -656,7 +665,7 @@ func TestEvaluatePatchPrevStateAndClearOptions(t *testing.T) {
 			TriggerEvent: "change",
 			PrevState:    map[string]any{"country": "US", "city": "nyc"},
 			State:        map[string]any{"country": "AQ", "city": ""},
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("EvaluatePatch clear: %v", err)
 		}
@@ -674,7 +683,7 @@ func TestEvaluatePatchPrevStateAndClearOptions(t *testing.T) {
 			TriggerEvent: "change",
 			PrevState:    map[string]any{"country": "AQ", "city": ""},
 			State:        map[string]any{"country": "US", "city": ""},
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("EvaluatePatch fill: %v", err)
 		}
@@ -748,7 +757,7 @@ func TestNestedRepeaterReactiveHooksAndParentContext(t *testing.T) {
 		DirtyPaths:   []string{"items.row_1.qty"},
 		PrevState:    prevState,
 		State:        currState,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch: %v", err)
 	}
@@ -780,7 +789,7 @@ func TestNestedRepeaterReactiveHooksAndParentContext(t *testing.T) {
 				"row_1": map[string]any{"qty": "not-a-number", "unit_price": 50},
 			},
 		},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch invalid: %v", err)
 	}
@@ -836,7 +845,7 @@ func TestNestedRepeaterReactiveHooksAndParentContext(t *testing.T) {
 				},
 			},
 		},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch double-nested: %v", err)
 	}
@@ -1114,7 +1123,7 @@ func TestBuilderFieldSelectiveEvaluationAndValidation(t *testing.T) {
 				"b1": map[string]any{"type": "heading", "data": map[string]any{"text": "New Title", "slug": "old-title"}},
 			},
 		},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch builder: %v", err)
 	}
@@ -1294,7 +1303,7 @@ func TestSectionRelationshipPrefixAcrossEvaluateValidateDehydrate(t *testing.T) 
 		State: map[string]any{
 			"shipping": map[string]any{"city": "London", "postal_code": " sw1a 1aa "},
 		},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch: %v", err)
 	}
@@ -1468,7 +1477,7 @@ func TestNestedCommitUploadsPerFieldConstraintsInspectAndDeleteTemp(t *testing.T
 		}
 	}
 
-	commitErrs := schema.CommitUploads(ctx, bp, stager, "usr_1", badState)
+	_, commitErrs := schema.CommitUploads(ecBad, bp, badState)
 	for _, key := range []string{"documents.contract", "attachments.a1.photo", "attachments.a2.photo"} {
 		if len(commitErrs[key]) == 0 {
 			t.Fatalf("expected CommitUploads error for %q, got %+v", key, commitErrs)
@@ -1507,7 +1516,9 @@ func TestNestedCommitUploadsPerFieldConstraintsInspectAndDeleteTemp(t *testing.T
 		t.Fatalf("unexpected validation errors on valid uploads: %+v", errs)
 	}
 
-	if errs := schema.CommitUploads(ctx, bp, stager, "usr_1", goodState); len(errs) != 0 {
+	uploads, errs := schema.CommitUploads(ecGood, bp, goodState)
+	uploads.Finish()
+	if len(errs) != 0 {
 		t.Fatalf("unexpected CommitUploads errors: %+v", errs)
 	}
 
@@ -1852,7 +1863,7 @@ func TestEvaluatePatchRemovesDroppedProps(t *testing.T) {
 		TriggerEvent: "change",
 		PrevState:    map[string]any{"status": "draft", "summary": "x"},
 		State:        map[string]any{"status": "live", "summary": "x"},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("EvaluatePatch: %v", err)
 	}

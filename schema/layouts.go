@@ -128,8 +128,7 @@ func (l *LayoutNode) Relationship(name string) *LayoutNode {
 
 // Columns configures the responsive grid columns inside this container.
 func (l *LayoutNode) Columns(span wire.ResponsiveSpan) *LayoutNode {
-	s := span
-	l.columns = &s
+	l.columns = &span
 	return l
 }
 
@@ -140,8 +139,7 @@ func (l *LayoutNode) ColumnsCount(n int) *LayoutNode {
 
 // ColumnSpan sets how many parent grid columns this container spans.
 func (l *LayoutNode) ColumnSpan(span wire.ResponsiveSpan) *LayoutNode {
-	s := span
-	l.columnSpan = &s
+	l.columnSpan = &span
 	return l
 }
 
@@ -289,51 +287,50 @@ func (l *LayoutNode) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
 }
 
 func (l *LayoutNode) evaluateWithPrefix(ec *EvalContext, relPrefix string) (wire.SchemaNode, error) {
-	label := l.label
+	label := ec.Text(l.label)
 	if l.labelFn != nil {
 		label = l.labelFn(ec)
 	}
 	visible := l.IsVisible(ec)
 
-	props := make(map[string]any, len(l.props)+8)
-	for k, v := range l.props {
-		props[k] = v
-	}
-	if l.description != "" {
-		props["description"] = l.description
-	}
-	if l.icon != "" {
-		props["icon"] = l.icon
-	}
-	if l.color != "" {
-		props["color"] = l.color
+	props := ec.nodeProps(l.props)
+	for key, value := range map[string]string{
+		"description":  ec.Text(l.description),
+		"icon":         l.icon,
+		"color":        l.color,
+		"relationship": l.relationship,
+	} {
+		if value != "" {
+			props[key] = value
+		}
 	}
 	if l.collapsed {
 		props["collapsed"] = true
 	}
-	if l.relationship != "" {
-		props["relationship"] = l.relationship
-	}
 	if l.badgeFn != nil {
-		if b := l.badgeFn(ec); b != "" {
-			props["badge"] = b
+		if badge := l.badgeFn(ec); badge != "" {
+			props["badge"] = badge
 		}
 	}
-	if len(l.headerActions) > 0 {
-		props["header_actions"] = l.headerActions
+	if act, ok := props["submit_action"].(InlineActionRef); ok {
+		props["submit_action"] = ec.translateAction(act)
 	}
-	if len(l.footerActions) > 0 {
-		props["footer_actions"] = l.footerActions
+	if l.kind == "unordered_list" {
+		items, _ := props["items"].([]string)
+		translated := make([]string, len(items))
+		for i, item := range items {
+			translated[i] = ec.Text(item)
+		}
+		props["items"] = translated
 	}
-	if len(l.actions) > 0 {
-		props["actions"] = l.actions
-	}
+	ec.addActions(props, "header_actions", l.headerActions)
+	ec.addActions(props, "footer_actions", l.footerActions)
+	ec.addActions(props, "actions", l.actions)
 
-	childRel := relPrefix
-	if l.relationship != "" {
-		childRel = prefixPathIfNeeded(relPrefix, l.relationship)
-	}
-	children, err := evaluateNodesWithPrefix(l.children, ec, childRel)
+	concealed := ec.concealed
+	ec.concealed = concealed || !visible
+	children, err := evaluateNodes(l.children, ec, childPrefix(l, relPrefix))
+	ec.concealed = concealed
 	if err != nil {
 		return wire.SchemaNode{}, err
 	}
@@ -394,61 +391,6 @@ func Wizard(id string, steps ...*LayoutNode) *LayoutNode {
 // WizardStep creates one step inside Wizard(...).
 func WizardStep(label string, children ...Node) *LayoutNode {
 	return newLayout("wizard_step", "step_"+slugifyID(label), label).Schema(children...)
-}
-
-// ValidateWizardStep validates only the reactive fields inside stepIndex (0-based) of a Wizard node.
-func ValidateWizardStep(wizard *LayoutNode, stepIndex int, ec *EvalContext) map[string][]string {
-	errs := make(map[string][]string)
-	if wizard == nil || stepIndex < 0 || stepIndex >= len(wizard.children) {
-		return errs
-	}
-	allowed := make(map[string]struct{})
-	walkDehydratablePrefixed([]Node{wizard.children[stepIndex]}, ec, true, "", wizard.relationship, allowed, errs)
-	return errs
-}
-
-// ValidateWizardStepByID locates a Wizard node by ID inside bp and validates only the
-// reactive fields within stepIndex (0-based), honoring any enclosing Relationship prefix.
-func ValidateWizardStepByID(bp *Blueprint, wizardID string, stepIndex int, ec *EvalContext) map[string][]string {
-	errs := make(map[string][]string)
-	if bp == nil || wizardID == "" || stepIndex < 0 {
-		return errs
-	}
-	wiz, relPrefix := findWizardWithPrefix(bp.Nodes(), wizardID, "")
-	if wiz == nil || stepIndex >= len(wiz.children) {
-		return errs
-	}
-	if wiz.relationship != "" {
-		relPrefix = prefixPathIfNeeded(relPrefix, wiz.relationship)
-	}
-	allowed := make(map[string]struct{})
-	walkDehydratablePrefixed([]Node{wiz.children[stepIndex]}, ec, true, "", relPrefix, allowed, errs)
-	return errs
-}
-
-func findWizardWithPrefix(nodes []Node, wizardID string, relPrefix string) (*LayoutNode, string) {
-	for _, n := range nodes {
-		if n == nil {
-			continue
-		}
-		if l, ok := n.(*LayoutNode); ok {
-			if l.kind == "wizard" && l.id == wizardID {
-				return l, relPrefix
-			}
-			childRel := relPrefix
-			if l.relationship != "" {
-				childRel = prefixPathIfNeeded(relPrefix, l.relationship)
-			}
-			if found, prefix := findWizardWithPrefix(l.children, wizardID, childRel); found != nil {
-				return found, prefix
-			}
-		} else if children := n.Children(); len(children) > 0 {
-			if found, prefix := findWizardWithPrefix(children, wizardID, relPrefix); found != nil {
-				return found, prefix
-			}
-		}
-	}
-	return nil, ""
 }
 
 // Fieldset creates an HTML <fieldset> with legend.

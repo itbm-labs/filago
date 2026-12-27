@@ -1,0 +1,25 @@
+package {{.Package}}
+
+import (
+	"github.com/itbm-labs/filago"
+	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/table"
+{{if .Imports}}
+{{range .Imports}}	"{{.}}"
+{{end}}{{end}})
+
+// New{{.TypeName}} builds a RelationManager bound to a parent Resource.
+func New{{.TypeName}}{{if .TypeParams}}[{{.TypeParams}} any]{{end}}(repo data.Repository[{{.ChildName}}], foreignKey string) filago.RegisteredRelationManager {
+	return filago.BindRelationManager(filago.RelationManager[{{.ParentName}}, {{.ChildName}}]{
+		RelationKey: "{{.Key}}",
+		Label:       {{printf "%q" .Title}},
+		Kind:        "has_many",
+		ForeignKey:  foreignKey,
+		Repo:        repo,
+		BuildTable: func(b *table.Builder[{{.ChildName}}]) *table.Blueprint {
+			return b.Columns(
+				table.TextColumn("id").Sortable(),
+			).Build()
+		},
+	})
+}

@@ -3,9 +3,13 @@ package table
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sync"
 
 	"go.laravel.com/web"
+
+	"github.com/itbm-labs/filago/internal/report"
+	"github.com/itbm-labs/filago/schema"
 )
 
 // Preferences holds persisted per-user table query preferences (filters, sort, search,
@@ -15,16 +19,17 @@ type Preferences struct {
 	Search        string          `json:"search,omitempty"`
 	SortColumn    string          `json:"sort_column,omitempty"`
 	SortDirection string          `json:"sort_direction,omitempty"`
-	Filters       map[string]any  `json:"filters,omitempty"`
+	Filters       map[string]any  `json:"filters,omitzero"`
 	GroupBy       string          `json:"group_by,omitempty"`
 	PerPage       int             `json:"per_page,omitempty"`
-	HiddenColumns map[string]bool `json:"hidden_columns,omitempty"`
+	HiddenColumns map[string]bool `json:"hidden_columns,omitzero"`
 }
 
 // SessionStore persists and loads table preferences keyed by tableID.
 type SessionStore interface {
 	Load(key string) (Preferences, bool)
 	Save(key string, prefs Preferences)
+	Delete(key string)
 }
 
 // RequestSessionStore persists table preferences inside a Laravel Go web.Request session.
@@ -56,9 +61,12 @@ func (s *RequestSessionStore) Save(key string, prefs Preferences) {
 	if s.req == nil || !s.req.HasSession() {
 		return
 	}
-	if data, err := json.Marshal(prefs); err == nil {
-		s.req.Session().Put("filago_table:"+key, string(data))
+	encoded, err := json.Marshal(prefs)
+	if err != nil {
+		report.Error(s.req.Context(), fmt.Errorf("filago/table: save preferences of %q: %w", key, err))
+		return
 	}
+	s.req.Session().Put("filago_table:"+key, string(encoded))
 }
 
 // Delete removes persisted table preferences for key from the session.
@@ -83,11 +91,8 @@ func NewMemorySessionStore() *MemorySessionStore {
 func (m *MemorySessionStore) Load(key string) (Preferences, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	p, ok := m.store[key]
-	if !ok {
-		return Preferences{}, false
-	}
-	return clonePreferences(p), true
+	prefs, ok := m.store[key]
+	return clonePreferences(prefs), ok
 }
 
 func (m *MemorySessionStore) Save(key string, prefs Preferences) {
@@ -103,172 +108,68 @@ func (m *MemorySessionStore) Delete(key string) {
 	delete(m.store, key)
 }
 
-// MergeSessionPreferences merges incoming request parameters with persisted preferences
-// and writes the merged state back to store when bp.PersistSession() is enabled.
-//
-// When params.ResetSession is true, persisted preferences for this table are cleared.
-// When explicitQuery is true and params.ExplicitKeys is non-empty, only keys present
-// in params.ExplicitKeys overwrite the previously saved Preferences; omitted keys
-// (such as filters/sort/search/hidden_columns on a ?page=2 request) are preserved.
-func MergeSessionPreferences(bp *Blueprint, store SessionStore, scopeKey string, params RequestParams, explicitQuery bool) RequestParams {
+// MergeSessionPreferences returns params with the saved preferences for each value that the
+// request does not contain, and saves the result. The request contains the values that
+// params.ExplicitKeys names. It does nothing when the table does not persist its state, and
+// params.ResetSession deletes the saved preferences.
+func MergeSessionPreferences(bp *Blueprint, store SessionStore, scopeKey string, params RequestParams) RequestParams {
 	if bp == nil || !bp.PersistSession() || store == nil {
 		return params
 	}
-	fullKey := fmt.Sprintf("%s:%s", scopeKey, bp.ID())
-
+	key := scopeKey + ":" + bp.ID()
 	if params.ResetSession {
-		if deleter, ok := store.(interface{ Delete(string) }); ok {
-			deleter.Delete(fullKey)
-		} else {
-			store.Save(fullKey, Preferences{})
-		}
+		store.Delete(key)
 		return params
 	}
 
-	if !explicitQuery {
-		if saved, ok := store.Load(fullKey); ok {
-			if params.Tab == "" {
-				params.Tab = saved.Tab
-			}
-			if params.Search == "" {
-				params.Search = saved.Search
-			}
-			if params.SortColumn == "" {
-				params.SortColumn = saved.SortColumn
-				params.SortDirection = saved.SortDirection
-			}
-			if len(params.Filters) == 0 && len(saved.Filters) > 0 {
-				params.Filters = cloneAnyMap(saved.Filters)
-			}
-			if params.GroupBy == "" {
-				params.GroupBy = saved.GroupBy
-			}
-			if params.PerPage == 0 {
-				params.PerPage = saved.PerPage
-			}
-			if len(params.HiddenColumns) == 0 && len(saved.HiddenColumns) > 0 {
-				params.HiddenColumns = cloneBoolMap(saved.HiddenColumns)
-			}
+	saved, _ := store.Load(key)
+	explicit := params.ExplicitKeys
+	keep(explicit["tab"], &params.Tab, saved.Tab)
+	keep(explicit["search"], &params.Search, saved.Search)
+	keep(explicit["sort"], &params.SortColumn, saved.SortColumn)
+	keep(explicit["sort"] || explicit["dir"], &params.SortDirection, saved.SortDirection)
+	keep(explicit["group_by"], &params.GroupBy, saved.GroupBy)
+	keep(explicit["per_page"], &params.PerPage, saved.PerPage)
+	if !explicit["hidden_columns"] && saved.HiddenColumns != nil {
+		params.HiddenColumns = maps.Clone(saved.HiddenColumns)
+	}
+	if !explicit["filters"] && saved.Filters != nil {
+		params.Filters = schema.CloneState(saved.Filters)
+		// The user can also have cleared the default filters.
+		params.ExplicitKeys = maps.Clone(explicit)
+		if params.ExplicitKeys == nil {
+			params.ExplicitKeys = make(map[string]bool, 1)
 		}
-		return params
+		params.ExplicitKeys["filters"] = true
 	}
 
-	// Selective merge when caller reports which query keys were explicitly provided.
-	if len(params.ExplicitKeys) > 0 {
-		saved, _ := store.Load(fullKey)
-		merged := clonePreferences(saved)
-		ek := params.ExplicitKeys
-
-		if hasExplicitKey(ek, "tab") {
-			merged.Tab = params.Tab
-		} else {
-			params.Tab = saved.Tab
-		}
-
-		if hasExplicitKey(ek, "search") {
-			merged.Search = params.Search
-		} else {
-			params.Search = saved.Search
-		}
-
-		sortExplicit := hasExplicitKey(ek, "sort", "sort_column")
-		dirExplicit := hasExplicitKey(ek, "dir", "sort_direction")
-		if sortExplicit {
-			merged.SortColumn = params.SortColumn
-			if dirExplicit || params.SortDirection != "" || params.SortColumn == "" {
-				merged.SortDirection = params.SortDirection
-			} else {
-				merged.SortDirection = saved.SortDirection
-				params.SortDirection = saved.SortDirection
-			}
-		} else if dirExplicit {
-			merged.SortColumn = saved.SortColumn
-			params.SortColumn = saved.SortColumn
-			merged.SortDirection = params.SortDirection
-		} else {
-			params.SortColumn = saved.SortColumn
-			params.SortDirection = saved.SortDirection
-		}
-
-		if hasExplicitKey(ek, "filters") {
-			merged.Filters = cloneAnyMap(params.Filters)
-		} else if len(saved.Filters) > 0 {
-			params.Filters = cloneAnyMap(saved.Filters)
-		}
-
-		if hasExplicitKey(ek, "group_by") {
-			merged.GroupBy = params.GroupBy
-		} else {
-			params.GroupBy = saved.GroupBy
-		}
-
-		if hasExplicitKey(ek, "per_page") {
-			merged.PerPage = params.PerPage
-		} else {
-			params.PerPage = saved.PerPage
-		}
-
-		if hasExplicitKey(ek, "hidden_columns", "hidden") {
-			merged.HiddenColumns = cloneBoolMap(params.HiddenColumns)
-		} else if len(saved.HiddenColumns) > 0 {
-			params.HiddenColumns = cloneBoolMap(saved.HiddenColumns)
-		}
-
-		store.Save(fullKey, merged)
-		return params
+	if len(explicit) > 0 {
+		store.Save(key, Preferences{
+			Tab:           params.Tab,
+			Search:        params.Search,
+			SortColumn:    params.SortColumn,
+			SortDirection: params.SortDirection,
+			Filters:       params.Filters,
+			GroupBy:       params.GroupBy,
+			PerPage:       params.PerPage,
+			HiddenColumns: params.HiddenColumns,
+		})
 	}
-
-	// Backwards-compatible full replace when ExplicitKeys is nil/empty.
-	store.Save(fullKey, Preferences{
-		Tab:           params.Tab,
-		Search:        params.Search,
-		SortColumn:    params.SortColumn,
-		SortDirection: params.SortDirection,
-		Filters:       cloneAnyMap(params.Filters),
-		GroupBy:       params.GroupBy,
-		PerPage:       params.PerPage,
-		HiddenColumns: cloneBoolMap(params.HiddenColumns),
-	})
 	return params
 }
 
-func hasExplicitKey(keys map[string]bool, names ...string) bool {
-	for _, n := range names {
-		if keys[n] {
-			return true
-		}
+// keep sets value to the saved value when the request does not contain it.
+func keep[V comparable](explicit bool, value *V, saved V) {
+	var zero V
+	if !explicit && saved != zero {
+		*value = saved
 	}
-	return false
 }
 
 func clonePreferences(p Preferences) Preferences {
-	p.Filters = cloneAnyMap(p.Filters)
-	p.HiddenColumns = cloneBoolMap(p.HiddenColumns)
+	if p.Filters != nil {
+		p.Filters = schema.CloneState(p.Filters)
+	}
+	p.HiddenColumns = maps.Clone(p.HiddenColumns)
 	return p
-}
-
-func cloneAnyMap(src map[string]any) map[string]any {
-	if src == nil {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		if sub, ok := v.(map[string]any); ok {
-			dst[k] = cloneAnyMap(sub)
-		} else {
-			dst[k] = v
-		}
-	}
-	return dst
-}
-
-func cloneBoolMap(src map[string]bool) map[string]bool {
-	if src == nil {
-		return nil
-	}
-	dst := make(map[string]bool, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
 }
