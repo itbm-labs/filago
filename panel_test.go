@@ -204,6 +204,7 @@ func TestPanelEndToEndResourcesSubProtocolsAndTenancy(t *testing.T) {
 		Locale("en-GB", "ltr").
 		Login().
 		MFA().
+		WithAuthProvider(filago.BaseAuthProvider{}).
 		ContextSigner(signer).
 		UserResolver(func(r *web.Request) (filago.PanelUser, bool) {
 			u, ok := users[r.Header.Get("X-Test-User")]
@@ -244,8 +245,9 @@ func TestPanelEndToEndResourcesSubProtocolsAndTenancy(t *testing.T) {
 		panel.BrandName("Mutated")
 	}()
 
-	// 1. Unauthenticated request returns 401.
-	client.Get("/admin/acme").AssertUnauthorized()
+	// 1. A browser without a user goes to the sign-in page, and an API client gets 401.
+	client.WithoutRedirects().Get("/admin/acme").AssertRedirect("/admin/login")
+	client.GetJSON("/admin/acme").AssertUnauthorized()
 
 	// 2. Cross-tenant access returns 403.
 	client.WithHeader("X-Test-User", "other").Get("/admin/acme").AssertForbidden()

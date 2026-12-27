@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,15 +81,19 @@ type Panel struct {
 	plugins          []Plugin
 	renderHooks      map[string][]RenderHookFunc
 
-	rateLimitOnce sync.Once
-	rateLimiter   *memoryRateLimiter
+	// memoryLimiter limits the attempts for the auth forms when the rate store fails.
+	memoryLimiter *memoryRateLimiter
 
-	booted atomic.Bool
+	booted   atomic.Bool
+	bootOnce sync.Once
+	bootErr  error
 }
 
 // NewPanel creates a Panel builder with Filament-inspired defaults.
 func NewPanel(id string) *Panel {
 	return &Panel{
+		memoryLimiter: newMemoryRateLimiter(),
+
 		id:        id,
 		path:      "/" + strings.Trim(id, "/"),
 		brandName: "Filago",
@@ -258,23 +263,21 @@ func (p *Panel) StrictAuthorization(enabled ...bool) *Panel {
 // Topbar shows or hides the panel topbar chrome.
 func (p *Panel) Topbar(enabled bool) *Panel {
 	p.assertMutable()
-	v := enabled
-	p.layout.Topbar = &v
+	p.layout.Topbar = &enabled
 	return p
 }
 
 // Navigation shows or hides the primary navigation sidebar/menu.
 func (p *Panel) Navigation(enabled bool) *Panel {
 	p.assertMutable()
-	v := enabled
-	p.layout.Navigation = &v
+	p.layout.Navigation = &enabled
 	return p
 }
 
 // GlobalSearchKeyBindings customizes keyboard shortcuts that open Global Search (e.g., "mod+k", "/").
 func (p *Panel) GlobalSearchKeyBindings(bindings ...string) *Panel {
 	p.assertMutable()
-	p.globalSearchKeyBindings = append([]string(nil), bindings...)
+	p.globalSearchKeyBindings = slices.Clone(bindings)
 	return p
 }
 
@@ -373,9 +376,9 @@ func (p *Panel) Tenant(provider TenantProvider) *Panel {
 // SubNavigationPosition configures where record/cluster sub-navigation renders ("start" | "end" | "top").
 func (p *Panel) SubNavigationPosition(pos string) *Panel {
 	p.assertMutable()
-	switch strings.ToLower(strings.TrimSpace(pos)) {
-	case "start", "end", "top":
-		p.subNavigationPosition = strings.ToLower(strings.TrimSpace(pos))
+	pos = strings.ToLower(strings.TrimSpace(pos))
+	if slices.Contains([]string{"start", "end", "top"}, pos) {
+		p.subNavigationPosition = pos
 	}
 	return p
 }
@@ -416,7 +419,10 @@ func (p *Panel) Middleware(mw ...Middleware) *Panel {
 
 func (p *Panel) Clusters(clusters ...Cluster) *Panel {
 	p.assertMutable()
-	p.clusters = append(p.clusters, clusters...)
+	for _, cluster := range clusters {
+		cluster.Slug = strings.Trim(cluster.Slug, "/")
+		p.clusters = append(p.clusters, cluster)
+	}
 	return p
 }
 
@@ -484,10 +490,11 @@ func (p *Panel) RenderHook(slot string, fn RenderHookFunc) *Panel {
 // Boot runs all plugin Register hooks, validates slug uniqueness, ensures default
 // HMAC ContextSigner, freezes Panel permanently, and invokes plugin Boot hooks.
 func (p *Panel) Boot() error {
-	if p.booted.Load() {
-		return nil
-	}
+	p.bootOnce.Do(func() { p.bootErr = p.boot() })
+	return p.bootErr
+}
 
+func (p *Panel) boot() error {
 	for _, plugin := range p.plugins {
 		if err := plugin.Register(p); err != nil {
 			return fmt.Errorf("filago: plugin %q register failed: %w", plugin.ID(), err)
@@ -498,45 +505,20 @@ func (p *Panel) Boot() error {
 		secret := []byte(strings.TrimSpace(os.Getenv("FILAGO_SIGNING_KEY")))
 		if len(secret) == 0 {
 			secret = make([]byte, 32)
-			if _, err := rand.Read(secret); err != nil {
-				return fmt.Errorf("filago: generate default signing key: %w", err)
-			}
+			_, _ = rand.Read(secret) // It never returns an error.
 		}
 		p.signer = security.MustHMACSigner(secret)
 	}
 
-	for _, c := range p.clusters {
-		slug := strings.Trim(c.Slug, "/")
-		p.clusterMap[slug] = c
+	if err := p.indexSlugs(); err != nil {
+		return err
 	}
-
-	for _, res := range p.resources {
-		slug := strings.Trim(res.Slug(), "/")
-		if _, exists := p.resourceMap[slug]; exists {
-			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
-		}
-		p.resourceMap[slug] = res
+	authOn := p.loginOn || p.registrationOn || p.passwordResetOn || p.emailVerificationOn || p.profileOn || p.mfaOn
+	if authOn && p.authProvider == nil {
+		return fmt.Errorf("%w for its sign-in and profile pages", ErrAuthProviderRequired)
 	}
-
-	for _, page := range p.pages {
-		slug := strings.Trim(page.Slug(), "/")
-		if _, exists := p.pageMap[slug]; exists {
-			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
-		}
-		p.pageMap[slug] = page
-	}
-
-	for _, c := range p.clusters {
-		slug := strings.Trim(c.Slug, "/")
-		if slug == "" {
-			continue
-		}
-		if _, exists := p.resourceMap[slug]; exists {
-			return fmt.Errorf("%w: cluster %s conflicts with a resource", ErrDuplicateSlug, slug)
-		}
-		if _, exists := p.pageMap[slug]; exists {
-			return fmt.Errorf("%w: cluster %s conflicts with a page", ErrDuplicateSlug, slug)
-		}
+	if store, ok := p.authProvider.(interface{ hasMFAStore() bool }); ok && p.mfaOn && !store.hasMFAStore() {
+		return ErrMFAStoreRequired
 	}
 
 	p.booted.Store(true)
@@ -547,5 +529,63 @@ func (p *Panel) Boot() error {
 		}
 	}
 
+	return nil
+}
+
+// indexSlugs fills the maps that find clusters, resources, and pages by slug, and checks that
+// their URLs do not conflict.
+func (p *Panel) indexSlugs() error {
+	urls := make(map[string]struct{})
+	claimURL := func(cluster, slug string) error {
+		url := joinURL("", cluster, slug)
+		if _, exists := urls[url]; exists {
+			return fmt.Errorf("%w: %s", ErrDuplicateSlug, strings.TrimPrefix(url, "/"))
+		}
+		urls[url] = struct{}{}
+		return nil
+	}
+
+	for _, cluster := range p.clusters {
+		if cluster.Slug == "" {
+			return fmt.Errorf("filago: cluster %q has no slug", cluster.Title)
+		}
+		if err := claimURL("", cluster.Slug); err != nil {
+			return err
+		}
+		p.clusterMap[cluster.Slug] = cluster
+	}
+	for _, page := range p.pages {
+		slug := pageSlug(page)
+		if _, exists := p.pageMap[slug]; exists {
+			return fmt.Errorf("%w: %s", ErrDuplicateSlug, slug)
+		}
+		if err := claimURL(pageCluster(page), slug); err != nil {
+			return err
+		}
+		p.pageMap[slug] = page
+	}
+	for _, res := range p.resources {
+		if _, exists := p.resourceMap[res.Slug()]; exists {
+			return fmt.Errorf("%w: %s", ErrDuplicateSlug, res.Slug())
+		}
+		if res.ParentSlug() == "" {
+			if err := claimURL(res.Cluster(), res.Slug()); err != nil {
+				return err
+			}
+		}
+		p.resourceMap[res.Slug()] = res
+	}
+	for _, res := range p.resources {
+		if res.ParentSlug() == "" {
+			continue
+		}
+		parent, ok := p.resourceMap[res.ParentSlug()]
+		if !ok {
+			return fmt.Errorf("filago: resource %s has the parent %s, which the panel does not have", res.Slug(), res.ParentSlug())
+		}
+		if parent.ParentSlug() != "" {
+			return fmt.Errorf("filago: resource %s cannot be nested in %s, which is a nested resource", res.Slug(), parent.Slug())
+		}
+	}
 	return nil
 }

@@ -1,6 +1,8 @@
 package filago
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -41,9 +43,7 @@ func (t *MapTranslator) Add(locale string, messages map[string]string) *MapTrans
 	if t.locales[norm] == nil {
 		t.locales[norm] = make(map[string]string, len(messages))
 	}
-	for k, v := range messages {
-		t.locales[norm][k] = v
-	}
+	maps.Copy(t.locales[norm], messages)
 	return t
 }
 
@@ -65,24 +65,16 @@ func (t *MapTranslator) Catalog(locale string) map[string]string {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	out := make(map[string]string)
-	for _, cand := range localeFallbackChain(locale) {
-		if m, ok := t.locales[cand]; ok {
-			for k, v := range m {
-				if _, exists := out[k]; !exists {
-					out[k] = v
-				}
-			}
-		}
+	for _, candidate := range slices.Backward(localeFallbackChain(locale)) {
+		maps.Copy(out, t.locales[candidate])
 	}
 	return out
 }
 
 func (t *MapTranslator) lookupLocked(locale, key string) (string, bool) {
-	for _, cand := range localeFallbackChain(locale) {
-		if m, ok := t.locales[cand]; ok {
-			if val, found := m[key]; found {
-				return val, true
-			}
+	for _, candidate := range localeFallbackChain(locale) {
+		if text, ok := t.locales[candidate][key]; ok {
+			return text, true
 		}
 	}
 	return "", false
@@ -92,74 +84,84 @@ func normalizeLocale(locale string) string {
 	return strings.ToLower(strings.TrimSpace(strings.ReplaceAll(locale, "_", "-")))
 }
 
+// localeFallbackChain returns the locales to look for a text in, for example "de-AT", "de",
+// and "en".
 func localeFallbackChain(locale string) []string {
 	norm := normalizeLocale(locale)
-	chain := make([]string, 0, 3)
-	if norm != "" {
-		chain = append(chain, norm)
-		if idx := strings.IndexByte(norm, '-'); idx > 0 {
-			chain = append(chain, norm[:idx])
-		}
-	}
-	if norm != "en" && !strings.HasPrefix(norm, "en-") {
-		chain = append(chain, "en")
-	}
-	return chain
+	language, _, _ := strings.Cut(norm, "-")
+	return slices.Compact([]string{norm, language, "en"})
 }
 
 func defaultEnglishMessages() map[string]string {
-	return map[string]string{
-		// Validation messages
-		"validation.required":       "The :attribute field is required.",
-		"validation.min.string":     "The :attribute field must be at least :min characters.",
-		"validation.min.array":      "The :attribute field must have at least :min items.",
-		"validation.min.numeric":    "The :attribute field must be at least :min.",
-		"validation.max.string":     "The :attribute field must not exceed :max characters.",
-		"validation.max.array":      "The :attribute field must not have more than :max items.",
-		"validation.max.numeric":    "The :attribute field must not exceed :max.",
-		"validation.email":          "The :attribute field must be a valid email address.",
-		"validation.url":            "The :attribute field must be a valid URL.",
-		"validation.numeric":        "The :attribute field must be a number.",
-		"validation.regex":          "The :attribute field format is invalid.",
-		"validation.in":             "The selected :attribute is invalid.",
-		"validation.not_in":         "The selected :attribute is invalid.",
-		"validation.confirmed":      "The :attribute confirmation does not match.",
-		"validation.unique":         "The :attribute has already been taken.",
-		"validation.exists":         "The selected :attribute is invalid.",
-		"validation.date":           "The :attribute field must be a valid date.",
-		"validation.disabled_date":  "The selected :attribute date is unavailable.",
-		"validation.upload_invalid": "The :attribute field contains an invalid or unauthorized file reference.",
+	messages := englishInterfaceTexts()
+	maps.Copy(messages, map[string]string{
+		// The rules in the schema package have the other validation messages.
+		"validation.invalid":      "The :attribute value is not valid.",
+		"validation.out_of_range": "The :attribute value is out of range.",
+		"validation.integer":      "The :attribute field must be a whole number.",
 
-		// Common UI chrome strings consumed by @filago/react
-		"ui.search":                  "Search",
-		"ui.search_placeholder":      "Search…",
-		"ui.filters":                 "Filters",
-		"ui.apply_filters":           "Apply filters",
-		"ui.reset_filters":           "Reset",
-		"ui.columns":                 "Columns",
-		"ui.no_records":              "No records found",
-		"ui.previous":                "Previous",
-		"ui.next":                    "Next",
-		"ui.cancel":                  "Cancel",
-		"ui.submit":                  "Submit",
-		"ui.submitting":              "Submitting…",
-		"ui.confirm":                 "Confirm",
-		"ui.close":                   "Close",
-		"ui.save":                    "Save changes",
-		"ui.create":                  "Create",
-		"ui.create_another":          "Create & create another",
-		"ui.delete":                  "Delete",
-		"ui.edit":                    "Edit",
-		"ui.view":                    "View",
-		"ui.profile":                 "Profile",
-		"ui.sign_out":                "Sign out",
-		"ui.notifications":           "Notifications",
-		"ui.mark_all_read":           "Mark all as read",
-		"ui.clear_all":               "Clear all",
-		"ui.unsaved_changes_confirm": "You have unsaved changes. Are you sure you want to leave this page?",
-		"ui.select_option":           "Select an option",
-		"ui.loading":                 "Loading…",
+		// Sign-in, registration, and profile messages
+		"auth.failed":                    "These credentials do not match our records.",
+		"auth.throttled":                 "Too many attempts. Please try again in :seconds seconds.",
+		"auth.password_wrong":            "The provided password does not match our records.",
+		"auth.password_min":              "Password must be at least :min characters.",
+		"auth.password_max":              "Password is too long.",
+		"auth.password_confirmation":     "Password confirmation does not match.",
+		"auth.token_invalid":             "This password reset token is invalid or expired.",
+		"auth.code_invalid":              "The verification code is not valid.",
+		"auth.setup_expired":             "The setup has expired. Start the setup again.",
+		"auth.email_required":            "Email is required.",
+		"auth.password_required":         "Password is required.",
+		"auth.name_required":             "Name is required.",
+		"auth.email_invalid":             "A valid email address is required.",
+		"auth.registration_failed":       "Unable to complete registration. Please verify your details and try again.",
+		"auth.email_not_verified":        "Your email address is not verified.",
+		"auth.mfa_verification_required": "Two-factor verification is required.",
+		"auth.mfa_already_enabled":       "Two-factor authentication is already on. Turn it off first.",
+		"auth.code_required":             "Verification code is required.",
+		"auth.profile_failed":            "Unable to update profile.",
+		"auth.password_failed":           "Unable to update password.",
+		"auth.current_password_required": "Current password is required.",
+
+		// Messages from the server
+		"messages.reset_link_sent":   "If an account exists for that email, a password reset link has been sent.",
+		"messages.password_reset":    "Password has been reset",
+		"messages.verification_sent": "Verification email sent",
+		"messages.email_verified":    "Email verified",
+		"messages.profile_updated":   "Profile updated",
+		"messages.password_updated":  "Password updated",
+		"messages.saved":             "Saved successfully",
+		"messages.created":           "Created successfully",
+		"messages.changes_saved":     "Saved changes",
+		"messages.deleted":           "Deleted successfully",
+		"messages.tenant_created":    "Workspace created",
+		"messages.tenant_saved":      "Workspace settings saved",
+	})
+	return messages
+}
+
+// englishMessages holds the text of every message that Filago itself sends.
+var englishMessages = defaultEnglishMessages()
+
+// message returns the built-in message for key in the locale of the panel. It is safe to
+// call on a nil Panel.
+func (p *Panel) message(key string, params map[string]any) string {
+	return p.translate(key, englishMessages[key], params)
+}
+
+// recordMessage returns the message for key with the name of a record, for example
+// "Edit Order". The label is English text.
+func (p *Panel) recordMessage(key, label string) string {
+	return p.message(key, map[string]any{"label": p.text(label)})
+}
+
+// text returns an English label in the language of the panel. The label is the key, as with
+// schema.EvalContext.Text. It is safe to call on a nil Panel.
+func (p *Panel) text(label string) string {
+	if label == "" {
+		return ""
 	}
+	return p.translate(label, label, nil)
 }
 
 func (p *Panel) translate(key, fallback string, params map[string]any) string {
@@ -180,22 +182,16 @@ func (p *Panel) translateFunc() schema.TranslateFunc {
 	}
 }
 
+// uiTranslations returns the texts that the client shows, by their keys without "ui.".
 func (p *Panel) uiTranslations() map[string]string {
 	if p == nil || p.translator == nil {
 		return nil
 	}
-	cat := p.translator.Catalog(p.locale)
-	if len(cat) == 0 {
-		return nil
-	}
-	out := make(map[string]string)
-	for k, v := range cat {
-		if strings.HasPrefix(k, "ui.") {
-			out[strings.TrimPrefix(k, "ui.")] = v
+	texts := make(map[string]string)
+	for key, text := range p.translator.Catalog(p.locale) {
+		if name, ok := strings.CutPrefix(key, "ui."); ok {
+			texts[name] = text
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return texts
 }

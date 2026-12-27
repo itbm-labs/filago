@@ -24,7 +24,6 @@ func TestActionTokenRecordScopeCannotBeReplayedAcrossRecords(t *testing.T) {
 
 	panel := filago.NewPanel("admin").
 		SetPath("/admin").
-		Login().
 		UserResolver(func(r *web.Request) (filago.PanelUser, bool) {
 			return testUser{ID: "usr_7", Name: "Alex", Allow: true, CanEdit: true}, true
 		}).

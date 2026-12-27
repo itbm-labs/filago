@@ -1,11 +1,15 @@
 package filago
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/filago/action"
+	"github.com/itbm-labs/filago/data"
 	"github.com/itbm-labs/filago/internal/naming"
 	"github.com/itbm-labs/filago/notify"
 	"github.com/itbm-labs/filago/wire"
@@ -25,11 +29,56 @@ func validationErrorResponse(errs map[string][]string) *web.Response {
 	}).WithStatus(http.StatusUnprocessableEntity)
 }
 
-// flashSuccess sends a success flash notification when p has a broadcaster. It is
-// safe to call on a nil Panel.
-func (p *Panel) flashSuccess(r *web.Request, title string) {
+var (
+	// errForbidden indicates that the user or the token has no access.
+	errForbidden = errors.New("filago: forbidden")
+	// errPageNotFound indicates that the panel has no such page, resource, or table feature.
+	errPageNotFound = errors.New("filago: not found")
+)
+
+// failureResponse returns the response for an error from application code or from storage.
+// A value that a model field cannot hold becomes a validation error of that field. The user
+// sees the text of any other error only when web.Errorf made it with a 4xx status. All other
+// errors are reported to the log.
+func failureResponse(r *web.Request, err error) *web.Response {
+	if errs := fieldValueErrors(r.Context(), err); errs != nil {
+		return validationErrorResponse(errs)
+	}
+	switch {
+	case errors.Is(err, action.ErrActionUnauthorized), errors.Is(err, errForbidden):
+		return web.Abort(http.StatusForbidden)
+	case errors.Is(err, action.ErrActionNotFound), errors.Is(err, errPageNotFound), errors.Is(err, data.ErrNotFound):
+		return web.Abort(http.StatusNotFound)
+	}
+	return web.Fail(err)
+}
+
+// fieldValueErrors returns the validation error for a *data.FieldValueError in the chain
+// of err, or nil.
+func fieldValueErrors(ctx context.Context, err error) map[string][]string {
+	valueErr, ok := errors.AsType[*data.FieldValueError](err)
+	if !ok {
+		return nil
+	}
+	key := "validation.invalid"
+	switch {
+	case errors.Is(valueErr, data.ErrNumberOutOfRange):
+		key = "validation.out_of_range"
+	case errors.Is(valueErr, data.ErrNotWholeNumber):
+		key = "validation.integer"
+	}
+	attribute := strings.ToLower(naming.HumanizePath(valueErr.Path))
+	panel, _ := CurrentPanel(ctx)
+	return map[string][]string{
+		valueErr.Path: {panel.message(key, map[string]any{"attribute": attribute})},
+	}
+}
+
+// flashSuccess sends the message for key as a success notification when p has a
+// broadcaster. It is safe to call on a nil Panel.
+func (p *Panel) flashSuccess(r *web.Request, key string) {
 	if p != nil && p.broadcaster != nil {
-		p.broadcaster.SendFlash(r, notify.Success(title).Build())
+		p.broadcaster.SendFlash(r, notify.Success(p.message(key, nil)).Build())
 	}
 }
 
@@ -39,17 +88,6 @@ func (p *Panel) applyMiddleware(handler func(*web.Request) *web.Response) web.Ha
 		handler = p.middleware[i](handler)
 	}
 	return handler
-}
-
-// mountFramesForOperation splits a chained operation such as "edit.createOption"
-// into the action stack that it names.
-func mountFramesForOperation(op, recordKey string) []wire.MountFrame {
-	parts := strings.Split(op, ".")
-	frames := make([]wire.MountFrame, 0, len(parts))
-	for _, part := range parts {
-		frames = append(frames, wire.MountFrame{Action: part, RecordKey: recordKey})
-	}
-	return frames
 }
 
 // pathWithin reports whether path is base or a path below it.
