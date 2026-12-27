@@ -103,12 +103,13 @@ func TestTableExecuteQueryBuilderSummariesAndSession(t *testing.T) {
 				},
 			},
 		},
-		GroupBy: "status",
-	}, true)
+		GroupBy:      "status",
+		ExplicitKeys: map[string]bool{"filters": true, "group_by": true},
+	})
 
 	reloaded := table.MergeSessionPreferences(bp, store, "usr_1", table.RequestParams{
 		TenantID: "org_1",
-	}, false)
+	})
 	if reloaded.GroupBy != "status" || len(reloaded.Filters) != 1 {
 		t.Fatalf("expected persisted session preferences, got %+v", reloaded)
 	}
@@ -142,7 +143,7 @@ func TestInlineCellMutationRollbackAndAuthorization(t *testing.T) {
 	)
 
 	// Non-editable column rejected with 403.
-	res := table.MutateCell(ctx, bp, repo, "org_1", wire.TableCellMutationRequest{
+	res := table.MutateCell(schema.NewEvalContext(ctx), bp, repo, "org_1", wire.TableCellMutationRequest{
 		WireVersion: wire.Version,
 		RecordKey:   "ord_103",
 		Column:      "number",
@@ -153,7 +154,7 @@ func TestInlineCellMutationRollbackAndAuthorization(t *testing.T) {
 	}
 
 	// Policy denial returns 403 with PreviousCell for rollback.
-	res = table.MutateCell(ctx, bp, repo, "org_1", wire.TableCellMutationRequest{
+	res = table.MutateCell(schema.NewEvalContext(ctx), bp, repo, "org_1", wire.TableCellMutationRequest{
 		WireVersion: wire.Version,
 		RecordKey:   "ord_103",
 		Column:      "status",
@@ -164,7 +165,7 @@ func TestInlineCellMutationRollbackAndAuthorization(t *testing.T) {
 	}
 
 	// Validation failure returns 422 with authoritative PreviousCell rollback metadata.
-	res = table.MutateCell(ctx, bp, repo, "org_1", wire.TableCellMutationRequest{
+	res = table.MutateCell(schema.NewEvalContext(ctx), bp, repo, "org_1", wire.TableCellMutationRequest{
 		WireVersion: wire.Version,
 		RecordKey:   "ord_101",
 		Column:      "status",
@@ -175,7 +176,7 @@ func TestInlineCellMutationRollbackAndAuthorization(t *testing.T) {
 	}
 
 	// Valid inline mutation updates repo and returns 200 with updated cell metadata.
-	res = table.MutateCell(ctx, bp, repo, "org_1", wire.TableCellMutationRequest{
+	res = table.MutateCell(schema.NewEvalContext(ctx), bp, repo, "org_1", wire.TableCellMutationRequest{
 		WireVersion: wire.Version,
 		RecordKey:   "ord_103",
 		Column:      "status",
@@ -366,7 +367,7 @@ func TestSelectiveSessionMergingAndReset(t *testing.T) {
 			"per_page":       true,
 			"hidden_columns": true,
 		},
-	}, true)
+	})
 	if first.Search != "INV-10" || first.PerPage != 50 {
 		t.Fatalf("unexpected initial params: %+v", first)
 	}
@@ -376,7 +377,7 @@ func TestSelectiveSessionMergingAndReset(t *testing.T) {
 		TenantID:     "org_1",
 		Page:         2,
 		ExplicitKeys: map[string]bool{"page": true},
-	}, true)
+	})
 	if pageTwo.Page != 2 ||
 		pageTwo.Tab != "unpaid" ||
 		pageTwo.Search != "INV-10" ||
@@ -395,7 +396,7 @@ func TestSelectiveSessionMergingAndReset(t *testing.T) {
 		SortColumn:    "number",
 		SortDirection: "asc",
 		ExplicitKeys:  map[string]bool{"sort": true, "dir": true},
-	}, true)
+	})
 	if resorted.SortColumn != "number" || resorted.SortDirection != "asc" || resorted.Search != "INV-10" || resorted.Filters["status"] != "pending" {
 		t.Fatalf("selective sort update failed: %+v", resorted)
 	}
@@ -405,7 +406,7 @@ func TestSelectiveSessionMergingAndReset(t *testing.T) {
 		TenantID:     "org_1",
 		Search:       "",
 		ExplicitKeys: map[string]bool{"search": true},
-	}, true)
+	})
 	if clearedSearch.Search != "" || clearedSearch.SortColumn != "number" || clearedSearch.Filters["status"] != "pending" {
 		t.Fatalf("selective search clear failed: %+v", clearedSearch)
 	}
@@ -414,10 +415,10 @@ func TestSelectiveSessionMergingAndReset(t *testing.T) {
 	_ = table.MergeSessionPreferences(bp, store, "usr_42", table.RequestParams{
 		TenantID:     "org_1",
 		ResetSession: true,
-	}, true)
+	})
 	afterReset := table.MergeSessionPreferences(bp, store, "usr_42", table.RequestParams{
 		TenantID: "org_1",
-	}, false)
+	})
 	if afterReset.Tab != "" || afterReset.Search != "" || afterReset.SortColumn != "" || len(afterReset.Filters) != 0 || afterReset.PerPage != 0 || len(afterReset.HiddenColumns) != 0 {
 		t.Fatalf("expected cleared preferences after ResetSession, got %+v", afterReset)
 	}

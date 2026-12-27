@@ -1,9 +1,8 @@
 package table
 
 import (
-	"fmt"
-
 	"github.com/itbm-labs/filago/internal/convert"
+	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
 
@@ -76,7 +75,7 @@ func (s *Summarizer) format(aggregates map[string]any) string {
 		if s.rangeFmt != nil {
 			return s.rangeFmt(minVal, maxVal)
 		}
-		return fmt.Sprintf("%v – %v", minVal, maxVal)
+		return convert.Display(minVal) + " – " + convert.Display(maxVal)
 	}
 	val := aggregates[s.key]
 	if val == nil {
@@ -85,36 +84,20 @@ func (s *Summarizer) format(aggregates map[string]any) string {
 	if s.formatFn != nil {
 		return s.formatFn(val)
 	}
-	return fmt.Sprint(val)
+	return convert.Display(val)
 }
 
-func formatSummaries(bp *Blueprint, raw map[string]map[string]any) map[string][]wire.SummaryItem {
-	if len(raw) == 0 || bp == nil {
+func formatSummaries(ec *schema.EvalContext, bp *Blueprint, raw map[string]map[string]any) map[string][]wire.SummaryItem {
+	if len(raw) == 0 {
 		return nil
 	}
 	out := make(map[string][]wire.SummaryItem)
-	bp.walkColumns(func(col *Column) {
-		if len(col.summaries) == 0 {
-			return
-		}
-		colData := raw[col.key]
-		if colData == nil {
-			return
-		}
+	for col := range bp.allColumns() {
 		for _, s := range col.summaries {
-			formatted := s.format(colData)
-			if formatted == "" {
-				continue
+			if formatted := s.format(raw[col.key]); formatted != "" {
+				out[col.key] = append(out[col.key], wire.SummaryItem{Key: s.key, Label: ec.Text(s.label), Formatted: formatted})
 			}
-			out[col.key] = append(out[col.key], wire.SummaryItem{
-				Key:       s.key,
-				Label:     s.label,
-				Formatted: formatted,
-			})
 		}
-	})
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }

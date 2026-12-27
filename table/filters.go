@@ -2,13 +2,18 @@ package table
 
 import (
 	"cmp"
-	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/itbm-labs/filago/data"
+	"github.com/itbm-labs/filago/internal/convert"
 	"github.com/itbm-labs/filago/internal/naming"
+	"github.com/itbm-labs/filago/internal/optional"
+	"github.com/itbm-labs/filago/internal/report"
 	"github.com/itbm-labs/filago/schema"
 	"github.com/itbm-labs/filago/wire"
 )
@@ -24,68 +29,34 @@ type QueryBuilderRule struct {
 
 // TextConstraint creates a typed text QueryBuilderRule supporting string matching and null checks.
 func TextConstraint(col, label string) QueryBuilderRule {
-	if label == "" {
-		label = naming.HumanizePath(col)
-	}
-	return QueryBuilderRule{
-		Column:    col,
-		Label:     label,
-		Kind:      "text",
-		Operators: []string{"eq", "neq", "contains", "not_contains", "starts_with", "ends_with", "null", "not_null"},
-	}
+	return newConstraint(col, label, "text", "eq", "neq", "contains", "not_contains", "starts_with", "ends_with", "null", "not_null")
 }
 
 // NumberConstraint creates a typed numeric QueryBuilderRule supporting comparisons, range, and null checks.
 func NumberConstraint(col, label string) QueryBuilderRule {
-	if label == "" {
-		label = naming.HumanizePath(col)
-	}
-	return QueryBuilderRule{
-		Column:    col,
-		Label:     label,
-		Kind:      "number",
-		Operators: []string{"eq", "neq", "gt", "gte", "lt", "lte", "between", "null", "not_null"},
-	}
+	return newConstraint(col, label, "number", "eq", "neq", "gt", "gte", "lt", "lte", "between", "null", "not_null")
 }
 
 // BooleanConstraint creates a typed boolean QueryBuilderRule supporting is_true, is_false, equality, and null checks.
 func BooleanConstraint(col, label string) QueryBuilderRule {
-	if label == "" {
-		label = naming.HumanizePath(col)
-	}
-	return QueryBuilderRule{
-		Column:    col,
-		Label:     label,
-		Kind:      "boolean",
-		Operators: []string{"is_true", "is_false", "eq", "neq", "null", "not_null"},
-	}
+	return newConstraint(col, label, "boolean", "is_true", "is_false", "eq", "neq", "null", "not_null")
 }
 
 // DateConstraint creates a typed date QueryBuilderRule supporting date comparisons, ranges, and null checks.
 func DateConstraint(col, label string) QueryBuilderRule {
-	if label == "" {
-		label = naming.HumanizePath(col)
-	}
-	return QueryBuilderRule{
-		Column:    col,
-		Label:     label,
-		Kind:      "date",
-		Operators: []string{"date_eq", "date_gt", "date_lt", "eq", "neq", "gt", "gte", "lt", "lte", "between", "null", "not_null"},
-	}
+	return newConstraint(col, label, "date",
+		"date_eq", "date_gt", "date_lt", "eq", "neq", "gt", "gte", "lt", "lte", "between", "null", "not_null")
 }
 
 // SelectConstraint creates a typed select QueryBuilderRule supporting single/multi option matching and null checks.
 func SelectConstraint(col, label string, opts ...wire.SelectOption) QueryBuilderRule {
-	if label == "" {
-		label = naming.HumanizePath(col)
-	}
-	return QueryBuilderRule{
-		Column:    col,
-		Label:     label,
-		Kind:      "select",
-		Operators: []string{"eq", "neq", "in", "not_in", "null", "not_null"},
-		Options:   append([]wire.SelectOption(nil), opts...),
-	}
+	rule := newConstraint(col, label, "select", "eq", "neq", "in", "not_in", "null", "not_null")
+	rule.Options = slices.Clone(opts)
+	return rule
+}
+
+func newConstraint(col, label, kind string, operators ...string) QueryBuilderRule {
+	return QueryBuilderRule{Column: col, Label: cmp.Or(label, naming.HumanizePath(col)), Kind: kind, Operators: operators}
 }
 
 // Filter defines an immutable server-validated table filter (Toggle, Select, Ternary, Trashed, Form, or QueryBuilder).
@@ -98,8 +69,6 @@ type Filter struct {
 	searchable    bool
 	nullable      bool
 	placeholder   string
-	trueLabel     string
-	falseLabel    string
 	defaultVal    any
 	hasDefault    bool
 	indicateFn    func(val any) string
@@ -108,7 +77,7 @@ type Filter struct {
 	qbRuleList    []QueryBuilderRule
 	compileFn     func(value any) ([]data.FilterClause, string)
 	formBP        *schema.Blueprint
-	formCompileFn func(state map[string]any) ([]data.FilterClause, []wire.FilterIndicator)
+	formCompileFn func(ec *schema.EvalContext, state map[string]any) ([]data.FilterClause, []wire.FilterIndicator)
 }
 
 // Key returns the filter identifier.
@@ -119,10 +88,7 @@ func (f *Filter) Kind() string { return f.kind }
 
 // DefaultValue returns the configured default value, if any.
 func (f *Filter) DefaultValue() (any, bool) {
-	if f == nil || !f.hasDefault {
-		return nil, false
-	}
-	return f.defaultVal, true
+	return f.defaultVal, f.hasDefault
 }
 
 // NewFilter creates a boolean toggle filter targeting a server-side clause.
@@ -136,7 +102,7 @@ func NewFilter(key string, compile func(active bool) []data.FilterClause) *Filte
 		compileFn: func(value any) ([]data.FilterClause, string) {
 			active, ok := value.(bool)
 			if !ok {
-				active = fmt.Sprint(value) == "true" || fmt.Sprint(value) == "1"
+				active = convert.Display(value) == "true" || convert.Display(value) == "1"
 			}
 			if !active {
 				return nil, ""
@@ -154,7 +120,7 @@ func SelectFilter(key string, opts ...wire.SelectOption) *Filter {
 		kind:    "select",
 		label:   naming.HumanizePath(key),
 		column:  key,
-		options: append([]wire.SelectOption(nil), opts...),
+		options: slices.Clone(opts),
 	}
 }
 
@@ -166,8 +132,6 @@ func TernaryFilter(key string) *Filter {
 		label:       naming.HumanizePath(key),
 		column:      key,
 		placeholder: "All",
-		trueLabel:   "Yes",
-		falseLabel:  "No",
 		options: []wire.SelectOption{
 			{Value: "", Label: "All"},
 			{Value: "true", Label: "Yes"},
@@ -197,62 +161,49 @@ func FormFilter(
 	bp *schema.Blueprint,
 	compile func(state map[string]any) ([]data.FilterClause, []wire.FilterIndicator),
 ) *Filter {
-	return &Filter{
-		key:           key,
-		kind:          "form",
-		label:         naming.HumanizePath(key),
-		column:        key,
-		formBP:        bp,
-		formCompileFn: compile,
+	f := &Filter{
+		key:    key,
+		kind:   "form",
+		label:  naming.HumanizePath(key),
+		column: key,
+		formBP: bp,
 	}
+	if compile != nil {
+		f.formCompileFn = func(_ *schema.EvalContext, state map[string]any) ([]data.FilterClause, []wire.FilterIndicator) {
+			return compile(state)
+		}
+	}
+	return f
 }
 
 // DateRangeFilter creates a FormFilter with "from" and "until" DatePicker fields targeting column.
 func DateRangeFilter(key, column string) *Filter {
-	if column == "" {
-		column = key
-	}
-	bp := schema.NewBlueprint(
+	f := FormFilter(key, schema.NewBlueprint(
 		schema.DatePicker("from").Label("From"),
 		schema.DatePicker("until").Label("Until"),
-	)
-	var f *Filter
-	f = FormFilter(key, bp, func(state map[string]any) ([]data.FilterClause, []wire.FilterIndicator) {
-		col := f.column
-		if col == "" {
-			col = column
-		}
+	), nil)
+	f.column = cmp.Or(column, key)
+	f.formCompileFn = func(ec *schema.EvalContext, state map[string]any) ([]data.FilterClause, []wire.FilterIndicator) {
 		var clauses []data.FilterClause
 		var indicators []wire.FilterIndicator
-		if rawFrom, ok := state["from"]; ok && rawFrom != nil {
-			val, display := normalizeDateBound(rawFrom)
-			if display != "" {
-				clauses = append(clauses, data.FilterClause{
-					Key:      col,
-					Operator: "gte",
-					Value:    val,
-				})
-				indicators = append(indicators, wire.FilterIndicator{
-					Filter:    f.key,
-					Label:     fmt.Sprintf("%s from %s", f.label, display),
-					RemoveKey: f.key + ".from",
-				})
+		add := func(field, text string, clause func(bound any) data.FilterClause) {
+			bound, date := normalizeDateBound(state[field])
+			if date == "" {
+				return
 			}
+			clauses = append(clauses, clause(bound))
+			indicators = append(indicators, wire.FilterIndicator{
+				Filter:    f.key,
+				Label:     ec.Text(text, map[string]any{"filter": ec.Text(f.label), "date": date}),
+				RemoveKey: f.key + "." + field,
+			})
 		}
-		if rawUntil, ok := state["until"]; ok && rawUntil != nil {
-			val, display := normalizeDateBound(rawUntil)
-			if display != "" {
-				clauses = append(clauses, untilClause(col, val))
-				indicators = append(indicators, wire.FilterIndicator{
-					Filter:    f.key,
-					Label:     fmt.Sprintf("%s until %s", f.label, display),
-					RemoveKey: f.key + ".until",
-				})
-			}
-		}
+		add("from", ":filter from :date", func(from any) data.FilterClause {
+			return data.FilterClause{Key: f.column, Operator: "gte", Value: from}
+		})
+		add("until", ":filter until :date", func(until any) data.FilterClause { return untilClause(f.column, until) })
 		return clauses, indicators
-	})
-	f.column = column
+	}
 	return f
 }
 
@@ -273,17 +224,14 @@ func normalizeDateBound(raw any) (any, string) {
 		if t.IsZero() {
 			return nil, ""
 		}
-		return t, t.Format("2006-01-02")
+		return t, t.Format(time.DateOnly)
 	case *time.Time:
-		if t == nil || t.IsZero() {
+		if t == nil {
 			return nil, ""
 		}
-		return *t, t.Format("2006-01-02")
+		return normalizeDateBound(*t)
 	default:
-		s := strings.TrimSpace(fmt.Sprint(raw))
-		if s == "" {
-			return nil, ""
-		}
+		s := strings.TrimSpace(convert.Display(raw))
 		return s, s
 	}
 }
@@ -293,20 +241,13 @@ func QueryBuilderFilter(key string, rules ...QueryBuilderRule) *Filter {
 	ruleMap := make(map[string]QueryBuilderRule, len(rules))
 	ruleList := make([]QueryBuilderRule, 0, len(rules))
 	for _, r := range rules {
-		if r.Label == "" {
-			r.Label = naming.HumanizePath(r.Column)
-		}
-		if r.Kind == "" {
-			r.Kind = "text"
-		}
+		r.Label = cmp.Or(r.Label, naming.HumanizePath(r.Column))
+		r.Kind = cmp.Or(r.Kind, "text")
+		r.Operators = slices.Clone(r.Operators)
 		if len(r.Operators) == 0 {
 			r.Operators = []string{"eq", "neq", "contains", "gt", "gte", "lt", "lte", "in", "null", "not_null"}
-		} else {
-			r.Operators = append([]string(nil), r.Operators...)
 		}
-		if len(r.Options) > 0 {
-			r.Options = append([]wire.SelectOption(nil), r.Options...)
-		}
+		r.Options = slices.Clone(r.Options)
 		ruleMap[r.Column] = r
 		ruleList = append(ruleList, r)
 	}
@@ -330,10 +271,7 @@ func (f *Filter) Column(col string) *Filter {
 }
 
 func (f *Filter) Multiple(v ...bool) *Filter {
-	f.multiple = true
-	if len(v) > 0 {
-		f.multiple = v[0]
-	}
+	f.multiple = optional.Bool(v)
 	return f
 }
 
@@ -353,40 +291,25 @@ func (f *Filter) IndicateUsing(fn func(val any) string) *Filter {
 
 // Searchable enables searchable option filtering on SelectFilter UIs.
 func (f *Filter) Searchable(v ...bool) *Filter {
-	f.searchable = true
-	if len(v) > 0 {
-		f.searchable = v[0]
-	}
+	f.searchable = optional.Bool(v)
 	return f
 }
 
 // TrueLabel customizes the "true" option and indicator label on a TernaryFilter.
-func (f *Filter) TrueLabel(label string) *Filter {
-	f.trueLabel = label
-	for i := range f.options {
-		if f.options[i].Value == "true" {
-			f.options[i].Label = label
-		}
-	}
-	return f
-}
+func (f *Filter) TrueLabel(label string) *Filter { return f.labelOption("true", label) }
 
 // FalseLabel customizes the "false" option and indicator label on a TernaryFilter.
-func (f *Filter) FalseLabel(label string) *Filter {
-	f.falseLabel = label
-	for i := range f.options {
-		if f.options[i].Value == "false" {
-			f.options[i].Label = label
-		}
-	}
-	return f
-}
+func (f *Filter) FalseLabel(label string) *Filter { return f.labelOption("false", label) }
 
 // Placeholder sets the placeholder/blank option label for select and ternary filters.
 func (f *Filter) Placeholder(label string) *Filter {
 	f.placeholder = label
+	return f.labelOption("", label)
+}
+
+func (f *Filter) labelOption(value, label string) *Filter {
 	for i := range f.options {
-		if f.options[i].Value == "" {
+		if f.options[i].Value == value {
 			f.options[i].Label = label
 		}
 	}
@@ -396,247 +319,160 @@ func (f *Filter) Placeholder(label string) *Filter {
 // Nullable switches a TernaryFilter from boolean equality to nullability checks
 // ("true" -> "not_null", "false" -> "null").
 func (f *Filter) Nullable(v ...bool) *Filter {
-	f.nullable = true
-	if len(v) > 0 {
-		f.nullable = v[0]
-	}
+	f.nullable = optional.Bool(v)
 	return f
 }
 
-func (f *Filter) singleIndicator(raw any, defaultLabel string) []wire.FilterIndicator {
+// indicate returns the label that shows the active filter, or nothing when the label is empty.
+func (f *Filter) indicate(value any, label string) []wire.FilterIndicator {
 	if f.indicateFn != nil {
-		lbl := f.indicateFn(raw)
-		if lbl == "" {
-			return nil
-		}
-		return []wire.FilterIndicator{{
-			Filter:    f.key,
-			Label:     lbl,
-			RemoveKey: f.key,
-		}}
+		label = f.indicateFn(value)
 	}
-	if defaultLabel == "" {
+	if label == "" {
 		return nil
 	}
-	return []wire.FilterIndicator{{
-		Filter:    f.key,
-		Label:     defaultLabel,
-		RemoveKey: f.key,
-	}}
+	return []wire.FilterIndicator{{Filter: f.key, Label: label, RemoveKey: f.key}}
 }
 
-func (f *Filter) compileAll(raw any) ([]data.FilterClause, []wire.FilterIndicator) {
-	if f.kind == "form" {
-		if f.formCompileFn == nil {
-			return nil, nil
-		}
-		var state map[string]any
-		switch m := raw.(type) {
-		case map[string]any:
-			state = m
-		case map[string]string:
-			state = make(map[string]any, len(m))
-			for k, v := range m {
-				state[k] = v
-			}
-		default:
-			return nil, nil
-		}
-		if len(state) == 0 {
-			return nil, nil
-		}
-		clauses, inds := f.formCompileFn(state)
-		if len(clauses) == 0 {
-			return nil, nil
-		}
-		if f.indicateFn != nil {
-			return clauses, f.singleIndicator(state, "")
-		}
-		outInds := make([]wire.FilterIndicator, 0, len(inds))
-		for _, ind := range inds {
-			if ind.Filter == "" {
-				ind.Filter = f.key
-			}
-			if ind.RemoveKey == "" {
-				ind.RemoveKey = f.key
-			}
-			outInds = append(outInds, ind)
-		}
-		return clauses, outInds
-	}
-
-	if f.compileFn != nil {
-		clauses, indLabel := f.compileFn(raw)
-		if len(clauses) == 0 {
-			return nil, nil
-		}
-		return clauses, f.singleIndicator(raw, indLabel)
-	}
-
+// compileAll returns the query conditions for a filter value and the labels that show it.
+func (f *Filter) compileAll(ec *schema.EvalContext, raw any) ([]data.FilterClause, []wire.FilterIndicator) {
 	switch f.kind {
+	case "form":
+		return f.compileForm(ec, raw)
+	case "toggle":
+		if clauses, label := f.compileFn(raw); len(clauses) > 0 {
+			return clauses, f.indicate(raw, ec.Text(label))
+		}
 	case "select":
-		switch vals := raw.(type) {
-		case []string:
-			if len(vals) == 0 {
-				return nil, nil
-			}
-			return []data.FilterClause{{Key: f.column, Operator: "in", Value: vals}},
-				f.singleIndicator(vals, fmt.Sprintf("%s: %s", f.label, f.formatSelectionLabels(vals)))
-		case []any:
-			if len(vals) == 0 {
-				return nil, nil
-			}
-			strs := make([]string, 0, len(vals))
-			for _, v := range vals {
-				strs = append(strs, fmt.Sprint(v))
-			}
-			return []data.FilterClause{{Key: f.column, Operator: "in", Value: strs}},
-				f.singleIndicator(strs, fmt.Sprintf("%s: %s", f.label, f.formatSelectionLabels(strs)))
-		default:
-			s := fmt.Sprint(raw)
-			if s == "" {
-				return nil, nil
-			}
-			return []data.FilterClause{{Key: f.column, Operator: "eq", Value: s}},
-				f.singleIndicator(s, fmt.Sprintf("%s: %s", f.label, f.formatSelectionLabels([]string{s})))
-		}
-
+		return f.compileSelect(ec, raw)
 	case "ternary":
-		s := strings.ToLower(strings.TrimSpace(fmt.Sprint(raw)))
-		if s == "true" || s == "1" {
-			tLbl := cmp.Or(f.trueLabel, "Yes")
-			clause := data.FilterClause{Key: f.column, Operator: "eq", Value: true}
-			if f.nullable {
-				clause = data.FilterClause{Key: f.column, Operator: "not_null"}
-			}
-			return []data.FilterClause{clause}, f.singleIndicator(raw, f.label+": "+tLbl)
-		}
-		if s == "false" || s == "0" {
-			fLbl := cmp.Or(f.falseLabel, "No")
-			clause := data.FilterClause{Key: f.column, Operator: "eq", Value: false}
-			if f.nullable {
-				clause = data.FilterClause{Key: f.column, Operator: "null"}
-			}
-			return []data.FilterClause{clause}, f.singleIndicator(raw, f.label+": "+fLbl)
-		}
-		return nil, nil
-
+		return f.compileTernary(ec, raw)
 	case "query_builder":
-		group, ok := f.parseQueryBuilderNode(raw)
-		if !ok {
-			return nil, nil
+		if group, ok := f.parseQueryBuilderNode(raw, 0); ok {
+			label := ec.Text(":filter active", map[string]any{"filter": ec.Text(f.label)})
+			return []data.FilterClause{group}, f.indicate(raw, label)
 		}
-		return []data.FilterClause{group}, f.singleIndicator(raw, f.label+" active")
 	}
-
 	return nil, nil
 }
 
-func (f *Filter) parseQueryBuilderNode(raw any) (data.FilterClause, bool) {
-	return f.parseQueryBuilderNodeDepth(raw, 0)
+func (f *Filter) compileForm(ec *schema.EvalContext, raw any) ([]data.FilterClause, []wire.FilterIndicator) {
+	state, ok := raw.(map[string]any)
+	if !ok || len(state) == 0 || f.formCompileFn == nil {
+		return nil, nil
+	}
+	clauses, indicators := f.formCompileFn(ec, state)
+	if len(clauses) == 0 {
+		return nil, nil
+	}
+	if f.indicateFn != nil {
+		return clauses, f.indicate(state, "")
+	}
+	indicators = slices.Clone(indicators)
+	for i := range indicators {
+		indicators[i].Filter = cmp.Or(indicators[i].Filter, f.key)
+		indicators[i].RemoveKey = cmp.Or(indicators[i].RemoveKey, f.key)
+	}
+	return clauses, indicators
 }
 
-func (f *Filter) parseQueryBuilderNodeDepth(raw any, depth int) (data.FilterClause, bool) {
-	if depth > 32 {
-		return data.FilterClause{}, false
-	}
-	switch node := raw.(type) {
-	case data.FilterClause:
-		return f.sanitizeClause(node)
-	case map[string]any:
-		combiner, _ := node["combiner"].(string)
-		if childrenRaw, ok := node["children"].([]any); ok && len(childrenRaw) > 0 {
-			var children []data.FilterClause
-			for _, cr := range childrenRaw {
-				if parsed, valid := f.parseQueryBuilderNodeDepth(cr, depth+1); valid {
-					children = append(children, parsed)
-				}
-			}
-			if len(children) == 0 {
-				return data.FilterClause{}, false
-			}
-			if !strings.EqualFold(combiner, "or") {
-				combiner = "and"
-			}
-			return data.FilterClause{Combiner: strings.ToLower(combiner), Children: children}, true
+func (f *Filter) compileSelect(ec *schema.EvalContext, raw any) ([]data.FilterClause, []wire.FilterIndicator) {
+	if values, isList := convert.Labels(raw); isList {
+		if len(values) == 0 {
+			return nil, nil
 		}
-		key, _ := node["key"].(string)
-		op, _ := node["operator"].(string)
-		return f.sanitizeClause(data.FilterClause{Key: key, Operator: op, Value: node["value"]})
+		return []data.FilterClause{{Key: f.column, Operator: "in", Value: values}},
+			f.indicate(values, f.selectionLabel(ec, values))
 	}
-	return data.FilterClause{}, false
+	value := convert.Display(raw)
+	if value == "" {
+		return nil, nil
+	}
+	return []data.FilterClause{{Key: f.column, Operator: "eq", Value: value}},
+		f.indicate(value, f.selectionLabel(ec, []string{value}))
 }
 
-func (f *Filter) sanitizeClause(c data.FilterClause) (data.FilterClause, bool) {
-	if len(c.Children) > 0 {
-		var clean []data.FilterClause
-		for _, child := range c.Children {
-			if sc, ok := f.sanitizeClause(child); ok {
-				clean = append(clean, sc)
+func (f *Filter) compileTernary(ec *schema.EvalContext, raw any) ([]data.FilterClause, []wire.FilterIndicator) {
+	var isTrue bool
+	switch strings.ToLower(strings.TrimSpace(convert.Display(raw))) {
+	case "true", "1":
+		isTrue = true
+	case "false", "0":
+	default:
+		return nil, nil
+	}
+	clause := data.FilterClause{Key: f.column, Operator: "eq", Value: isTrue}
+	if f.nullable {
+		clause = data.FilterClause{Key: f.column, Operator: "null"}
+		if isTrue {
+			clause.Operator = "not_null"
+		}
+	}
+	return []data.FilterClause{clause}, f.indicate(raw, f.selectionLabel(ec, []string{strconv.FormatBool(isTrue)}))
+}
+
+// maxQueryBuilderDepth is the highest number of groups inside each other in a QueryBuilder.
+const maxQueryBuilderDepth = 32
+
+// parseQueryBuilderNode returns the condition for one rule or group that the client sent. It
+// leaves out the rules that the filter does not allow.
+func (f *Filter) parseQueryBuilderNode(raw any, depth int) (data.FilterClause, bool) {
+	node, ok := raw.(map[string]any)
+	if !ok || depth > maxQueryBuilderDepth {
+		return data.FilterClause{}, false
+	}
+	if children, _ := node["children"].([]any); len(children) > 0 {
+		group := data.FilterClause{Combiner: "and"}
+		if combiner, _ := node["combiner"].(string); strings.EqualFold(combiner, "or") {
+			group.Combiner = "or"
+		}
+		for _, child := range children {
+			if clause, ok := f.parseQueryBuilderNode(child, depth+1); ok {
+				group.Children = append(group.Children, clause)
 			}
 		}
-		if len(clean) == 0 {
-			return data.FilterClause{}, false
-		}
-		comb := "and"
-		if strings.EqualFold(c.Combiner, "or") {
-			comb = "or"
-		}
-		return data.FilterClause{Combiner: comb, Children: clean}, true
+		return group, len(group.Children) > 0
 	}
 
-	rule, allowed := f.qbRules[c.Key]
-	if !allowed {
+	key, _ := node["key"].(string)
+	operator, _ := node["operator"].(string)
+	operator = strings.ToLower(strings.TrimSpace(operator))
+	rule, ok := f.qbRules[key]
+	if !ok || !slices.Contains(rule.Operators, operator) {
 		return data.FilterClause{}, false
 	}
-	op := strings.ToLower(strings.TrimSpace(c.Operator))
-	opAllowed := false
-	for _, candidate := range rule.Operators {
-		if strings.EqualFold(candidate, op) {
-			opAllowed = true
-			break
-		}
-	}
-	if !opAllowed {
-		return data.FilterClause{}, false
-	}
-	val := c.Value
-	switch op {
+	clause := data.FilterClause{Key: rule.Column, Operator: operator, Value: node["value"]}
+	switch operator {
 	case "is_true":
-		val = true
+		clause.Value = true
 	case "is_false":
-		val = false
+		clause.Value = false
 	}
-	return data.FilterClause{Key: rule.Column, Operator: op, Value: val}, true
+	return clause, true
 }
 
-func (f *Filter) formatSelectionLabels(vals []string) string {
-	byVal := make(map[string]string, len(f.options))
-	for _, o := range f.options {
-		byVal[o.Value] = o.Label
-	}
+// selectionLabel describes the selected options, for example "Status: Paid, Shipped".
+func (f *Filter) selectionLabel(ec *schema.EvalContext, vals []string) string {
 	labels := make([]string, 0, len(vals))
 	for _, v := range vals {
-		if l, ok := byVal[v]; ok {
-			labels = append(labels, l)
-		} else {
-			labels = append(labels, v)
+		label := v
+		if i := slices.IndexFunc(f.options, func(o wire.SelectOption) bool { return o.Value == v }); i >= 0 {
+			label = ec.Text(f.options[i].Label)
 		}
+		labels = append(labels, label)
 	}
-	return strings.Join(labels, ", ")
+	return ec.Text(f.label) + ": " + strings.Join(labels, ", ")
 }
 
 func (f *Filter) toSchemaNode(ec *schema.EvalContext) wire.SchemaNode {
 	props := map[string]any{}
-	kind := "select"
+	kind := f.kind
 	var children []wire.SchemaNode
 
 	switch f.kind {
-	case "toggle":
-		kind = "toggle"
 	case "select", "ternary", "trashed":
 		kind = "select"
-		props["options"] = append([]wire.SelectOption(nil), f.options...)
+		props["options"] = ec.TranslateOptions(f.options)
 		if f.multiple {
 			props["multiple"] = true
 		}
@@ -644,45 +480,23 @@ func (f *Filter) toSchemaNode(ec *schema.EvalContext) wire.SchemaNode {
 			props["searchable"] = true
 		}
 	case "form":
-		kind = "form"
-		if f.formBP != nil {
-			ctx := context.Background()
-			childEC := schema.NewEvalContext(ctx)
-			if ec != nil {
-				if ec.Ctx != nil {
-					childEC.Ctx = ec.Ctx
-				}
-				childEC.Operation = ec.Operation
-				childEC.PanelID = ec.PanelID
-				childEC.TenantID = ec.TenantID
-				childEC.UserID = ec.UserID
-				childEC.Locale = ec.Locale
-				if ec.State != nil {
-					if sub, ok := ec.State[f.key].(map[string]any); ok {
-						childEC.State = schema.CloneState(sub)
-					}
-				}
-			}
-			if payload, err := schema.Evaluate(f.formBP, childEC, "", 1); err == nil {
-				children = payload.Nodes
-				if len(payload.State) > 0 {
-					props["state"] = payload.State
-				}
-			}
+		payload, err := schema.Evaluate(f.formBP, f.formContext(ec), "", 1)
+		if err != nil {
+			report.Error(ec.Ctx, fmt.Errorf("filago/table: evaluate filter %q: %w", f.key, err))
+			break
+		}
+		children = payload.Nodes
+		if len(payload.State) > 0 {
+			props["state"] = payload.State
 		}
 	case "query_builder":
-		kind = "query_builder"
-		rules := make([]QueryBuilderRule, len(f.qbRuleList))
-		for i, r := range f.qbRuleList {
-			r.Operators = append([]string(nil), r.Operators...)
-			if len(r.Options) > 0 {
-				r.Options = append([]wire.SelectOption(nil), r.Options...)
-			}
-			rules[i] = r
+		rules := slices.Clone(f.qbRuleList)
+		for i, rule := range rules {
+			rules[i].Label = ec.Text(rule.Label)
+			rules[i].Options = ec.TranslateOptions(rule.Options)
 		}
 		props["rules"] = rules
 	}
-
 	if f.hasDefault {
 		props["default"] = f.defaultVal
 	}
@@ -691,10 +505,37 @@ func (f *Filter) toSchemaNode(ec *schema.EvalContext) wire.SchemaNode {
 		ID:          "filter_" + f.key,
 		Kind:        kind,
 		Path:        f.key,
-		Label:       f.label,
-		Placeholder: f.placeholder,
+		Label:       ec.Text(f.label),
+		Placeholder: ec.Text(f.placeholder),
 		Visible:     true,
 		Props:       props,
 		Children:    children,
 	}
+}
+
+// formContext returns the EvalContext of the form in a FormFilter. The state of ec holds
+// the values of all filters.
+func (f *Filter) formContext(ec *schema.EvalContext) *schema.EvalContext {
+	state, _ := ec.State[f.key].(map[string]any)
+	return ec.WithState(schema.CloneState(state))
+}
+
+// ErrUnknownFilterField is returned for a path that is not a field in a table filter.
+var ErrUnknownFilterField = errors.New("filago/table: unknown filter field")
+
+// SearchFilterOptions searches the options of a field in a FormFilter. The path is the key
+// of the filter and the path of the field, for example "period.customer_id".
+func (bp *Blueprint) SearchFilterOptions(ec *schema.EvalContext, path, search string) ([]wire.SelectOption, error) {
+	key, fieldPath, _ := strings.Cut(path, ".")
+	for _, f := range bp.filters {
+		if f.key != key || f.formBP == nil {
+			continue
+		}
+		opts, err := schema.SearchOptions(f.formBP, f.formContext(ec), fieldPath, search)
+		if errors.Is(err, schema.ErrUnknownField) {
+			break
+		}
+		return opts, err
+	}
+	return nil, fmt.Errorf("%w: %q", ErrUnknownFilterField, path)
 }
