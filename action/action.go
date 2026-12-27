@@ -4,6 +4,9 @@
 package action
 
 import (
+	"cmp"
+	"slices"
+
 	"github.com/google/uuid"
 
 	"github.com/itbm-labs/filago/internal/naming"
@@ -32,8 +35,7 @@ func Halt() Outcome { return Outcome{Type: "halt"} }
 
 // PushModal pushes another lazy modal onto the stack.
 func PushModal(frame wire.MountFrame) Outcome {
-	f := frame
-	return Outcome{Type: "push_modal", PushFrame: &f}
+	return Outcome{Type: "push_modal", PushFrame: &frame}
 }
 
 // Redirect navigates the user to url.
@@ -71,20 +73,22 @@ func (o Outcome) PatchParentNode(nodeID string, patch wire.NodePatch) Outcome {
 	return o
 }
 
-func (o Outcome) toWire() wire.ActionOutcome {
-	t := o.Type
-	if t == "" {
-		t = "close"
+// toWire returns the outcome for the client, with notifications in the language of the panel.
+func (o Outcome) toWire(ec *schema.EvalContext) wire.ActionOutcome {
+	notifications := slices.Clone(o.Notifications)
+	for i := range notifications {
+		notifications[i].Title = ec.Text(notifications[i].Title)
+		notifications[i].Body = ec.Text(notifications[i].Body)
 	}
 	return wire.ActionOutcome{
-		Type:              t,
+		Type:              cmp.Or(o.Type, "close"),
 		RedirectURL:       o.RedirectURL,
 		DownloadURL:       o.DownloadURL,
 		ReloadProps:       o.ReloadProps,
 		PushFrame:         o.PushFrame,
 		ParentStatePatch:  o.ParentStatePatch,
 		ParentNodePatches: o.ParentNodePatches,
-		Notifications:     o.Notifications,
+		Notifications:     notifications,
 	}
 }
 
@@ -110,7 +114,9 @@ type Action struct {
 	RequiresConfirm         bool
 	RequiresPasswordConfirm bool
 	Modal                   *wire.ModalConfig
-	Schema                  *schema.Blueprint // Evaluated ONLY on /_action/mount and /_action/submit
+	ModalHeading            func(ec *schema.EvalContext) string // Replaces Modal.Heading, for a heading that depends on the request
+	ReadOnly                bool                                // The modal shows the schema, and there is nothing to submit
+	Schema                  *schema.Blueprint                   // Evaluated ONLY on /_action/mount and /_action/submit
 	Authorize               func(ec *schema.EvalContext) bool
 	Visible                 func(ec *schema.EvalContext) bool
 	Disabled                func(ec *schema.EvalContext) bool
@@ -124,6 +130,8 @@ type Action struct {
 	RunBulkChunk            func(ec *schema.EvalContext, recordKeys []string, formData map[string]any) error
 	SubActions              map[string]*Action // Nested modal actions keyed by "componentPath:actionName" or "actionName"
 }
+
+const defaultBulkChunkSize = 100
 
 // New creates a new Action with sensible modal defaults.
 func New(name string) *Action {
@@ -180,7 +188,23 @@ func (a *Action) WithURL(fn func(*schema.EvalContext) string) *Action {
 }
 
 func (a *Action) WithKeyBindings(bindings ...string) *Action {
-	a.KeyBindings = append([]string(nil), bindings...)
+	a.KeyBindings = slices.Clone(bindings)
+	return a
+}
+
+// WithModalHeadingFn sets a modal heading that depends on the request, such as the title of
+// the record. It replaces the heading of WithModal.
+func (a *Action) WithModalHeadingFn(fn func(*schema.EvalContext) string) *Action {
+	a.ensureModal()
+	a.ModalHeading = fn
+	return a
+}
+
+// AsReadOnly makes a modal that only shows its schema. The fields are disabled, and the modal
+// has a button to close it but none to submit it.
+func (a *Action) AsReadOnly() *Action {
+	a.ensureModal().CloseByClick = true
+	a.ReadOnly = true
 	return a
 }
 
@@ -194,13 +218,11 @@ func (a *Action) ensureModal() *wire.ModalConfig {
 func (a *Action) RequiresConfirmation(heading, description string) *Action {
 	a.RequiresConfirm = true
 	return a.WithModal(wire.ModalConfig{
-		Heading:      heading,
-		Description:  description,
-		Width:        "md",
-		SubmitLabel:  "Confirm",
-		CancelLabel:  "Cancel",
-		CloseByClick: false,
-		A11yRole:     "alertdialog",
+		Heading:     heading,
+		Description: description,
+		Width:       "md",
+		SubmitLabel: "Confirm",
+		A11yRole:    "alertdialog",
 	})
 }
 
@@ -211,28 +233,16 @@ func (a *Action) RequiresPasswordConfirmation() *Action {
 	a.RequiresPasswordConfirm = true
 	if a.Modal == nil {
 		a.WithModal(wire.ModalConfig{
-			Heading:      "Confirm password",
-			Description:  "Please enter your current password to confirm this action.",
-			Icon:         "heroicon-o-lock-closed",
-			IconColor:    "warning",
-			Width:        "md",
-			SubmitLabel:  "Confirm",
-			CancelLabel:  "Cancel",
-			CloseByClick: false,
-			A11yRole:     "alertdialog",
+			Heading:     "Confirm password",
+			Description: "Please enter your current password to confirm this action.",
+			Width:       "md",
+			SubmitLabel: "Confirm",
 		})
-	} else {
-		if a.Modal.Icon == "" {
-			a.Modal.Icon = "heroicon-o-lock-closed"
-		}
-		if a.Modal.IconColor == "" {
-			a.Modal.IconColor = "warning"
-		}
-		a.Modal.CloseByClick = false
-		if a.Modal.A11yRole == "" || a.Modal.A11yRole == "dialog" {
-			a.Modal.A11yRole = "alertdialog"
-		}
 	}
+	a.Modal.Icon = cmp.Or(a.Modal.Icon, "heroicon-o-lock-closed")
+	a.Modal.IconColor = cmp.Or(a.Modal.IconColor, "warning")
+	a.Modal.CloseByClick = false
+	a.Modal.A11yRole = "alertdialog"
 	a.ensurePasswordField()
 	return a
 }
@@ -247,57 +257,31 @@ func (a *Action) ensurePasswordField() {
 		return
 	}
 	if _, exists := a.Schema.ReactiveByPath("current_password"); !exists {
-		nodes := append([]schema.Node(nil), a.Schema.Nodes()...)
-		nodes = append(nodes, pwField)
-		a.Schema = schema.NewBlueprint(nodes...)
+		a.Schema = schema.NewBlueprint(append(slices.Clone(a.Schema.Nodes()), pwField)...)
 	}
 }
 
+// WithModal sets the texts and the behaviour of the modal. It keeps the options of an earlier
+// call, such as the icon, that cfg leaves out.
 func (a *Action) WithModal(cfg wire.ModalConfig) *Action {
-	c := cfg
-	if a.Modal != nil {
-		if c.Icon == "" {
-			c.Icon = a.Modal.Icon
-		}
-		if c.IconColor == "" {
-			c.IconColor = a.Modal.IconColor
-		}
-		if !c.SlideOver {
-			c.SlideOver = a.Modal.SlideOver
-		}
-		if !c.StickyHeader {
-			c.StickyHeader = a.Modal.StickyHeader
-		}
-		if !c.StickyFooter {
-			c.StickyFooter = a.Modal.StickyFooter
-		}
-		if c.SubmitColor == "" {
-			c.SubmitColor = a.Modal.SubmitColor
-		}
-		if c.CloseByEscape == nil && a.Modal.CloseByEscape != nil {
-			v := *a.Modal.CloseByEscape
-			c.CloseByEscape = &v
-		}
-		if len(c.ExtraFooterActions) == 0 && len(a.Modal.ExtraFooterActions) > 0 {
-			c.ExtraFooterActions = append([]wire.ActionDescriptor(nil), a.Modal.ExtraFooterActions...)
+	if previous := a.Modal; previous != nil {
+		cfg.Icon = cmp.Or(cfg.Icon, previous.Icon)
+		cfg.IconColor = cmp.Or(cfg.IconColor, previous.IconColor)
+		cfg.SlideOver = cfg.SlideOver || previous.SlideOver
+		cfg.StickyHeader = cfg.StickyHeader || previous.StickyHeader
+		cfg.StickyFooter = cfg.StickyFooter || previous.StickyFooter
+		cfg.SubmitColor = cmp.Or(cfg.SubmitColor, previous.SubmitColor)
+		cfg.CloseByEscape = cmp.Or(cfg.CloseByEscape, previous.CloseByEscape)
+		if len(cfg.ExtraFooterActions) == 0 {
+			cfg.ExtraFooterActions = previous.ExtraFooterActions
 		}
 	}
-	if c.Width == "" {
-		c.Width = "lg"
-	}
-	if c.SubmitLabel == "" {
-		c.SubmitLabel = "Submit"
-	}
-	if c.CancelLabel == "" {
-		c.CancelLabel = "Cancel"
-	}
-	if c.A11yRole == "" {
-		c.A11yRole = "dialog"
-	}
-	if len(c.ExtraFooterActions) > 0 {
-		c.ExtraFooterActions = append([]wire.ActionDescriptor(nil), c.ExtraFooterActions...)
-	}
-	a.Modal = &c
+	cfg.Width = cmp.Or(cfg.Width, "lg")
+	cfg.SubmitLabel = cmp.Or(cfg.SubmitLabel, "Submit")
+	cfg.CancelLabel = cmp.Or(cfg.CancelLabel, "Cancel")
+	cfg.A11yRole = cmp.Or(cfg.A11yRole, "dialog")
+	cfg.ExtraFooterActions = slices.Clone(cfg.ExtraFooterActions)
+	a.Modal = &cfg
 	return a
 }
 
@@ -328,6 +312,19 @@ func (a *Action) WithExtraModalFooterActions(actions ...wire.ActionDescriptor) *
 	return a
 }
 
+// WithModalSubmitColor overrides the semantic color token of the modal's primary submit button.
+func (a *Action) WithModalSubmitColor(color string) *Action {
+	a.ensureModal().SubmitColor = color
+	return a
+}
+
+// WithCloseByEscape configures whether pressing Escape closes this action modal (default true).
+func (a *Action) WithCloseByEscape(enabled bool) *Action {
+	a.ensureModal().CloseByEscape = &enabled
+	return a
+}
+
+// SlideOver shows the modal as a panel at the side of the page.
 func (a *Action) SlideOver() *Action {
 	a.ensureModal().SlideOver = true
 	return a
@@ -375,6 +372,15 @@ func (a *Action) WithFillForm(fn func(*schema.EvalContext) (map[string]any, erro
 	return a
 }
 
+// InitialState returns a copy of the values that FillForm fills the form with.
+func (a *Action) InitialState(ec *schema.EvalContext) (map[string]any, error) {
+	if a.FillForm == nil {
+		return make(map[string]any), nil
+	}
+	state, err := a.FillForm(ec)
+	return schema.CloneState(state), err
+}
+
 func (a *Action) WithBefore(fn func(*schema.EvalContext, map[string]any) error) *Action {
 	a.Before = fn
 	return a
@@ -390,11 +396,9 @@ func (a *Action) WithAfter(fn func(*schema.EvalContext, map[string]any) error) *
 	return a
 }
 
-// ChunkSelectedRecords executes RunBulkChunk in bounded batches (default 100) for bulk actions.
+// ChunkSelectedRecords executes RunBulkChunk in batches of chunkSize records, or of 100
+// when chunkSize is 0 or less, for bulk actions.
 func (a *Action) ChunkSelectedRecords(chunkSize int, fn func(ec *schema.EvalContext, keys []string, formData map[string]any) error) *Action {
-	if chunkSize <= 0 {
-		chunkSize = 100
-	}
 	a.BulkChunkSize = chunkSize
 	a.RunBulkChunk = fn
 	return a
@@ -443,69 +447,43 @@ func (a *Action) Descriptor(ec *schema.EvalContext) (wire.ActionDescriptor, bool
 		desc.Badge = a.Badge(ec)
 	}
 	if a.URL != nil {
-		desc.URL = a.URL(ec)
+		desc.URL = schema.SafeURL(a.URL(ec))
 	}
 	return desc, true
 }
 
 func (a *Action) resolveLabel(ec *schema.EvalContext) string {
 	if a.Label != nil {
-		return a.Label(ec)
+		return ec.Text(a.Label(ec))
 	}
-	return naming.Humanize(a.Name, "-_")
+	return ec.Text(naming.Humanize(a.Name, "-_"))
 }
 
-// WithModalSubmitColor overrides the semantic color token of the modal's primary submit button.
-func (a *Action) WithModalSubmitColor(color string) *Action {
-	a.ensureModal().SubmitColor = color
-	return a
-}
-
-// WithCloseByEscape configures whether pressing Escape closes this action modal (default true).
-func (a *Action) WithCloseByEscape(enabled bool) *Action {
-	a.ensureModal().CloseByEscape = &enabled
-	return a
-}
-
+// resolvedModal returns the modal for the request, in the language of the panel.
 func (a *Action) resolvedModal(ec *schema.EvalContext) wire.ModalConfig {
-	submitColor := a.Color
-	if submitColor == "" {
-		submitColor = "primary"
-	}
+	m := wire.ModalConfig{Width: "md", SubmitLabel: "Confirm", CloseByClick: true}
 	if a.Modal != nil {
-		m := *a.Modal
-		if m.Heading == "" {
-			m.Heading = a.resolveLabel(ec)
-		}
-		if m.Width == "" {
-			m.Width = "lg"
-		}
-		if m.SubmitLabel == "" {
-			m.SubmitLabel = "Submit"
-		}
-		if m.SubmitColor == "" {
-			m.SubmitColor = submitColor
-		}
-		if m.CancelLabel == "" {
-			m.CancelLabel = "Cancel"
-		}
-		if m.A11yRole == "" {
-			m.A11yRole = "dialog"
-		}
-		if len(m.ExtraFooterActions) > 0 {
-			m.ExtraFooterActions = append([]wire.ActionDescriptor(nil), m.ExtraFooterActions...)
-		}
-		return m
+		m = *a.Modal
 	}
-	return wire.ModalConfig{
-		Heading:      a.resolveLabel(ec),
-		Width:        "md",
-		SubmitLabel:  "Confirm",
-		SubmitColor:  submitColor,
-		CancelLabel:  "Cancel",
-		CloseByClick: true,
-		A11yRole:     "dialog",
+	m.Heading = cmp.Or(ec.Text(m.Heading), a.resolveLabel(ec))
+	if a.ModalHeading != nil {
+		m.Heading = cmp.Or(a.ModalHeading(ec), m.Heading)
 	}
+	m.Description = ec.Text(m.Description)
+	m.Width = cmp.Or(m.Width, "lg")
+	m.SubmitLabel = ec.Text(cmp.Or(m.SubmitLabel, "Submit"))
+	m.SubmitColor = cmp.Or(m.SubmitColor, a.Color, "primary")
+	m.CancelLabel = ec.Text(cmp.Or(m.CancelLabel, "Cancel"))
+	if a.ReadOnly {
+		m.SubmitLabel = ""
+		m.CancelLabel = ec.Text("Close")
+	}
+	m.A11yRole = cmp.Or(m.A11yRole, "dialog")
+	m.ExtraFooterActions = slices.Clone(m.ExtraFooterActions)
+	for i := range m.ExtraFooterActions {
+		m.ExtraFooterActions[i].Label = ec.Text(m.ExtraFooterActions[i].Label)
+	}
+	return m
 }
 
 // ActionGroup bundles multiple actions into a single dropdown menu descriptor.
@@ -524,7 +502,7 @@ func ActionGroup(name, label, icon string, ec *schema.EvalContext, actions ...*A
 	}
 	return wire.ActionDescriptor{
 		Name:  name,
-		Label: label,
+		Label: ec.Text(label),
 		Icon:  icon,
 		Group: children,
 	}, true
@@ -537,11 +515,11 @@ func CreateAction() *Action {
 }
 
 func EditAction() *Action {
-	return New("edit").WithLabel("Edit").WithIcon("heroicon-m-pencil-square").WithColor("primary").AsRow()
+	return New("edit").WithLabel("Edit").WithIcon("heroicon-m-pencil-square").AsRow()
 }
 
 func ViewAction() *Action {
-	return New("view").WithLabel("View").WithIcon("heroicon-m-eye").WithColor("gray").AsRow()
+	return New("view").WithLabel("View").WithIcon("heroicon-m-eye").AsRow()
 }
 
 func DeleteAction() *Action {

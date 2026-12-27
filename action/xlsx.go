@@ -2,9 +2,11 @@ package action
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -21,9 +23,15 @@ const (
 	ExportFormatXLSX = "xlsx"
 )
 
-// ExportXLSX writes records matching spec from repo into w as a valid OOXML (.xlsx)
-// workbook. It reads the records in bounded page chunks and reports progress after each
-// chunk, but holds all rows in memory until the workbook is written.
+// xlsxMaxRows is the largest number of rows that an Excel worksheet can hold.
+const xlsxMaxRows = 1_048_576
+
+// ErrXLSXRowLimit reports that a worksheet cannot hold all of the rows.
+var ErrXLSXRowLimit = fmt.Errorf("filago/action: an XLSX worksheet holds at most %d rows", xlsxMaxRows)
+
+// ExportXLSX streams records matching spec from repo into w as a valid OOXML (.xlsx)
+// workbook in bounded page chunks and reports progress after each chunk. It returns
+// ErrXLSXRowLimit when the records do not fit in one worksheet.
 func ExportXLSX[T any](
 	ctx context.Context,
 	jobID string,
@@ -37,22 +45,42 @@ func ExportXLSX[T any](
 	if jobID == "" {
 		jobID = newTransferID("exp")
 	}
-	var rows [][]string
+	xw, err := newXLSXWriter(w, label, exportHeaders(columns))
+	if err != nil {
+		return wire.JobProgressEvent{}, fmt.Errorf("filago/action: write XLSX header: %w", err)
+	}
 	return runExport(ctx, jobID, label, repo, spec, columns, reporter, exportSink{
-		writeRow: func(row []string) error {
-			rows = append(rows, row)
-			return nil
-		},
-		endPage: func() error { return nil },
-		close: func() error {
-			return WriteXLSX(w, label, exportHeaders(columns), rows)
-		},
+		writeRow: func(row []string) error { return xw.writeRow(row, false) },
+		endPage:  xw.sheet.Flush,
+		close:    xw.close,
 	})
 }
 
 // WriteXLSX writes a standards-compliant OOXML Excel (.xlsx) workbook with a bold header row
 // and inline-string data rows to w using only the Go standard library.
 func WriteXLSX(w io.Writer, sheetName string, headers []string, rows [][]string) error {
+	xw, err := newXLSXWriter(w, sheetName, headers)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := xw.writeRow(row, false); err != nil {
+			return err
+		}
+	}
+	return xw.close()
+}
+
+// xlsxWriter writes the rows of a workbook with one worksheet directly to its output.
+type xlsxWriter struct {
+	zip   *zip.Writer
+	sheet *bufio.Writer
+	rows  int
+}
+
+// newXLSXWriter writes the fixed parts of the workbook, opens the worksheet, and writes
+// the header row. The worksheet is the last part, so its rows can follow one by one.
+func newXLSXWriter(w io.Writer, sheetName string, headers []string) (*xlsxWriter, error) {
 	sheetName = sanitizeWorksheetName(sheetName)
 	zw := zip.NewWriter(w)
 
@@ -109,55 +137,54 @@ func WriteXLSX(w io.Writer, sheetName string, headers []string, rows [][]string)
 	for _, f := range files {
 		entry, err := zw.Create(f.name)
 		if err != nil {
-			_ = zw.Close()
-			return err
+			return nil, err
 		}
 		if _, err := io.WriteString(entry, f.content); err != nil {
-			_ = zw.Close()
-			return err
+			return nil, err
 		}
 	}
 
-	sheetEntry, err := zw.Create("xl/worksheets/sheet1.xml")
+	entry, err := zw.Create("xl/worksheets/sheet1.xml")
 	if err != nil {
-		_ = zw.Close()
-		return err
+		return nil, err
 	}
-	if err := writeWorksheetXML(sheetEntry, headers, rows); err != nil {
-		_ = zw.Close()
-		return err
+	xw := &xlsxWriter{zip: zw, sheet: bufio.NewWriter(entry)}
+	if _, err := xw.sheet.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+		`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`); err != nil {
+		return nil, err
 	}
-	return zw.Close()
-}
-
-func writeWorksheetXML(w io.Writer, headers []string, rows [][]string) error {
-	var buf bytes.Buffer
-	buf.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`)
-	buf.WriteString(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
-
-	rowNum := 1
 	if len(headers) > 0 {
-		writeXLSXRow(&buf, rowNum, headers, true)
-		rowNum++
+		if err := xw.writeRow(headers, true); err != nil {
+			return nil, err
+		}
 	}
-	for _, r := range rows {
-		writeXLSXRow(&buf, rowNum, r, false)
-		rowNum++
-	}
-
-	buf.WriteString(`</sheetData></worksheet>`)
-	_, err := w.Write(buf.Bytes())
-	return err
+	return xw, nil
 }
 
-func writeXLSXRow(buf *bytes.Buffer, rowNum int, values []string, isHeader bool) {
+// close ends the worksheet and the workbook. It does not close the output.
+func (xw *xlsxWriter) close() error {
+	// A bufio.Writer keeps its first error, and Flush returns it.
+	_, _ = xw.sheet.WriteString(`</sheetData></worksheet>`)
+	if err := xw.sheet.Flush(); err != nil {
+		return err
+	}
+	return xw.zip.Close()
+}
+
+func (xw *xlsxWriter) writeRow(values []string, isHeader bool) error {
+	if xw.rows >= xlsxMaxRows {
+		return ErrXLSXRowLimit
+	}
+	xw.rows++
+	var buf bytes.Buffer
+	rowNum := strconv.Itoa(xw.rows)
 	buf.WriteString(`<row r="`)
-	buf.WriteString(strconv.Itoa(rowNum))
+	buf.WriteString(rowNum)
 	buf.WriteString(`">`)
 	for colIdx, raw := range values {
-		ref := xlsxColumnLetters(colIdx+1) + strconv.Itoa(rowNum)
 		buf.WriteString(`<c r="`)
-		buf.WriteString(ref)
+		buf.WriteString(xlsxColumnLetters(colIdx + 1))
+		buf.WriteString(rowNum)
 		buf.WriteString(`" t="inlineStr"`)
 		if isHeader {
 			buf.WriteString(` s="1"`)
@@ -168,10 +195,12 @@ func writeXLSXRow(buf *bytes.Buffer, rowNum int, values []string, isHeader bool)
 			buf.WriteString(` xml:space="preserve"`)
 		}
 		buf.WriteByte('>')
-		_ = xml.EscapeText(buf, []byte(clean))
+		_ = xml.EscapeText(&buf, []byte(clean))
 		buf.WriteString(`</t></is></c>`)
 	}
 	buf.WriteString(`</row>`)
+	_, err := xw.sheet.Write(buf.Bytes())
+	return err
 }
 
 func xlsxColumnLetters(n int) string {
