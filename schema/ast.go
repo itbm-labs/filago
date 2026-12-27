@@ -6,7 +6,7 @@ package schema
 import (
 	"context"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/itbm-labs/filago/wire"
 )
@@ -24,20 +24,6 @@ type Node interface {
 
 type idSetter interface {
 	setID(string)
-}
-
-type prefixEvaluator interface {
-	evaluateWithPrefix(ec *EvalContext, relPrefix string) (wire.SchemaNode, error)
-}
-
-func prefixPathIfNeeded(prefix, path string) string {
-	if prefix == "" || path == "" {
-		return path
-	}
-	if path == prefix || strings.HasPrefix(path, prefix+".") {
-		return path
-	}
-	return prefix + "." + path
 }
 
 // ReactiveNode extends Node for fields that react to state updates, search options, or validate input.
@@ -66,19 +52,16 @@ type InlineActionRef struct {
 	A11yLabel string `json:"a11y_label,omitempty"`
 }
 
-type indexedReactive struct {
-	node ReactiveNode
-	path string
-}
-
 // Blueprint is an immutable, boot-compiled Schema AST safe for concurrent HTTP evaluation.
 type Blueprint struct {
-	nodes           []Node
-	columns         *wire.ResponsiveSpan
-	byID            map[string]Node
-	byPath          map[string]ReactiveNode
-	allReactive     []ReactiveNode
-	reactiveEntries []indexedReactive
+	nodes   []Node
+	columns *wire.ResponsiveSpan
+	byID    map[string]Node
+	byPath  map[string]ReactiveNode
+
+	fieldPaths  map[string]struct{} // Paths of the values that the form changes
+	entryPaths  map[string]struct{} // Paths of the values that the entries only show
+	parentPaths map[string]struct{} // Paths that have one of the other paths below them
 }
 
 // NewBlueprint freezes a tree of schema Nodes into an indexed, immutable Blueprint.
@@ -86,87 +69,74 @@ type Blueprint struct {
 // keeping the first occurrence unchanged.
 func NewBlueprint(nodes ...Node) *Blueprint {
 	bp := &Blueprint{
-		nodes:  append([]Node(nil), nodes...),
-		byID:   make(map[string]Node),
-		byPath: make(map[string]ReactiveNode),
+		nodes:       slices.Clone(nodes),
+		byID:        make(map[string]Node),
+		byPath:      make(map[string]ReactiveNode),
+		fieldPaths:  make(map[string]struct{}),
+		entryPaths:  make(map[string]struct{}),
+		parentPaths: make(map[string]struct{}),
 	}
-	usedIDs := make(map[string]struct{})
-	idCounts := make(map[string]int)
-	bp.indexNodes(bp.nodes, "", false, usedIDs, idCounts)
+	bp.indexNodes(bp.nodes, "", false)
 	return bp
 }
 
-func (bp *Blueprint) indexNodes(nodes []Node, relPrefix string, inItemTemplate bool, usedIDs map[string]struct{}, idCounts map[string]int) {
+// indexNodes gives nodes unique IDs and indexes them. The nodes in an item template have paths
+// in an item, so only their IDs are indexed.
+func (bp *Blueprint) indexNodes(nodes []Node, relPrefix string, inItemTemplate bool) {
 	for _, n := range nodes {
 		if n == nil {
 			continue
 		}
-		if id := n.ID(); id != "" {
-			if _, exists := usedIDs[id]; exists {
-				base := id
-				count := idCounts[base]
-				if count < 1 {
-					count = 1
-				}
-				for {
-					count++
-					candidate := fmt.Sprintf("%s_%d", base, count)
-					if _, taken := usedIDs[candidate]; !taken {
-						idCounts[base] = count
-						id = candidate
-						if setter, ok := n.(idSetter); ok {
-							setter.setID(id)
-						}
-						break
-					}
-				}
-			}
-			usedIDs[id] = struct{}{}
-			if _, ok := idCounts[id]; !ok {
-				idCounts[id] = 1
-			}
-			bp.byID[id] = n
-		}
+		bp.indexID(n)
 
-		if !inItemTemplate {
+		field, _ := n.(*Field)
+		entry, _ := n.(*Entry)
+		if path := prefixPathIfNeeded(relPrefix, n.Path()); path != "" && !inItemTemplate {
+			bp.indexPath(path, entry != nil)
 			if rn, ok := n.(ReactiveNode); ok {
-				effPath := prefixPathIfNeeded(relPrefix, rn.Path())
-				bp.allReactive = append(bp.allReactive, rn)
-				bp.reactiveEntries = append(bp.reactiveEntries, indexedReactive{node: rn, path: effPath})
-				if effPath != "" {
-					bp.byPath[effPath] = rn
-				}
+				bp.byPath[path] = rn
 			}
 		}
 
-		if f, ok := n.(*Field); ok && f.isItemContainer() {
-			if f.kind == "builder" {
-				for i := range f.blocks {
-					if len(f.blocks[i].Children) > 0 {
-						bp.indexNodes(f.blocks[i].Children, "", true, usedIDs, idCounts)
-					}
-				}
-			} else if len(f.children) > 0 {
-				bp.indexNodes(f.children, "", true, usedIDs, idCounts)
+		switch {
+		case field.isItemContainer():
+			for _, block := range field.blocks {
+				bp.indexNodes(block.Children, "", true)
 			}
-			continue
-		}
-
-		if e, ok := n.(*Entry); ok && e.kind == "repeatable_entry" {
-			if len(e.children) > 0 {
-				bp.indexNodes(e.children, "", true, usedIDs, idCounts)
-			}
-			continue
-		}
-
-		childRel := relPrefix
-		if l, ok := n.(*LayoutNode); ok && l.relationship != "" {
-			childRel = prefixPathIfNeeded(relPrefix, l.relationship)
-		}
-		if children := n.Children(); len(children) > 0 {
-			bp.indexNodes(children, childRel, inItemTemplate, usedIDs, idCounts)
+			bp.indexNodes(field.children, "", true)
+		case entry != nil && entry.kind == "repeatable_entry":
+			bp.indexNodes(entry.children, "", true)
+		default:
+			bp.indexNodes(n.Children(), childPrefix(n, relPrefix), inItemTemplate)
 		}
 	}
+}
+
+// indexID adds a number to the ID of n when another node has the same ID.
+func (bp *Blueprint) indexID(n Node) {
+	id := n.ID()
+	if id == "" {
+		return
+	}
+	if _, taken := bp.byID[id]; taken {
+		if setter, ok := n.(idSetter); ok {
+			for count := 2; taken; count++ {
+				id = fmt.Sprintf("%s_%d", n.ID(), count)
+				_, taken = bp.byID[id]
+			}
+			setter.setID(id)
+		}
+	}
+	bp.byID[id] = n
+}
+
+// childPrefix returns the path prefix of the children of n. A layout with a relationship adds
+// the path of the related record.
+func childPrefix(n Node, relPrefix string) string {
+	if l, ok := n.(*LayoutNode); ok && l.relationship != "" {
+		return prefixPathIfNeeded(relPrefix, l.relationship)
+	}
+	return relPrefix
 }
 
 // Nodes returns the top-level AST nodes.
@@ -201,14 +171,6 @@ func (bp *Blueprint) ReactiveByPath(path string) (ReactiveNode, bool) {
 	}
 	n, ok := bp.byPath[path]
 	return n, ok
-}
-
-// ReactiveNodes returns all indexed ReactiveNodes in depth-first order.
-func (bp *Blueprint) ReactiveNodes() []ReactiveNode {
-	if bp == nil {
-		return nil
-	}
-	return bp.allReactive
 }
 
 // Builder constructs an immutable Blueprint for a resource or modal of record type T.

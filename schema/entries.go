@@ -1,14 +1,9 @@
 package schema
 
 import (
-	"fmt"
-	"maps"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/itbm-labs/filago/internal/convert"
 	"github.com/itbm-labs/filago/internal/naming"
@@ -194,12 +189,13 @@ func (e *Entry) Words(n int) *Entry {
 // Since formats time.Time or date strings as human-readable relative time (e.g., "5 minutes ago").
 func (e *Entry) Since() *Entry {
 	e.props["since"] = true
-	e.formatFn = func(_ *EvalContext, val any) string {
+	e.formatFn = func(ec *EvalContext, val any) string {
 		t, ok := convert.Time(val)
 		if !ok {
-			return fmt.Sprint(val)
+			return convert.Display(val)
 		}
-		return formatRelativeTime(t, time.Now())
+		text, params := convert.RelativeTime(t, time.Now())
+		return ec.Text(text, params)
 	}
 	return e
 }
@@ -212,9 +208,8 @@ func (e *Entry) Markdown(enabled ...bool) *Entry {
 
 // HTML marks the text entry as HTML and sanitizes its formatted output via SanitizeHTML.
 func (e *Entry) HTML(enabled ...bool) *Entry {
-	v := optional.Bool(enabled)
-	e.html = v
-	e.props["html"] = v
+	e.html = optional.Bool(enabled)
+	e.props["html"] = e.html
 	return e
 }
 
@@ -241,7 +236,7 @@ func (e *Entry) Numeric(decimalPlaces ...int) *Entry {
 	e.formatFn = func(_ *EvalContext, val any) string {
 		n, ok := convert.Float(val)
 		if !ok {
-			return fmt.Sprint(val)
+			return convert.Display(val)
 		}
 		return convert.FormatNumber(n, places)
 	}
@@ -262,7 +257,7 @@ func (e *Entry) Money(symbol string, divideBy float64) *Entry {
 	e.formatFn = func(_ *EvalContext, val any) string {
 		n, ok := convert.Float(val)
 		if !ok {
-			return fmt.Sprint(val)
+			return convert.Display(val)
 		}
 		return convert.FormatMoney(symbol, n, divideBy)
 	}
@@ -283,7 +278,7 @@ func (e *Entry) DateTime(layout string) *Entry {
 		case nil, time.Time, *time.Time:
 			return ""
 		default:
-			return fmt.Sprint(val)
+			return convert.Display(val)
 		}
 	}
 	return e
@@ -343,8 +338,7 @@ func (e *Entry) Language(lang string) *Entry {
 }
 
 func (e *Entry) ColumnSpan(span wire.ResponsiveSpan) *Entry {
-	s := span
-	e.columnSpan = &s
+	e.columnSpan = &span
 	return e
 }
 
@@ -364,84 +358,60 @@ func (e *Entry) Evaluate(ec *EvalContext) (wire.SchemaNode, error) {
 func (e *Entry) evaluateWithPrefix(ec *EvalContext, relPrefix string) (wire.SchemaNode, error) {
 	effPath := prefixPathIfNeeded(relPrefix, e.path)
 
-	label := e.label
+	label := ec.Text(e.label)
 	if e.labelFn != nil {
 		label = e.labelFn(ec)
 	}
 
+	node := wire.SchemaNode{ID: e.id, Kind: e.kind, Path: effPath, Label: label, ColumnSpan: e.columnSpan}
+
+	// The value of a hidden entry stays on the server, because visibility can depend on
+	// the permissions of the user.
+	if ec.concealed || !e.IsVisible(ec) {
+		return node, nil
+	}
+
 	val := ec.Get(effPath)
-	props := make(map[string]any, len(e.props)+12)
-	for k, v := range e.props {
-		props[k] = v
-	}
-	props["value"] = val
-
-	if len(e.hintActs) > 0 {
-		props["hint_actions"] = e.hintActs
-	}
-	if len(e.suffixActs) > 0 {
-		props["suffix_actions"] = e.suffixActs
+	props := ec.nodeProps(e.props)
+	ec.addActions(props, "hint_actions", e.hintActs)
+	ec.addActions(props, "suffix_actions", e.suffixActs)
+	if e.tooltipFn != nil {
+		if tip := ec.Text(e.tooltipFn(ec, val)); tip != "" {
+			props["tooltip"] = tip
+		}
 	}
 
+	var err error
 	if e.kind == "repeatable_entry" {
-		children, err := e.evaluateRepeatableItems(ec, effPath, val)
-		if err != nil {
-			return wire.SchemaNode{}, err
-		}
-		if e.tooltipFn != nil {
-			if tip := e.tooltipFn(ec, val); tip != "" {
-				props["tooltip"] = tip
-			}
-		}
-		return wire.SchemaNode{
-			ID:          e.id,
-			Kind:        e.kind,
-			Path:        effPath,
-			Label:       label,
-			HelperText:  e.helperText,
-			Placeholder: e.placeholder,
-			Visible:     e.IsVisible(ec),
-			ColumnSpan:  e.columnSpan,
-			Props:       props,
-			Children:    children,
-		}, nil
+		node.Children, err = e.evaluateItems(ec, effPath, val)
+	} else {
+		e.evaluateValue(ec, val, props)
+		node.Children, err = evaluateNodes(e.children, ec, relPrefix)
+	}
+	if err != nil {
+		return wire.SchemaNode{}, err
+	}
+	node.HelperText = ec.Text(e.helperText)
+	node.Placeholder = ec.Text(e.placeholder)
+	node.Visible = true
+	node.Props = props
+	return node, nil
+}
+
+// evaluateValue adds the text of val, and the properties that depend on val, to props.
+func (e *Entry) evaluateValue(ec *EvalContext, val any, props map[string]any) {
+	switch e.kind {
+	case "icon_entry", "image_entry", "key_value_entry", "custom_entry":
+		// The other entries show only the text, which FormatStateUsing can make safe to show.
+		props["value"] = val
 	}
 
-	// Enum auto-detection for Label/Color/Icon when no explicit closure overrides.
-	formatted := ""
-	if e.formatFn != nil && val != nil {
-		formatted = e.formatFn(ec, val)
-	} else if hl, ok := val.(hasLabel); ok {
-		formatted = hl.Label()
-	} else if listItems, isList := sliceAsStrings(val); isList && (boolProp(e.props, "list_with_line_breaks") || boolProp(e.props, "bulleted")) {
-		props["items"] = listItems
-		formatted = strings.Join(listItems, "\n")
-	} else if val != nil {
-		formatted = fmt.Sprint(val)
-	} else if e.kind == "image_entry" && e.defaultImageURL != "" {
-		formatted = e.defaultImageURL
-	} else if e.placeholder != "" {
-		formatted = e.placeholder
-	}
-
-	if e.kind == "image_entry" && strings.TrimSpace(formatted) == "" && e.defaultImageURL != "" {
-		formatted = e.defaultImageURL
-	}
-
-	if e.words > 0 && formatted != "" {
-		fields := strings.Fields(formatted)
-		if len(fields) > e.words {
-			formatted = strings.Join(fields[:e.words], " ") + "..."
+	formatted := e.formattedText(ec, val, props)
+	if strings.TrimSpace(formatted) == "" {
+		formatted = ec.Text(e.placeholder)
+		if e.kind == "image_entry" {
+			formatted = e.defaultImageURL
 		}
-	}
-	if e.limit > 0 && formatted != "" {
-		runes := []rune(formatted)
-		if len(runes) > e.limit {
-			formatted = string(runes[:e.limit]) + "..."
-		}
-	}
-	if e.html {
-		formatted = SanitizeHTML(formatted)
 	}
 	props["formatted"] = formatted
 
@@ -451,302 +421,109 @@ func (e *Entry) evaluateWithPrefix(ec *EvalContext, relPrefix string) (wire.Sche
 	if e.copyable {
 		props["copyable"] = true
 	}
-
 	if e.colorFn != nil {
 		props["color"] = e.colorFn(ec, val)
-	} else if hc, ok := val.(hasColor); ok {
-		props["color"] = hc.Color()
+	} else if enum, ok := val.(hasColor); ok {
+		props["color"] = enum.Color()
 	}
-
 	if e.iconFn != nil {
 		props["icon"] = e.iconFn(ec, val)
-	} else if hi, ok := val.(hasIcon); ok {
-		props["icon"] = hi.Icon()
+	} else if enum, ok := val.(hasIcon); ok {
+		props["icon"] = enum.Icon()
 	}
-
 	if e.urlFn != nil {
-		if u := e.urlFn(ec, val); u != "" {
-			props["url"] = u
+		if url := SafeURL(e.urlFn(ec, val)); url != "" {
+			props["url"] = url
+		}
+	}
+}
+
+func (e *Entry) formattedText(ec *EvalContext, val any, props map[string]any) string {
+	if val == nil {
+		return ""
+	}
+	var formatted string
+	items, isList := convert.Labels(val)
+	switch {
+	case e.formatFn != nil:
+		formatted = e.formatFn(ec, val)
+	case isList && (props["list_with_line_breaks"] == true || props["bulleted"] == true):
+		props["items"] = items
+		formatted = strings.Join(items, "\n")
+	case isList:
+		formatted = strings.Join(items, ", ")
+	default:
+		formatted = convert.Display(val)
+		if enum, ok := val.(hasLabel); ok {
+			formatted = ec.Text(enum.Label())
 		}
 	}
 
-	if e.tooltipFn != nil {
-		if tip := e.tooltipFn(ec, val); tip != "" {
-			props["tooltip"] = tip
-		}
+	if words := strings.Fields(formatted); e.words > 0 && len(words) > e.words {
+		formatted = strings.Join(words[:e.words], " ") + "..."
 	}
-
-	children, err := evaluateNodesWithPrefix(e.children, ec, relPrefix)
-	if err != nil {
-		return wire.SchemaNode{}, err
+	if runes := []rune(formatted); e.limit > 0 && len(runes) > e.limit {
+		formatted = string(runes[:e.limit]) + "..."
 	}
-
-	return wire.SchemaNode{
-		ID:          e.id,
-		Kind:        e.kind,
-		Path:        effPath,
-		Label:       label,
-		HelperText:  e.helperText,
-		Placeholder: e.placeholder,
-		Visible:     e.IsVisible(ec),
-		ColumnSpan:  e.columnSpan,
-		Props:       props,
-		Children:    children,
-	}, nil
+	if e.html {
+		formatted = SanitizeHTML(formatted)
+	}
+	return formatted
 }
 
-type repeatableEntryItem struct {
-	key  string
-	data map[string]any
-}
-
-func (e *Entry) evaluateRepeatableItems(ec *EvalContext, effPath string, raw any) ([]wire.SchemaNode, error) {
-	items := normalizeEntryItems(raw)
-	if len(items) == 0 {
-		return nil, nil
-	}
-	out := make([]wire.SchemaNode, 0, len(items))
-	for _, it := range items {
-		nodes, err := evaluateNodesWithPrefix(e.children, ec.itemContext(it.data, effPath), "")
+// evaluateItems returns a node for each item of a repeatable entry.
+func (e *Entry) evaluateItems(ec *EvalContext, path string, value any) ([]wire.SchemaNode, error) {
+	var out []wire.SchemaNode
+	for key, item := range eachItem(value, entryItemAsMap) {
+		itemPath := path + "." + key
+		nodes, err := evaluateNodes(e.children, ec.itemContext(item, path, itemPath), "")
 		if err != nil {
 			return nil, err
 		}
-		itemPrefix := effPath + "." + it.key
-		prefixed := make([]wire.SchemaNode, 0, len(nodes))
-		for _, node := range nodes {
-			prefixed = append(prefixed, prefixSchemaNode(node, itemPrefix, it.key))
+		for i := range nodes {
+			nodes[i] = prefixSchemaNode(nodes[i], itemPath, key)
 		}
 		out = append(out, wire.SchemaNode{
-			ID:       e.id + "_item_" + it.key,
+			ID:       e.id + "_item_" + key,
 			Kind:     "repeatable_entry_item",
-			Path:     itemPrefix,
+			Path:     itemPath,
 			Visible:  true,
-			Props:    map[string]any{"item_key": it.key},
-			Children: prefixed,
+			Props:    map[string]any{"item_key": key},
+			Children: nodes,
 		})
 	}
 	return out, nil
 }
 
-func normalizeEntryItems(raw any) []repeatableEntryItem {
-	if raw == nil {
-		return nil
-	}
-	switch v := raw.(type) {
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(v))
-		out := make([]repeatableEntryItem, 0, len(keys))
-		for _, k := range keys {
-			if m, ok := entryItemAsMap(v[k]); ok {
-				out = append(out, repeatableEntryItem{key: k, data: m})
-			}
-		}
-		return out
-	case []any:
-		out := make([]repeatableEntryItem, 0, len(v))
-		for i, item := range v {
-			if m, ok := entryItemAsMap(item); ok {
-				out = append(out, repeatableEntryItem{key: strconv.Itoa(i), data: m})
-			}
-		}
-		return out
-	default:
-		rv := reflect.ValueOf(raw)
-		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
-			out := make([]repeatableEntryItem, 0, rv.Len())
-			for i := 0; i < rv.Len(); i++ {
-				if m, ok := entryItemAsMap(rv.Index(i).Interface()); ok {
-					out = append(out, repeatableEntryItem{key: strconv.Itoa(i), data: m})
-				}
-			}
-			return out
-		}
-		return nil
-	}
-}
-
+// entryItemAsMap returns the state of one item. It reads the fields of a struct with the
+// names that the fields of a record have, and keeps their Go types.
 func entryItemAsMap(item any) (map[string]any, bool) {
-	if item == nil {
-		return nil, false
-	}
-	if m, ok := item.(map[string]any); ok {
-		return m, true
-	}
-	rv := reflect.ValueOf(item)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil, false
-		}
-		rv = rv.Elem()
-	}
-	if rv.Kind() == reflect.Struct {
-		out := make(map[string]any)
-		extractStructToMap(rv, out)
+	rv := reflect.Indirect(reflect.ValueOf(item))
+	if rv.IsValid() && rv.Kind() == reflect.Struct {
+		out := make(map[string]any, rv.NumField())
+		structToMap(rv, out)
 		return out, true
 	}
 	return itemAsMap(item)
 }
 
-func extractStructToMap(rv reflect.Value, out map[string]any) {
-	t := rv.Type()
-	for i := 0; i < t.NumField(); i++ {
-		sf := t.Field(i)
-		if !sf.IsExported() {
+func structToMap(rv reflect.Value, out map[string]any) {
+	for i := range rv.NumField() {
+		field := rv.Type().Field(i)
+		if !field.IsExported() {
 			continue
 		}
-		fv := rv.Field(i)
-		if sf.Anonymous {
-			sub := fv
-			if sub.Kind() == reflect.Pointer && !sub.IsNil() {
-				sub = sub.Elem()
-			}
-			if sub.Kind() == reflect.Struct && sub.Type() != reflect.TypeOf(time.Time{}) {
-				extractStructToMap(sub, out)
+		if field.Anonymous {
+			embedded := reflect.Indirect(rv.Field(i))
+			if embedded.IsValid() && embedded.Kind() == reflect.Struct && embedded.Type() != reflect.TypeFor[time.Time]() {
+				structToMap(embedded, out)
 				continue
 			}
 		}
-		key, skip := entryStructFieldKey(sf)
-		if skip {
-			continue
-		}
-		out[key] = fv.Interface()
-	}
-}
-
-func entryStructFieldKey(sf reflect.StructField) (string, bool) {
-	for _, tagKey := range []string{"filago", "json", "db"} {
-		tag, ok := sf.Tag.Lookup(tagKey)
-		if !ok {
-			continue
-		}
-		name := strings.Split(tag, ",")[0]
-		if name == "-" {
-			return "", true
-		}
-		if name != "" {
-			return name, false
+		if key, ok := naming.FieldPath(field); ok {
+			out[key] = rv.Field(i).Interface()
 		}
 	}
-	return camelToSnake(sf.Name), false
-}
-
-func camelToSnake(s string) string {
-	var b strings.Builder
-	runes := []rune(s)
-	for i, r := range runes {
-		if unicode.IsUpper(r) {
-			if i > 0 {
-				prev := runes[i-1]
-				nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-				if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
-					b.WriteByte('_')
-				}
-			}
-			b.WriteRune(unicode.ToLower(r))
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func sliceAsStrings(val any) ([]string, bool) {
-	if val == nil {
-		return nil, false
-	}
-	switch v := val.(type) {
-	case []string:
-		return append([]string(nil), v...), true
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if hl, ok := item.(hasLabel); ok {
-				out = append(out, hl.Label())
-			} else if item != nil {
-				out = append(out, fmt.Sprint(item))
-			}
-		}
-		return out, true
-	default:
-		rv := reflect.ValueOf(val)
-		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
-			out := make([]string, 0, rv.Len())
-			for i := 0; i < rv.Len(); i++ {
-				elem := rv.Index(i).Interface()
-				if hl, ok := elem.(hasLabel); ok {
-					out = append(out, hl.Label())
-				} else if elem != nil {
-					out = append(out, fmt.Sprint(elem))
-				}
-			}
-			return out, true
-		}
-		return nil, false
-	}
-}
-
-func boolProp(props map[string]any, key string) bool {
-	v, _ := props[key].(bool)
-	return v
-}
-
-func formatRelativeTime(t time.Time, now time.Time) string {
-	diff := now.Sub(t)
-	future := diff < 0
-	if future {
-		diff = -diff
-	}
-	var unit string
-	switch {
-	case diff < 5*time.Second:
-		return "just now"
-	case diff < time.Minute:
-		secs := int(diff.Seconds())
-		if secs == 1 {
-			unit = "1 second"
-		} else {
-			unit = fmt.Sprintf("%d seconds", secs)
-		}
-	case diff < time.Hour:
-		mins := int(diff.Minutes())
-		if mins == 1 {
-			unit = "1 minute"
-		} else {
-			unit = fmt.Sprintf("%d minutes", mins)
-		}
-	case diff < 24*time.Hour:
-		hrs := int(diff.Hours())
-		if hrs == 1 {
-			unit = "1 hour"
-		} else {
-			unit = fmt.Sprintf("%d hours", hrs)
-		}
-	case diff < 30*24*time.Hour:
-		days := int(diff.Hours() / 24)
-		if days == 1 {
-			unit = "1 day"
-		} else {
-			unit = fmt.Sprintf("%d days", days)
-		}
-	case diff < 365*24*time.Hour:
-		months := int(diff.Hours() / (24 * 30))
-		if months == 1 {
-			unit = "1 month"
-		} else {
-			unit = fmt.Sprintf("%d months", months)
-		}
-	default:
-		years := int(diff.Hours() / (24 * 365))
-		if years == 1 {
-			unit = "1 year"
-		} else {
-			unit = fmt.Sprintf("%d years", years)
-		}
-	}
-	if future {
-		return "in " + unit
-	}
-	return unit + " ago"
 }
 
 // --- Complete Filament v5 Infolist Entry Constructors ---
