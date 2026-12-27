@@ -5,10 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"math"
+	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ type MemoryConfig[T any] struct {
 	KeyOf          func(T) string
 	SetKey         func(*T, string)
 	TenantOf       func(T) string
+	TenantColumn   string // Column that new records get their tenant in (default "tenant_id")
 	SoftDelete     bool
 	AllowedColumns map[string]struct{}
 	SearchColumns  []string
@@ -42,6 +42,8 @@ type MemoryRepository[T any] struct {
 	entries map[string]*memoryEntry[T]
 	order   []string
 	nextSeq int64
+
+	structColumns map[string]struct{}
 }
 
 // NewMemoryRepository constructs a thread-safe MemoryRepository seeded with initial records.
@@ -49,14 +51,17 @@ func NewMemoryRepository[T any](cfg MemoryConfig[T], initial ...T) *MemoryReposi
 	if cfg.KeyOf == nil {
 		cfg.KeyOf = defaultKeyOf[T]
 	}
+	columns := StructColumns[T]()
 	if cfg.AllowedColumns == nil {
-		cfg.AllowedColumns = StructColumns[T]()
+		cfg.AllowedColumns = columns
 	}
 
 	r := &MemoryRepository[T]{
 		cfg:     cfg,
 		entries: make(map[string]*memoryEntry[T], len(initial)),
 		order:   make([]string, 0, len(initial)),
+
+		structColumns: columns,
 	}
 	for _, rec := range initial {
 		r.insertLocked(&rec)
@@ -91,9 +96,30 @@ func (r *MemoryRepository[T]) inTenant(record T, tenantID string) bool {
 	return tenantID == "" || r.cfg.TenantOf == nil || r.cfg.TenantOf(record) == tenantID
 }
 
+// entryLocked returns the entry for key when it belongs to tenantID.
+func (r *MemoryRepository[T]) entryLocked(key, tenantID string) (*memoryEntry[T], bool) {
+	entry, ok := r.entries[key]
+	return entry, ok && r.inTenant(entry.record, tenantID)
+}
+
+// TenantColumn returns the column that holds the tenant of a record, or an empty string
+// when the records do not belong to a tenant. It implements TenantColumnProvider.
+func (r *MemoryRepository[T]) TenantColumn() string {
+	if r.cfg.TenantColumn != "" {
+		return r.cfg.TenantColumn
+	}
+	if _, exists := r.structColumns[defaultTenantColumn]; exists || r.cfg.TenantOf != nil {
+		return defaultTenantColumn
+	}
+	return ""
+}
+
+// SoftDeletes reports whether deleted records stay in the trash. It implements TrashedFinder.
+func (r *MemoryRepository[T]) SoftDeletes() bool { return r.cfg.SoftDelete }
+
 func defaultKeyOf[T any](record T) string {
 	if val, ok := ReadPath(record, "id"); ok && val != nil {
-		s := fmt.Sprint(val)
+		s := convert.Display(val)
 		if s != "" && s != "0" {
 			return s
 		}
@@ -112,11 +138,8 @@ func (r *MemoryRepository[T]) Find(_ context.Context, key string, tenantID strin
 	defer r.mu.RUnlock()
 
 	var zero T
-	entry, ok := r.entries[key]
+	entry, ok := r.entryLocked(key, tenantID)
 	if !ok || entry.deletedAt != nil {
-		return zero, ErrNotFound
-	}
-	if !r.inTenant(entry.record, tenantID) {
 		return zero, ErrNotFound
 	}
 	return entry.record, nil
@@ -128,11 +151,8 @@ func (r *MemoryRepository[T]) FindTrashed(_ context.Context, key string, tenantI
 	defer r.mu.RUnlock()
 
 	var zero T
-	entry, ok := r.entries[key]
+	entry, ok := r.entryLocked(key, tenantID)
 	if !ok {
-		return zero, false, ErrNotFound
-	}
-	if !r.inTenant(entry.record, tenantID) {
 		return zero, false, ErrNotFound
 	}
 	return entry.record, entry.deletedAt != nil, nil
@@ -163,6 +183,9 @@ func (r *MemoryRepository[T]) Create(_ context.Context, record *T) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if _, exists := r.entries[r.cfg.KeyOf(*record)]; exists {
+		return ErrDuplicateKey
+	}
 	r.insertLocked(record)
 	return nil
 }
@@ -186,11 +209,8 @@ func (r *MemoryRepository[T]) Delete(_ context.Context, key string, tenantID str
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry, ok := r.entries[key]
+	entry, ok := r.entryLocked(key, tenantID)
 	if !ok {
-		return ErrNotFound
-	}
-	if !r.inTenant(entry.record, tenantID) {
 		return ErrNotFound
 	}
 	if r.cfg.SoftDelete {
@@ -209,11 +229,8 @@ func (r *MemoryRepository[T]) Restore(_ context.Context, key string, tenantID st
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry, ok := r.entries[key]
+	entry, ok := r.entryLocked(key, tenantID)
 	if !ok {
-		return ErrNotFound
-	}
-	if !r.inTenant(entry.record, tenantID) {
 		return ErrNotFound
 	}
 	entry.deletedAt = nil
@@ -226,11 +243,7 @@ func (r *MemoryRepository[T]) ForceDelete(_ context.Context, key string, tenantI
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry, ok := r.entries[key]
-	if !ok {
-		return ErrNotFound
-	}
-	if !r.inTenant(entry.record, tenantID) {
+	if _, ok := r.entryLocked(key, tenantID); !ok {
 		return ErrNotFound
 	}
 	delete(r.entries, key)
@@ -250,15 +263,17 @@ func (r *MemoryRepository[T]) Reorder(_ context.Context, column string, orderedK
 	if !r.columnAllowed(column) {
 		return fmt.Errorf("%w: %s", ErrInvalidColumn, column)
 	}
-	for idx, key := range orderedKeys {
-		entry, ok := r.entries[key]
-		if !ok {
-			continue
+	rows := make([]RowPosition, 0, len(r.order))
+	for _, key := range r.order {
+		if entry, ok := r.entries[key]; ok && r.inTenant(entry.record, tenantID) {
+			rows = append(rows, RowPositionOf(key, entry.record, column))
 		}
-		if !r.inTenant(entry.record, tenantID) {
-			continue
-		}
-		if err := WritePath(&entry.record, column, idx+1); err != nil {
+	}
+	slices.SortFunc(rows, func(a, b RowPosition) int {
+		return cmp.Or(cmp.Compare(a.Position, b.Position), cmp.Compare(a.Key, b.Key))
+	})
+	for _, row := range MoveRows(rows, orderedKeys) {
+		if err := WritePath(&r.entries[row.Key].record, column, row.Position); err != nil {
 			return err
 		}
 	}
@@ -302,24 +317,22 @@ func (r *MemoryRepository[T]) Paginate(_ context.Context, spec QuerySpec, aggreg
 	}
 
 	if len(spec.Sorts) > 0 {
-		sort.SliceStable(matched, func(i, j int) bool {
+		slices.SortStableFunc(matched, func(a, b T) int {
 			for _, s := range spec.Sorts {
-				vi, _ := ReadPath(matched[i], s.Column)
-				vj, _ := ReadPath(matched[j], s.Column)
-				order := compareValues(vi, vj)
-				if order == 0 {
-					continue
-				}
+				va, _ := ReadPath(a, s.Column)
+				vb, _ := ReadPath(b, s.Column)
 				if strings.EqualFold(s.Direction, "desc") {
-					return order > 0
+					va, vb = vb, va
 				}
-				return order < 0
+				if order := compareValues(va, vb); order != 0 {
+					return order
+				}
 			}
-			return r.cfg.KeyOf(matched[i]) < r.cfg.KeyOf(matched[j])
+			return cmp.Compare(r.cfg.KeyOf(a), r.cfg.KeyOf(b))
 		})
 	}
 
-	summaries := computeMemorySummaries(matched, aggregates)
+	summaries := memorySummaries(matched, aggregates)
 	total := int64(len(matched))
 
 	perPage := spec.PerPage
@@ -389,10 +402,11 @@ func (r *MemoryRepository[T]) validateFilters(clauses []FilterClause) error {
 		if c.Key != "" && !r.columnAllowed(c.Key) {
 			return fmt.Errorf("%w: filter %q", ErrInvalidColumn, c.Key)
 		}
-		if len(c.Children) > 0 {
-			if err := r.validateFilters(c.Children); err != nil {
-				return err
-			}
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		if err := r.validateFilters(c.Children); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -405,11 +419,7 @@ func (r *MemoryRepository[T]) effectiveSearchColumns(spec QuerySpec) []string {
 	if len(r.cfg.SearchColumns) > 0 {
 		return r.cfg.SearchColumns
 	}
-	cols := make([]string, 0, len(r.cfg.AllowedColumns))
-	for k := range r.cfg.AllowedColumns {
-		cols = append(cols, k)
-	}
-	return cols
+	return slices.Collect(maps.Keys(r.cfg.AllowedColumns))
 }
 
 func matchesTrashed[T any](entry *memoryEntry[T], trashed string) bool {
@@ -433,7 +443,7 @@ func matchesSearch(record any, query string, columns []string) bool {
 		if !ok || val == nil {
 			continue
 		}
-		if strings.Contains(strings.ToLower(fmt.Sprint(val)), q) {
+		if strings.Contains(strings.ToLower(convert.Display(val)), q) {
 			return true
 		}
 	}
@@ -441,134 +451,81 @@ func matchesSearch(record any, query string, columns []string) bool {
 }
 
 func matchesFilters(record any, clauses []FilterClause) bool {
-	for _, c := range clauses {
-		if !matchClause(record, c) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(clauses, func(c FilterClause) bool { return !matchClause(record, c) })
 }
 
 func matchClause(record any, c FilterClause) bool {
 	if len(c.Children) > 0 {
 		if strings.EqualFold(c.Combiner, "or") {
-			for _, child := range c.Children {
-				if matchClause(record, child) {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(c.Children, func(child FilterClause) bool { return matchClause(record, child) })
 		}
-		for _, child := range c.Children {
-			if !matchClause(record, child) {
-				return false
-			}
-		}
-		return true
+		return matchesFilters(record, c.Children)
 	}
 
-	val, exists := ReadPath(record, c.Key)
-	op := strings.ToLower(c.Operator)
-	if op == "" {
-		op = "eq"
-	}
-
-	switch op {
+	value, _ := ReadPath(record, c.Key)
+	isNull := isNilValue(value)
+	switch c.Operator {
 	case "null":
-		return !exists || isNilValue(val)
+		return isNull
 	case "not_null":
-		return exists && !isNilValue(val)
-	case "eq":
-		return compareValues(val, c.Value) == 0
+		return !isNull
+	case "", "eq":
+		if isNilValue(c.Value) {
+			return isNull
+		}
+	}
+	if isNull {
+		return false
+	}
+
+	order := compareValues(value, c.Value)
+	text, search := strings.ToLower(convert.Display(value)), strings.ToLower(convert.Display(c.Value))
+	switch c.Operator {
+	case "", "eq":
+		return order == 0
 	case "neq":
-		return compareValues(val, c.Value) != 0
+		return order != 0
 	case "gt":
-		return compareValues(val, c.Value) > 0
+		return order > 0
 	case "gte":
-		return compareValues(val, c.Value) >= 0
+		return order >= 0
 	case "lt":
-		return compareValues(val, c.Value) < 0
+		return order < 0
 	case "lte":
-		return compareValues(val, c.Value) <= 0
+		return order <= 0
 	case "contains":
-		if !exists || isNilValue(val) {
-			return false
-		}
-		return strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+		return strings.Contains(text, search)
 	case "not_contains":
-		if !exists || isNilValue(val) {
-			return false
-		}
-		return !strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+		return !strings.Contains(text, search)
 	case "starts_with":
-		if !exists || isNilValue(val) {
-			return false
-		}
-		return strings.HasPrefix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+		return strings.HasPrefix(text, search)
 	case "ends_with":
-		if !exists || isNilValue(val) {
-			return false
-		}
-		return strings.HasSuffix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(c.Value)))
+		return strings.HasSuffix(text, search)
 	case "in":
-		return valueInSlice(val, c.Value)
+		return valueInList(value, c.Value)
 	case "not_in":
-		return !valueInSlice(val, c.Value)
+		return !valueInList(value, c.Value)
 	case "between":
-		rv := reflect.ValueOf(c.Value)
-		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Len() == 2 {
-			low := rv.Index(0).Interface()
-			high := rv.Index(1).Interface()
-			return compareValues(val, low) >= 0 && compareValues(val, high) <= 0
-		}
-		return false
+		low, high, ok := c.Bounds()
+		return ok && compareValues(value, low) >= 0 && compareValues(value, high) <= 0
 	case "date_eq":
-		da, oka := extractDateString(val)
-		db, okb := extractDateString(c.Value)
-		return exists && oka && okb && da == db
+		return compareDays(value, c.Value, func(order int) bool { return order == 0 })
 	case "date_gt":
-		da, oka := extractDateString(val)
-		db, okb := extractDateString(c.Value)
-		return exists && oka && okb && da > db
+		return compareDays(value, c.Value, func(order int) bool { return order > 0 })
 	case "date_lt":
-		da, oka := extractDateString(val)
-		db, okb := extractDateString(c.Value)
-		return exists && oka && okb && da < db
-	case "is_true":
-		b, ok := asBoolValue(val)
-		return exists && ok && b
-	case "is_false":
-		b, ok := asBoolValue(val)
-		return exists && ok && !b
+		return compareDays(value, c.Value, func(order int) bool { return order < 0 })
+	case "is_true", "is_false":
+		isTrue, err := strconv.ParseBool(text)
+		return err == nil && isTrue == (c.Operator == "is_true")
 	default:
 		return false
 	}
 }
 
-func extractDateString(v any) (string, bool) {
-	t, ok := convert.Time(v)
-	if !ok {
-		return "", false
-	}
-	return t.Format(time.DateOnly), true
-}
-
-func asBoolValue(v any) (bool, bool) {
-	if isNilValue(v) {
-		return false, false
-	}
-	switch b := v.(type) {
-	case bool:
-		return b, true
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-		n, err := toInt64(b)
-		return n != 0, err == nil
-	case string:
-		parsed, err := strconv.ParseBool(strings.TrimSpace(b))
-		return parsed, err == nil
-	default:
-		return false, false
-	}
+func compareDays(a, b any, valid func(order int) bool) bool {
+	timeA, okA := convert.Time(a)
+	timeB, okB := convert.Time(b)
+	return okA && okB && valid(strings.Compare(timeA.Format(time.DateOnly), timeB.Format(time.DateOnly)))
 }
 
 func isNilValue(v any) bool {
@@ -583,13 +540,13 @@ func isNilValue(v any) bool {
 	return false
 }
 
-func valueInSlice(target any, list any) bool {
+func valueInList(value, list any) bool {
 	rv := reflect.ValueOf(list)
-	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
-		return compareValues(target, list) == 0
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return compareValues(value, list) == 0
 	}
-	for i := 0; i < rv.Len(); i++ {
-		if compareValues(target, rv.Index(i).Interface()) == 0 {
+	for i := range rv.Len() {
+		if compareValues(value, rv.Index(i).Interface()) == 0 {
 			return true
 		}
 	}
@@ -629,68 +586,54 @@ func compareValues(a, b any) int {
 		return cmp.Compare(fa, fb)
 	}
 
-	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
+	return strings.Compare(convert.Display(a), convert.Display(b))
 }
 
-func computeMemorySummaries[T any](items []T, aggregates []AggregateRequest) map[string]map[string]any {
+func memorySummaries[T any](items []T, aggregates []AggregateRequest) map[string]map[string]any {
 	if len(aggregates) == 0 {
 		return nil
 	}
 	out := make(map[string]map[string]any)
-	for _, agg := range aggregates {
-		colMap, ok := out[agg.Column]
-		if !ok {
-			colMap = make(map[string]any)
-			out[agg.Column] = colMap
+	for _, request := range aggregates {
+		var value any = int64(len(items))
+		if request.Func != "count" {
+			value = memoryAggregate(items, request)
 		}
-		fn := strings.ToLower(agg.Func)
-		switch fn {
-		case "count":
-			colMap[fn] = int64(len(items))
-		case "sum", "avg", "min", "max":
-			var sum float64
-			var count int
-			minVal := math.Inf(1)
-			maxVal := math.Inf(-1)
-			for _, item := range items {
-				val, exists := ReadPath(item, agg.Column)
-				if !exists || isNilValue(val) {
-					continue
-				}
-				f, ok := convert.Float(val)
-				if !ok {
-					continue
-				}
-				sum += f
-				count++
-				if f < minVal {
-					minVal = f
-				}
-				if f > maxVal {
-					maxVal = f
-				}
-			}
-			switch fn {
-			case "sum":
-				colMap[fn] = sum
-			case "avg":
-				if count > 0 {
-					colMap[fn] = sum / float64(count)
-				} else {
-					colMap[fn] = 0.0
-				}
-			case "min":
-				if count > 0 {
-					colMap[fn] = minVal
-				}
-			case "max":
-				if count > 0 {
-					colMap[fn] = maxVal
-				}
-			}
+		if value == nil {
+			continue
 		}
+		if out[request.Column] == nil {
+			out[request.Column] = make(map[string]any)
+		}
+		out[request.Column][request.Func] = value
 	}
 	return out
+}
+
+func memoryAggregate[T any](items []T, request AggregateRequest) any {
+	var values []any
+	var sum float64
+	for _, item := range items {
+		if value, _ := ReadPath(item, request.Column); !isNilValue(value) {
+			values = append(values, value)
+			n, _ := convert.Float(value)
+			sum += n
+		}
+	}
+	switch {
+	case request.Func == "sum":
+		return sum
+	case len(values) == 0:
+		return nil
+	case request.Func == "avg":
+		return sum / float64(len(values))
+	case request.Func == "min":
+		return slices.MinFunc(values, compareValues)
+	case request.Func == "max":
+		return slices.MaxFunc(values, compareValues)
+	default:
+		return nil
+	}
 }
 
 func encodeOffsetCursor(offset int) string {
@@ -703,77 +646,4 @@ func decodeOffsetCursor(cursor string) (int, error) {
 		return 0, err
 	}
 	return strconv.Atoi(string(b))
-}
-
-const defaultMaxCollectedKeys = 10000
-
-// CollectMatchingKeys paginates through repo with spec and collects all matching
-// primary keys up to maxKeys (defaults to 10,000 when maxKeys <= 0).
-func CollectMatchingKeys[T any](ctx context.Context, repo Repository[T], spec QuerySpec, maxKeys int) ([]string, error) {
-	if repo == nil {
-		return []string{}, nil
-	}
-	if maxKeys <= 0 {
-		maxKeys = defaultMaxCollectedKeys
-	}
-
-	pageSpec := spec
-	pageSpec.Page = 1
-	pageSpec.Cursor = ""
-	pageSpec.EagerLoads = nil
-	pageSpec.WithCounts = nil
-	pageSpec.WithAggregates = nil
-	if pageSpec.PerPage <= 0 || pageSpec.PerPage > 500 {
-		pageSpec.PerPage = 500
-	}
-	if pageSpec.PerPage > maxKeys {
-		pageSpec.PerPage = maxKeys
-	}
-
-	useCursor := strings.EqualFold(pageSpec.Pagination, "cursor")
-	keys := make([]string, 0)
-	seen := make(map[string]struct{})
-
-	for len(keys) < maxKeys {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		res, err := repo.Paginate(ctx, pageSpec, nil)
-		if err != nil {
-			return nil, err
-		}
-		if len(res.Items) == 0 {
-			break
-		}
-		for _, item := range res.Items {
-			key := repo.KeyOf(item)
-			if key == "" {
-				continue
-			}
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			keys = append(keys, key)
-			if len(keys) >= maxKeys {
-				return keys, nil
-			}
-		}
-		if useCursor {
-			if res.NextCursor == "" {
-				break
-			}
-			pageSpec.Cursor = res.NextCursor
-		} else {
-			if len(res.Items) < pageSpec.PerPage {
-				break
-			}
-			if res.Total > 0 && int64(pageSpec.Page*pageSpec.PerPage) >= res.Total {
-				break
-			}
-			pageSpec.Page++
-		}
-	}
-
-	return keys, nil
 }

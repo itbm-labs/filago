@@ -457,6 +457,19 @@ func TestCollectMatchingKeys(t *testing.T) {
 		t.Fatalf("cursor expected %d keys, got %v", len(wantAll), cursorKeys)
 	}
 
+	// Without a limit, all records are collected.
+	many := make([]sampleOrder, 0, 10500)
+	for i := range 10500 {
+		many = append(many, sampleOrder{ID: fmt.Sprintf("m_%05d", i), TenantID: "t1"})
+	}
+	manyRepo := data.NewMemoryRepository(data.MemoryConfig[sampleOrder]{
+		KeyOf: func(o sampleOrder) string { return o.ID },
+	}, many...)
+	allKeys, err := data.CollectMatchingKeys[sampleOrder](ctx, manyRepo, data.QuerySpec{}, 0)
+	if err != nil || len(allKeys) != len(many) {
+		t.Fatalf("expected %d keys, got %d err=%v", len(many), len(allKeys), err)
+	}
+
 	// Canceled context returns context error.
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
@@ -528,5 +541,26 @@ func TestMemoryRepositorySeedKeysAndLargePages(t *testing.T) {
 	page, err := repo.Paginate(ctx, data.QuerySpec{Page: math.MaxInt, PerPage: 25}, nil)
 	if err != nil || page.Total != 3 || len(page.Items) != 0 {
 		t.Fatalf("expected an empty page of 3 records, got %+v, %v", page, err)
+	}
+}
+
+func TestDehydrateClearsNullableFields(t *testing.T) {
+	type record struct {
+		DueAt  *time.Time `json:"due_at"`
+		Note   *string    `json:"note"`
+		Title  string     `json:"title"`
+		Active bool       `json:"active"`
+	}
+	r := record{DueAt: new(time.Now()), Note: new("text"), Title: "text", Active: true}
+	accessor := data.CompileAccessor[record]()
+	paths := map[string]struct{}{"due_at": {}, "note": {}, "title": {}, "active": {}}
+	if err := accessor.Dehydrate(map[string]any{"due_at": "", "note": "", "title": "", "active": ""}, &r, paths); err != nil {
+		t.Fatal(err)
+	}
+	if r != (record{}) {
+		t.Errorf("record = %+v, want no values", r)
+	}
+	if err := accessor.Dehydrate(map[string]any{"active": float64(1)}, &r, paths); err != nil || !r.Active {
+		t.Errorf("active = %v, %v", r.Active, err)
 	}
 }
