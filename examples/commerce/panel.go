@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
@@ -303,8 +305,6 @@ func NewAdminPanel(
 		Locale("en-GB", "ltr").
 		DatabaseTransactions().
 		UnsavedChangesAlerts().
-		Login().
-		MFA().
 		Clusters(filago.Cluster{
 			Slug:  "settings",
 			Title: "Settings",
@@ -321,10 +321,7 @@ func NewAdminPanel(
 				if err != nil {
 					return nil, err
 				}
-				var revenue float64
-				if res.Summaries != nil && res.Summaries["total_cents"] != nil {
-					revenue, _ = res.Summaries["total_cents"]["sum"].(float64)
-				}
+				revenue, _ := res.Summaries["total_cents"]["sum"].(float64)
 				return []wire.StatItem{
 					widget.Stat("Total Orders", fmt.Sprintf("%d", res.Total)),
 					widget.Stat("Gross Revenue", fmt.Sprintf("£%.2f", revenue/100)),
@@ -359,8 +356,7 @@ type WorkspaceTenantProvider struct {
 func (*WorkspaceTenantProvider) SlugParam() string { return "tenant" }
 
 func (p *WorkspaceTenantProvider) ResolveTenant(r *web.Request) (filago.Tenant, error) {
-	slug := r.PathValue("tenant")
-	w, ok := p.Workspaces[slug]
+	w, ok := p.Workspaces[r.PathValue("tenant")]
 	if !ok {
 		return nil, data.ErrNotFound
 	}
@@ -368,16 +364,9 @@ func (p *WorkspaceTenantProvider) ResolveTenant(r *web.Request) (filago.Tenant, 
 }
 
 func (p *WorkspaceTenantProvider) UserTenants(_ context.Context, user filago.PanelUser) ([]filago.Tenant, error) {
-	if user == nil {
-		return nil, nil
-	}
-	allowed := make(map[string]struct{})
-	for _, id := range p.Members[user.FilagoID()] {
-		allowed[id] = struct{}{}
-	}
 	var out []filago.Tenant
-	for _, w := range p.Workspaces {
-		if _, ok := allowed[w.ID]; ok {
+	for _, slug := range slices.Sorted(maps.Keys(p.Workspaces)) {
+		if w := p.Workspaces[slug]; slices.Contains(p.Members[user.FilagoID()], w.ID) {
 			out = append(out, w)
 		}
 	}
@@ -385,15 +374,7 @@ func (p *WorkspaceTenantProvider) UserTenants(_ context.Context, user filago.Pan
 }
 
 func (p *WorkspaceTenantProvider) CanAccessTenant(_ context.Context, user filago.PanelUser, tenantID string) bool {
-	if user == nil {
-		return false
-	}
-	for _, id := range p.Members[user.FilagoID()] {
-		if id == tenantID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(p.Members[user.FilagoID()], tenantID)
 }
 
 // NewMultiTenantAdminPanel wires the Commerce example panel with a path-prefixed

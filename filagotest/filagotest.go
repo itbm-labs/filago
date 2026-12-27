@@ -4,8 +4,8 @@
 package filagotest
 
 import (
+	"cmp"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -160,6 +160,11 @@ func (h *Harness) prefix() string {
 	return h.basePath
 }
 
+// recordPath returns the path of a record, relative to the panel. A key can contain a slash.
+func recordPath(slug, recordKey string) string {
+	return strings.Trim(slug, "/") + "/" + url.PathEscape(recordKey)
+}
+
 func (h *Harness) inertiaClient() *laraveltest.Client {
 	return h.client.WithHeader("X-Inertia", "true")
 }
@@ -189,13 +194,13 @@ func (h *Harness) VisitCreate(slug string) *webtest.Response {
 // VisitView visits a Resource's View (Infolist) page.
 func (h *Harness) VisitView(slug, recordKey string) *webtest.Response {
 	h.t.Helper()
-	return h.Visit(slug + "/" + recordKey)
+	return h.Visit(recordPath(slug, recordKey))
 }
 
 // VisitEdit visits a Resource's Edit page.
 func (h *Harness) VisitEdit(slug, recordKey string) *webtest.Response {
 	h.t.Helper()
-	return h.Visit(slug + "/" + recordKey + "/edit")
+	return h.Visit(recordPath(slug, recordKey) + "/edit")
 }
 
 // VisitProfile visits the authenticated user's Profile page (`GET {base}/profile`).
@@ -229,13 +234,13 @@ func (h *Harness) StoreResource(slug string, state map[string]any) *webtest.Resp
 // UpdateResource submits a JSON state payload to PUT /{panel}/{slug}/{recordKey}.
 func (h *Harness) UpdateResource(slug, recordKey string, state map[string]any) *webtest.Response {
 	h.t.Helper()
-	return h.client.PutJSON(h.prefix()+"/"+strings.Trim(slug, "/")+"/"+recordKey, map[string]any{"state": state})
+	return h.client.PutJSON(h.prefix()+"/"+recordPath(slug, recordKey), map[string]any{"state": state})
 }
 
 // DeleteResource sends DELETE /{panel}/{slug}/{recordKey}.
 func (h *Harness) DeleteResource(slug, recordKey string) *webtest.Response {
 	h.t.Helper()
-	return h.client.DeleteJSON(h.prefix() + "/" + strings.Trim(slug, "/") + "/" + recordKey)
+	return h.client.DeleteJSON(h.prefix() + "/" + recordPath(slug, recordKey))
 }
 
 // GlobalSearch calls GET /{panel}/_search?q=...
@@ -247,27 +252,28 @@ func (h *Harness) GlobalSearch(query string) *webtest.Response {
 // EvaluateSchema dispatches POST /{panel}/_schema/evaluate.
 func (h *Harness) EvaluateSchema(req wire.SchemaEvalRequest) *webtest.Response {
 	h.t.Helper()
-	if req.WireVersion == "" {
-		req.WireVersion = wire.Version
-	}
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
 	return h.client.PostJSON(h.prefix()+"/_schema/evaluate", req)
+}
+
+// SearchOptions sends POST {base}/_schema/options with an auto-filled wire version.
+func (h *Harness) SearchOptions(req wire.SchemaOptionsRequest) *webtest.Response {
+	h.t.Helper()
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
+	return h.client.PostJSON(h.prefix()+"/_schema/options", req)
 }
 
 // ValidateWizardStep dispatches POST /{panel}/_schema/validate-step.
 func (h *Harness) ValidateWizardStep(req wire.WizardValidateRequest) *webtest.Response {
 	h.t.Helper()
-	if req.WireVersion == "" {
-		req.WireVersion = wire.Version
-	}
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
 	return h.client.PostJSON(h.prefix()+"/_schema/validate-step", req)
 }
 
 // MutateCell dispatches PATCH /{panel}/_table/cell.
 func (h *Harness) MutateCell(req wire.TableCellMutationRequest) *webtest.Response {
 	h.t.Helper()
-	if req.WireVersion == "" {
-		req.WireVersion = wire.Version
-	}
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
 	return h.client.PatchJSON(h.prefix()+"/_table/cell", req)
 }
 
@@ -285,25 +291,27 @@ func (h *Harness) FetchRelationTable(resourceSlug, recordKey, relationKey string
 // FetchRelationTableWithToken fetches GET /{panel}/_relation/table with an explicit signed context_token.
 func (h *Harness) FetchRelationTableWithToken(contextToken string, extraQuery ...string) *webtest.Response {
 	h.t.Helper()
-	u := fmt.Sprintf("%s/_relation/table?context_token=%s", h.prefix(), contextToken)
-	if len(extraQuery) > 0 && extraQuery[0] != "" {
-		u += "&" + strings.TrimPrefix(extraQuery[0], "?")
-	}
-	return h.client.GetJSON(u)
+	return h.getRelationTable(url.Values{"context_token": {contextToken}}, extraQuery)
 }
 
 // FetchRelationTableRaw fetches GET /{panel}/_relation/table without a context_token (useful for
 // verifying that unsigned requests are rejected with 403 Forbidden).
 func (h *Harness) FetchRelationTableRaw(resourceSlug, recordKey, relationKey string, extraQuery ...string) *webtest.Response {
 	h.t.Helper()
-	u := fmt.Sprintf("%s/_relation/table?resource=%s&record=%s&relation=%s",
-		h.prefix(),
-		strings.Trim(resourceSlug, "/"),
-		recordKey,
-		relationKey,
-	)
-	if len(extraQuery) > 0 && extraQuery[0] != "" {
-		u += "&" + strings.TrimPrefix(extraQuery[0], "?")
+	return h.getRelationTable(url.Values{
+		"resource": {strings.Trim(resourceSlug, "/")},
+		"record":   {recordKey},
+		"relation": {relationKey},
+	}, extraQuery)
+}
+
+func (h *Harness) getRelationTable(query url.Values, extraQuery []string) *webtest.Response {
+	h.t.Helper()
+	u := h.prefix() + "/_relation/table?" + query.Encode()
+	for _, extra := range extraQuery {
+		if extra != "" {
+			u += "&" + strings.TrimPrefix(extra, "?")
+		}
 	}
 	return h.client.GetJSON(u)
 }
@@ -340,18 +348,14 @@ func (h *Harness) relationContextToken(resourceSlug, recordKey, relationKey stri
 // MountAction dispatches POST /{panel}/_action/mount.
 func (h *Harness) MountAction(req wire.ActionMountRequest) *webtest.Response {
 	h.t.Helper()
-	if req.WireVersion == "" {
-		req.WireVersion = wire.Version
-	}
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
 	return h.client.PostJSON(h.prefix()+"/_action/mount", req)
 }
 
 // SubmitAction dispatches POST /{panel}/_action/submit.
 func (h *Harness) SubmitAction(req wire.ActionSubmitRequest) *webtest.Response {
 	h.t.Helper()
-	if req.WireVersion == "" {
-		req.WireVersion = wire.Version
-	}
+	req.WireVersion = cmp.Or(req.WireVersion, wire.Version)
 	return h.client.PostJSON(h.prefix()+"/_action/submit", req)
 }
 
@@ -368,7 +372,7 @@ func (h *Harness) StageUpload(filename string, content []byte) *webtest.Response
 // DeleteUpload sends DELETE /{panel}/_uploads/{token} to remove a staged temporary upload.
 func (h *Harness) DeleteUpload(token string) *webtest.Response {
 	h.t.Helper()
-	return h.client.DeleteJSON(h.prefix() + "/_uploads/" + token)
+	return h.client.DeleteJSON(h.prefix() + "/_uploads/" + url.PathEscape(token))
 }
 
 // --- Domain Assertion Helpers ---
