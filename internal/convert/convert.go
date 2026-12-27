@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -122,10 +123,67 @@ func FormatMoney(symbol string, n, divideBy float64) string {
 	return symbol + amount
 }
 
-// Display returns the text for v, with an empty string for nil in place of "<nil>".
+// Display returns the text for v. Unlike fmt.Sprint, it returns an empty string for nil and
+// never uses an exponent for a float. JSON numbers are float64 values, so without this rule
+// the number 12345678 becomes "1.2345678e+07".
 func Display(v any) string {
-	if v == nil {
+	switch n := v.(type) {
+	case nil:
 		return ""
+	case float64:
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(n), 'f', -1, 32)
+	case []byte:
+		return string(n)
+	case time.Time:
+		return displayTime(n)
+	case *time.Time:
+		if n == nil {
+			return ""
+		}
+		return displayTime(*n)
+	default:
+		return fmt.Sprint(v)
 	}
-	return fmt.Sprint(v)
+}
+
+// displayTime returns a date, with its time of day when it is not midnight.
+func displayTime(t time.Time) string {
+	switch {
+	case t.IsZero():
+		return ""
+	case t.Equal(t.Truncate(24 * time.Hour)):
+		return t.Format(time.DateOnly)
+	default:
+		return t.Format(time.DateTime)
+	}
+}
+
+// Label returns the label of an enum value with a Label method, and the text of any other
+// value.
+func Label(v any) string {
+	if enum, ok := v.(interface{ Label() string }); ok {
+		return enum.Label()
+	}
+	return Display(v)
+}
+
+// Labels returns the label of each value in a slice or array, without the empty ones. The
+// result is false when v is not a list.
+func Labels(v any) ([]string, bool) {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
+		return nil, false
+	}
+	if _, isText := v.([]byte); isText {
+		return nil, false
+	}
+	labels := make([]string, 0, rv.Len())
+	for i := range rv.Len() {
+		if label := Label(rv.Index(i).Interface()); label != "" {
+			labels = append(labels, label)
+		}
+	}
+	return labels, true
 }

@@ -16,3 +16,17 @@ func TestHumanize(t *testing.T) {
 		}
 	}
 }
+
+func TestSingular(t *testing.T) {
+	for plural, want := range map[string]string{
+		"Orders": "Order", "Companies": "Company", "Boxes": "Box", "Batches": "Batch", "Brushes": "Brush",
+		"Expenses": "Expense", "Courses": "Course", "Warehouses": "Warehouse", "Purchases": "Purchase",
+		"Statuses": "Status", "Status": "Status", "Addresses": "Address", "Address": "Address", "Prizes": "Prize",
+		"Order Items": "Order Item", "People": "Person", "Sales people": "Sales person", "Movies": "Movie",
+		"News": "News", "Staff": "Staff", "S": "S", "": "",
+	} {
+		if got := Singular(plural); got != want {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, want)
+		}
+	}
+}
