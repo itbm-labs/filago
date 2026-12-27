@@ -25,7 +25,7 @@ func (u User) CanAccessPanel(_ context.Context, _ string) bool { return u.IsAdmi
 
 ## 3. Build Your Panel
 
-Use `filago.WithLaravelAuth[User](panel, ...)` to wire native Laravel Go session authentication, password reset, email verification, user profile updates, and TOTP MFA in one call (or supply a custom `AuthProvider` via `panel.WithAuthProvider(...)` / lightweight `panel.UserResolver(...)`):
+Use `filago.WithLaravelAuth[models.User](panel, ...)` to wire native Laravel Go session authentication, password reset, email verification, user profile updates, and TOTP MFA in one call (or supply a custom `AuthProvider` via `panel.WithAuthProvider(...)` / lightweight `panel.UserResolver(...)`):
 
 ```go
 package panels
@@ -78,13 +78,20 @@ func Admin(signingKey []byte) *filago.Panel {
 		Profile().
 		MFA()
 
-	return filago.WithLaravelAuth[User](p, filago.LaravelAuthConfig[User]{
+	return filago.WithLaravelAuth[models.User](p, filago.LaravelAuthConfig[User]{
 		TOTPIssuer: "Acme Ops",
-		MFAStore:   filago.NewMemoryMFAStore(), // Replace with a DB-backed filago.MFAStore in production
-		// Optional: wire Email OTP delivery via SendEmailOTP: func(ctx context.Context, user User, code string) error { ... }
+		MFAStore:   filago.NewMemoryMFAStore(), // For development only
+		// Optional: SendEmailOTP: func(ctx context.Context, user filago.PanelUser, code string) error { ... }
 	})
 }
 ```
+
+Each option has its own requirements. `Boot()` reports an error when one is missing:
+
+- `Login()` and the other sign-in pages need an `AuthProvider`.
+- `MFA()` also needs an `MFAStore`. `NewMemoryMFAStore()` loses all data when the process stops, which turns off MFA for each user. In production, store the `filago.MFARecord` values in your database.
+
+A failed sign-in counts towards an attempt limit for the IP address and for the email address. After sign-in, the user returns to the page that they requested.
 
 ## 4. Install as a First-Class `laravel.Package`
 
@@ -93,12 +100,19 @@ In `bootstrap/app.go`:
 ```go
 import (
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/inertia"
+
 	"github.com/itbm-labs/filago"
 	"github.com/itbm-labs/filago/commands"
 )
 
 func Options() laravel.Options {
 	return laravel.Options{
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[models.User]{}, inertia.Middleware{})
+		},
 		Packages: []laravel.Package{
 			filago.Package(panels.Admin(signingKey)).
 				WithCommands(commands.All()...),
@@ -106,6 +120,11 @@ func Options() laravel.Options {
 	}
 }
 ```
+
+The `web` middleware group must contain both of these entries:
+
+- `auth.Session[models.User]{}` keeps the user in the session. Without it, sign-in with `WithLaravelAuth` fails with status 500. Use the same user type as in `WithLaravelAuth`.
+- `inertia.Middleware{}` renders the pages.
 
 `filago.Package(...)` automatically registers:
 - All panel, auth, profile, tenant, sub-protocol, custom page, cluster, and resource routes (`RegisterRoutes`).

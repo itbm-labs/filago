@@ -6,7 +6,8 @@ Implement `filago.Tenant` and `filago.TenantProvider` and attach via `panel.Tena
 
 - By default, panel routes mount under `/{panel}/{slugParam}/...` (e.g. `/admin/acme/orders`).
 - **Subdomain Tenancy (`filago.SubdomainTenantProvider`):** Implement `TenantDomainPattern() string` (e.g. `"{tenant}.example.com"`) on your `TenantProvider` to mount tenant-scoped panel routes on a subdomain without a path slug prefix.
-- **Tenant Registration (`filago.TenantRegistrar`):** Implement `RegisterTenantSchema()` and `CreateTenant(ctx, user, state)` to mount `GET/POST /{panel}/tenants/new` (rendered via `Filago/TenantForm`).
+- **Tenant Registration (`filago.TenantRegistrar`):** Implement `RegisterTenantSchema()` and `CreateTenant(ctx, user, state)` to mount `GET/POST /{panel}/tenants/new` (rendered via `Filago/TenantForm`). Live fields, option search, and uploads work in this form.
+- **Panel URL:** `/{panel}` opens the first tenant of the user. A user without a tenant goes to the registration page, or gets `403` when the panel has no registration page.
 - **Tenant Profile (`filago.TenantProfileProvider`):** Implement `TenantProfileSchema()`, `HydrateTenant`, and `UpdateTenant` to mount `GET/PUT {base}/tenant-profile` (rendered via `Filago/TenantForm`).
 - **Tenant Billing (`filago.TenantBillingProvider`):** Implement `BillingURL(ctx, tenant)` and `EnsureSubscribed(r, tenant)` to expose `auth.tenant_billing_url` in the tenant menu and enforce subscription access inside Panel middleware.
 - **Tenant Menu Customization:** Add workspace dropdown items with `panel.TenantMenuItems(items...)`.
@@ -28,6 +29,8 @@ panel.Clusters(filago.Cluster{
 	Icon:  "heroicon-o-cog-6-tooth",
 })
 ```
+
+`Boot()` reports an error when a resource or page uses an unknown cluster. The cluster URL opens the first item that the user can access.
 
 Implement `ClusterSlug() string` on a `Resource[T]` or call `.ClusterSlug("settings")` on `filago.NewPage(...)`.
 
@@ -84,6 +87,7 @@ export const registry = createFilagoReactApp({
 - **A component name:** the component renders when `p.RenderHook` returns an entry with that `Component`, and receives the entry's `Props`.
 - **A slot name:** the component always renders in that slot, and the server is not involved.
 
+- Translate the texts of your components with `const t = useTranslate()` and `t('ui.my_text', 'English text')`. `useLocale()` returns the locale of the panel for `Intl` functions. The built-in pages set the translations. For components outside a panel page, use `<TranslationsProvider translations={…} locale="de">`.
 - Access the active registry with `useFilagoRegistry()` and the SPA router with `useFilagoRouter()`.
 - Render built-in geometric SVG icons (outline & solid/mini variants) or registered custom icons with `<FilagoIcon name="heroicon-o-home" />`.
 
@@ -102,3 +106,5 @@ Render Filago Tables or Schemas on any standard Laravel Go Inertia page outside 
 tbl, err := filago.RenderTable(r, myTableBlueprint, myRepo)
 form, err := filago.RenderSchema(r, myFormBlueprint, initialState, contextToken)
 ```
+
+On the page, show them with the `TableRenderer` and `SchemaRenderer` components of `@filago/react`.

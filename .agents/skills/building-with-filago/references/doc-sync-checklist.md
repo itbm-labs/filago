@@ -6,8 +6,8 @@ Run through this checklist before completing any PR or commit in the Filago repo
    - [ ] Did `wire/v1.go` change? If yes, `packages/core/src/wire.ts` and `docs/wire-protocol.md` are updated identically.
    - [ ] Did `wire.Version` change? If yes, update `WIRE_VERSION` in `packages/core/src/wire.ts` and badges in `README.md`.
 2. **Package Guides Check**
-   - [ ] `contracts.go` / `panel.go` / `router.go` / `package.go` → `docs/getting-started.md`, `docs/architecture.md`, `docs/multi-tenancy-plugins.md`, `README.md`.
-   - [ ] `resource.go` / `page.go` → `docs/resources.md`, `docs/capabilities.md`.
+   - [ ] `contracts.go` / `panel.go` / `routes.go` / `package.go` / auth and tenant files → `docs/getting-started.md`, `docs/architecture.md`, `docs/multi-tenancy-plugins.md`, `README.md`.
+   - [ ] `resource*.go` / `relation_manager.go` / `page.go` → `docs/resources.md`, `docs/capabilities.md`.
    - [ ] `schema/` → `docs/schemas.md`, `docs/capabilities.md`.
    - [ ] `table/` → `docs/tables.md`, `docs/capabilities.md`.
    - [ ] `action/` → `docs/actions.md`, `docs/capabilities.md`.

@@ -6,23 +6,23 @@ Register all Filago commands via `filago.Package(panel).WithCommands(commands.Al
 
 | Command | Description |
 | :--- | :--- |
-| `make:filago-panel <id>` | Scaffolds a new `*filago.Panel` constructor. |
-| `make:filago-resource <Name>` | Scaffolds a generic `Resource[T]` (supports `--model`, `--cluster`). |
+| `make:filago-panel <id>` | Scaffolds a new `*filago.Panel` constructor. With `--user=models.User`, the panel has sign-in and profile pages for that user model. |
+| `make:filago-resource <Name>` | Scaffolds a generic `Resource[T]` (supports `--cluster`). `--model=models.Order` uses an existing model. Without `--model`, the file also declares a new model. |
 | `make:filago-page <Name>` | Scaffolds a custom Inertia `Page` (supports `--cluster`). |
 | `make:filago-widget <Name>` | Scaffolds a dashboard/resource `Widget` (supports `--type=stats\|chart\|custom`; another type is an error). |
 | `make:filago-relation <Name>` | Scaffolds a typed `RelationManager[Parent, Child]` (`--parent`, `--child`; without a flag, that type becomes a type parameter). |
 | `make:filago-cluster <Name>` | Scaffolds a `filago.Cluster`. |
-| `make:filago-exporter <Name>` | Scaffolds a streaming CSV/XLSX exporter using `action.ExportCSV` / `action.ExportXLSX`. |
-| `make:filago-importer <Name>` | Scaffolds a streaming CSV importer using `action.ImportCSV`. |
+| `make:filago-exporter <Name>` | Scaffolds an `Export<Name>` function for streaming CSV and XLSX exports. |
+| `make:filago-importer <Name>` | Scaffolds an `Import<Name>` function for streaming CSV imports. |
 | `make:filago-plugin <Name>` | Scaffolds a reusable `filago.Plugin`. |
-| `make:filago-user [Name]` | Scaffolds a `filago.PanelUser` struct with a bcrypt-hashing admin seed helper (`--name`, `--email`). |
+| `make:filago-user [Name]` | Scaffolds a model for the `users` table that implements `filago.PanelUser`, and a `Seed<Name>(ctx, password)` function that saves the first user (`--name`, `--email`). Limit `CanAccessPanel` before you deploy. |
 | `make:filago-theme <panel>` | Scaffolds a custom panel stylesheet importing `@filago/react/theme.css` (`--dir`). |
 | `make:filago-form <Name>` | Scaffolds a standalone `schema.Blueprint` form builder (`--model`). |
 | `make:filago-table <Name>` | Scaffolds a standalone `table.Blueprint` builder (`--model`). |
 | `make:filago-infolist <Name>` | Scaffolds a standalone `schema.Blueprint` infolist builder (`--model`). |
 | `filago:prune-tmp-uploads` | Deletes abandoned staged files in `filago-tmp/` older than `--older-than` (default `24h`). |
 
-All Go `make:filago-*` generators support `--dir`, `--package`, `--module`, and `--force` and run `go/format` on generated output (`make:filago-theme` supports `--dir` and `--force`).
+All Go `make:filago-*` generators support `--dir`, `--package`, and `--force`. The generators that import a package of your application also support `--module`; the default is the module in `go.mod`. A test compiles the output of all generators. `make:filago-theme` supports `--dir` and `--force`.
 
 ## Testing with `filagotest`
 
@@ -64,5 +64,5 @@ func TestOrdersCRUD(t *testing.T) {
   - `filagotest.WithLaravelOptions(opts...)` — forwards options such as `laraveltest.FakeDisk("local")`.
 - **Auth & Navigation Helpers:** `ActingAs(user)`, `Guest()`, `Tenant(slug)`, `Login(email, password)`, `Logout()`, `Visit(relPath)`, `VisitProfile()`, `VisitResource(slug)`, `VisitCreate(slug)`, `VisitView(slug, key)`, `VisitEdit(slug, key)`, `GlobalSearch(query)`.
 - **Filament-Style DSL Helpers (`filagotest/dsl.go`):** `FillForm(slug, state)`, `FillEditForm(slug, recordKey, state)`, `SearchTable(slug, query)`, `FilterTable(slug, filters)`, `SortTable(slug, column, direction)`, `CallAction(slug, actionName, formData)`, `CallTableAction(slug, actionName, recordKey, formData)`, `CallBulkAction(slug, actionName, keys, formData)`.
-- **Low-Level CRUD & Sub-Protocol Helpers:** `StoreResource`, `UpdateResource`, `DeleteResource`, `EvaluateSchema`, `ValidateWizardStep`, `FetchRelationTable(resourceSlug, recordKey, relationKey, extraQuery...)` (automatically mints a valid parent-bound `context_token`), `MutateCell`, `MountAction`, `SubmitAction`, `StageUpload`, `DeleteUpload(token)`, and `Client()`.
+- **Low-Level CRUD & Sub-Protocol Helpers:** `StoreResource`, `UpdateResource`, `DeleteResource`, `EvaluateSchema`, `SearchOptions`, `ValidateWizardStep`, `FetchRelationTable(resourceSlug, recordKey, relationKey, extraQuery...)` (automatically mints a valid parent-bound `context_token`), `MutateCell`, `MountAction`, `SubmitAction`, `StageUpload`, `DeleteUpload(token)`, and `Client()`.
 - **Assertions & Token Extractors:** `AssertTableTotal`, `AssertValidationError`, `AssertActionOutcome`, `AssertNotificationTitle`, `AssertFormSet`, `AssertFormHasErrors`, `AssertFormHasNoErrors`, `AssertCanSeeTableRecords`, `AssertCanNotSeeTableRecords`, `AssertTableColumnExists`, `AssertTableColumnVisible`, `AssertTableColumnHidden`, `TableToken`, `SchemaToken`.
