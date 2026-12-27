@@ -1,6 +1,7 @@
 package security_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -27,10 +28,7 @@ func TestTOTPRFC6238AndSkew(t *testing.T) {
 	}
 
 	// Verify 6-digit flow with clock skew tolerance (+/- 1 step = 30s).
-	secret, err := security.GenerateTOTPSecret()
-	if err != nil {
-		t.Fatalf("GenerateTOTPSecret: %v", err)
-	}
+	secret := security.GenerateTOTPSecret()
 
 	cfg := security.TOTPConfig{Issuer: "Acme Ops", Digits: 6, Period: 30 * time.Second, Skew: 1}
 	uri := security.TOTPProvisioningURI(secret, "alex@acme.test", cfg)
@@ -62,18 +60,12 @@ func TestTOTPRFC6238AndSkew(t *testing.T) {
 func TestEmailOTPAndRecoveryCodes(t *testing.T) {
 	t.Parallel()
 
-	otp, err := security.GenerateNumericOTP(6)
-	if err != nil {
-		t.Fatalf("GenerateNumericOTP: %v", err)
-	}
+	otp := security.GenerateNumericOTP(6)
 	if len(otp) != 6 {
 		t.Fatalf("expected 6-digit OTP, got %q", otp)
 	}
 
-	codes, hashes, err := security.GenerateRecoveryCodes(8)
-	if err != nil {
-		t.Fatalf("GenerateRecoveryCodes: %v", err)
-	}
+	codes, hashes := security.GenerateRecoveryCodes(8)
 	if len(codes) != 8 || len(hashes) != 8 {
 		t.Fatalf("expected 8 codes and 8 hashes")
 	}
@@ -84,5 +76,26 @@ func TestEmailOTPAndRecoveryCodes(t *testing.T) {
 	}
 	if bad := security.VerifyRecoveryCode("0000-0000-0000", hashes); bad != -1 {
 		t.Fatalf("expected invalid recovery code to return -1, got %d", bad)
+	}
+}
+
+// A scanner reads the size of the code from its timing patterns, the row and the column of
+// alternating modules between the finder patterns.
+func TestQRCodeTimingPatterns(t *testing.T) {
+	t.Parallel()
+
+	for _, length := range []int{1, 60, 200, 367} {
+		matrix, err := security.GenerateQRCodeMatrix(strings.Repeat("a", length))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 8; i < len(matrix)-8; i++ {
+			if dark := i%2 == 0; matrix[6][i] != dark || matrix[i][6] != dark {
+				t.Errorf("code for %d bytes: timing module %d is wrong", length, i)
+			}
+		}
+	}
+	if _, err := security.GenerateQRCodeMatrix(strings.Repeat("a", 368)); !errors.Is(err, security.ErrQRContentTooLong) {
+		t.Errorf("error for 368 bytes = %v", err)
 	}
 }

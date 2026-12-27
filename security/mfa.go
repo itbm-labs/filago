@@ -13,21 +13,24 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
-var (
-	// ErrInvalidMFACode indicates an invalid TOTP, email OTP, or recovery code.
-	ErrInvalidMFACode = errors.New("filago/security: invalid MFA verification code")
-)
+// ErrInvalidMFACode indicates an invalid TOTP, email OTP, or recovery code.
+var ErrInvalidMFACode = errors.New("filago/security: invalid MFA verification code")
+
+// secretEncoding is the format that authenticator apps use for a TOTP secret.
+var secretEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // TOTPConfig configures RFC 6238 Time-based One-Time Passwords.
 type TOTPConfig struct {
 	Issuer string
 	Digits int           // 6 or 8 (default 6)
 	Period time.Duration // default 30s
-	Skew   int           // +/- steps allowed for clock drift (default 1)
+	Skew   int           // +/- steps allowed for clock drift (default 1, a negative value for none)
 }
 
 func (c TOTPConfig) normalized() TOTPConfig {
@@ -38,24 +41,19 @@ func (c TOTPConfig) normalized() TOTPConfig {
 		c.Period = 30 * time.Second
 	}
 	if c.Skew == 0 {
-		// Match the documented default window of +/- one time step. Callers
-		// that need strict verification can pass a negative value (clamped to
-		// zero) or compare within the same step themselves.
 		c.Skew = 1
 	}
-	if c.Skew < 0 {
-		c.Skew = 0
-	}
+	c.Skew = max(c.Skew, 0)
 	return c
 }
 
 // GenerateTOTPSecret creates a cryptographically random base32-encoded secret (160-bit).
-func GenerateTOTPSecret() (string, error) {
-	raw := make([]byte, 20)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("filago/security: generate TOTP secret: %w", err)
-	}
-	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw), nil
+func GenerateTOTPSecret() string { return secretEncoding.EncodeToString(randomBytes(20)) }
+
+func randomBytes(n int) []byte {
+	raw := make([]byte, n)
+	_, _ = rand.Read(raw) // It never returns an error.
+	return raw
 }
 
 // TOTPProvisioningURI builds an otpauth://totp/ URI suitable for authenticator QR codes.
@@ -72,8 +70,8 @@ func TOTPProvisioningURI(secret, accountName string, cfg TOTPConfig) string {
 		q.Set("issuer", cfg.Issuer)
 	}
 	q.Set("algorithm", "SHA1")
-	q.Set("digits", fmt.Sprintf("%d", cfg.Digits))
-	q.Set("period", fmt.Sprintf("%d", int(cfg.Period.Seconds())))
+	q.Set("digits", strconv.Itoa(cfg.Digits))
+	q.Set("period", strconv.Itoa(int(cfg.Period.Seconds())))
 
 	u := url.URL{
 		Scheme: "otpauth",
@@ -85,11 +83,15 @@ func TOTPProvisioningURI(secret, accountName string, cfg TOTPConfig) string {
 	return u.String()
 }
 
+// step returns the RFC 6238 counter for time t.
+func (c TOTPConfig) step(t time.Time) int64 {
+	return int64(math.Floor(float64(t.Unix()) / c.Period.Seconds()))
+}
+
 // GenerateTOTP computes the RFC 6238 TOTP code for secret at time t.
 func GenerateTOTP(secret string, t time.Time, cfg TOTPConfig) (string, error) {
 	cfg = cfg.normalized()
-	counter := uint64(math.Floor(float64(t.Unix()) / cfg.Period.Seconds()))
-	return computeHOTP(secret, counter, cfg.Digits)
+	return computeHOTP(secret, uint64(cfg.step(t)), cfg.Digits)
 }
 
 // VerifyTOTP validates code against secret at time t allowing +/- cfg.Skew periods.
@@ -107,12 +109,8 @@ func VerifyTOTPStep(secret, code string, t time.Time, cfg TOTPConfig) (int64, bo
 		return 0, false
 	}
 
-	baseCounter := int64(math.Floor(float64(t.Unix()) / cfg.Period.Seconds()))
-	for delta := -cfg.Skew; delta <= cfg.Skew; delta++ {
-		step := baseCounter + int64(delta)
-		if step < 0 {
-			continue
-		}
+	now, skew := cfg.step(t), int64(cfg.Skew)
+	for step := max(0, now-skew); step <= now+skew; step++ {
 		expected, err := computeHOTP(secret, uint64(step), cfg.Digits)
 		if err != nil {
 			return 0, false
@@ -126,13 +124,9 @@ func VerifyTOTPStep(secret, code string, t time.Time, cfg TOTPConfig) (int64, bo
 
 func computeHOTP(secret string, counter uint64, digits int) (string, error) {
 	cleanSecret := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(cleanSecret)
+	key, err := secretEncoding.DecodeString(strings.TrimRight(cleanSecret, "="))
 	if err != nil {
-		// Fall back to padded base32 decoding if caller provided '=' padding.
-		key, err = base32.StdEncoding.DecodeString(cleanSecret)
-		if err != nil {
-			return "", fmt.Errorf("filago/security: invalid base32 secret: %w", err)
-		}
+		return "", fmt.Errorf("filago/security: invalid base32 secret: %w", err)
 	}
 
 	var buf [8]byte
@@ -143,66 +137,54 @@ func computeHOTP(secret string, counter uint64, digits int) (string, error) {
 	sum := mac.Sum(nil)
 
 	offset := sum[len(sum)-1] & 0x0f
-	binaryCode := (uint32(sum[offset]&0x7f) << 24) |
-		(uint32(sum[offset+1]) << 16) |
-		(uint32(sum[offset+2]) << 8) |
-		uint32(sum[offset+3])
-
-	mod := uint32(1)
-	for i := 0; i < digits; i++ {
-		mod *= 10
-	}
-	otp := binaryCode % mod
-	return fmt.Sprintf("%0*d", digits, otp), nil
+	otp := binary.BigEndian.Uint32(sum[offset:]) & 0x7fffffff
+	return fmt.Sprintf("%0*d", digits, otp%uint32(math.Pow10(digits))), nil
 }
 
 // GenerateNumericOTP generates a cryptographically random N-digit code (for email OTP).
-func GenerateNumericOTP(digits int) (string, error) {
+func GenerateNumericOTP(digits int) string {
 	if digits <= 0 {
 		digits = 6
 	}
-	out := make([]byte, digits)
-	for i := 0; i < digits; i++ {
-		for {
-			var b [1]byte
-			if _, err := rand.Read(b[:]); err != nil {
-				return "", fmt.Errorf("filago/security: generate numeric OTP: %w", err)
-			}
-			// Rejection sampling avoids modulo bias (250 is largest multiple of 10 <= 256).
-			if b[0] < 250 {
-				out[i] = '0' + (b[0] % 10)
-				break
-			}
+	out := make([]byte, 0, digits)
+	for len(out) < digits {
+		// Only the bytes below 250 give each digit the same chance.
+		if b := randomBytes(1)[0]; b < 250 {
+			out = append(out, '0'+b%10)
 		}
 	}
-	return string(out), nil
+	return string(out)
 }
 
-// GenerateRecoveryCodes generates count human-readable recovery codes (e.g. "ABCD-1234-EF56")
-// along with their SHA-256 hex digests for safe database storage.
-func GenerateRecoveryCodes(count int) (plaintext []string, hashes []string, err error) {
-	if count <= 0 {
-		count = 8
-	}
-	plaintext = make([]string, 0, count)
-	hashes = make([]string, 0, count)
+const (
+	recoveryCodeBytes  = 10
+	recoveryCodeGroup  = 4
+	defaultRecoverySet = 8
+)
 
-	for i := 0; i < count; i++ {
-		raw := make([]byte, 6)
-		if _, err := rand.Read(raw); err != nil {
-			return nil, nil, fmt.Errorf("filago/security: generate recovery code: %w", err)
+// GenerateRecoveryCodes generates count recovery codes of 80 random bits, such as
+// "ABCD-1234-EF56-7890-CDEF", with their SHA-256 hex digests for the database.
+func GenerateRecoveryCodes(count int) (plaintext, hashes []string) {
+	if count <= 0 {
+		count = defaultRecoverySet
+	}
+	for range count {
+		digits := strings.ToUpper(hex.EncodeToString(randomBytes(recoveryCodeBytes)))
+		var groups []string
+		for group := range slices.Chunk([]byte(digits), recoveryCodeGroup) {
+			groups = append(groups, string(group))
 		}
-		h := strings.ToUpper(hex.EncodeToString(raw))
-		code := fmt.Sprintf("%s-%s-%s", h[0:4], h[4:8], h[8:12])
+		code := strings.Join(groups, "-")
 		plaintext = append(plaintext, code)
 		hashes = append(hashes, HashRecoveryCode(code))
 	}
-	return plaintext, hashes, nil
+	return plaintext, hashes
 }
 
-// HashRecoveryCode normalizes and hashes a recovery code using SHA-256.
+// HashRecoveryCode returns the SHA-256 hex digest of a recovery code. The case, the spaces,
+// and the dashes in the code do not matter.
 func HashRecoveryCode(code string) string {
-	normalized := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+	normalized := strings.NewReplacer("-", "", " ", "").Replace(strings.ToUpper(strings.TrimSpace(code)))
 	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:])
 }
