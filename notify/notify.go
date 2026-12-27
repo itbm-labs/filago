@@ -15,8 +15,11 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/filago/internal/report"
 	"github.com/itbm-labs/filago/wire"
 )
+
+const notificationsTable = "filago_notifications"
 
 // Broadcaster delivers Filago notifications over Inertia Flash, Database, and Reverb WebSockets.
 type Broadcaster interface {
@@ -73,56 +76,28 @@ func (b *Builder) Build() wire.Notification { return b.n }
 type LaravelBroadcaster struct{}
 
 // inertiaFlashKey is the session key Laravel Go's inertia package uses for
-// one-time flash data. It is intentionally duplicated here so notify can read
-// flash notifications into the shared "filago" prop without importing
-// unexported Inertia internals.
+// one-time flash data. The package does not export it.
 const (
 	inertiaFlashKey       = "inertia.flash_data"
 	flashNotificationsKey = "filago_notifications"
-	legacyFlashKey        = "filago_notification"
 )
 
-// FlashNotifications reads any Filago flash notifications queued for the next
-// rendered Inertia page. Multiple SendFlash calls in one request accumulate in
-// a list under filago_notifications; legacy single-notification payloads stored
-// under filago_notification are also read for backwards compatibility.
+// FlashNotifications returns the notifications that SendFlash queued for the next page.
 func FlashNotifications(r *web.Request) []wire.Notification {
 	if r == nil || !r.HasSession() {
 		return nil
 	}
-	flashed, ok := r.Session().Value[map[string]string](inertiaFlashKey)
-	if !ok || len(flashed) == 0 {
+	flashed, _ := r.Session().Value[map[string]string](inertiaFlashKey)
+	encoded := flashed[flashNotificationsKey]
+	if encoded == "" {
 		return nil
 	}
-
-	var out []wire.Notification
-	if rawList := flashed[flashNotificationsKey]; rawList != "" {
-		var list []wire.Notification
-		if err := json.Unmarshal([]byte(rawList), &list); err == nil {
-			out = append(out, list...)
-		}
-	}
-	if rawSingle := flashed[legacyFlashKey]; rawSingle != "" {
-		var single wire.Notification
-		if err := json.Unmarshal([]byte(rawSingle), &single); err == nil {
-			duplicate := false
-			if single.ID != "" {
-				for _, existing := range out {
-					if existing.ID == single.ID {
-						duplicate = true
-						break
-					}
-				}
-			}
-			if !duplicate {
-				out = append(out, single)
-			}
-		}
-	}
-	if len(out) == 0 {
+	var notifications []wire.Notification
+	if err := json.Unmarshal([]byte(encoded), &notifications); err != nil {
+		report.Error(r.Context(), fmt.Errorf("filago/notify: decode flash notifications: %w", err))
 		return nil
 	}
-	return out
+	return notifications
 }
 
 // NewLaravelBroadcaster returns the default Laravel Go Broadcaster.
@@ -139,14 +114,7 @@ func (b *LaravelBroadcaster) SendFlash(r *web.Request, n wire.Notification) {
 	if n.ID == "" {
 		n.ID = newID()
 	}
-	list := append(FlashNotifications(r), n)
-	if flashed, ok := r.Session().Value[map[string]string](inertiaFlashKey); ok {
-		if _, hasLegacy := flashed[legacyFlashKey]; hasLegacy {
-			delete(flashed, legacyFlashKey)
-			r.Session().Flash(inertiaFlashKey, flashed)
-		}
-	}
-	inertia.Flash(r, flashNotificationsKey, list)
+	inertia.Flash(r, flashNotificationsKey, append(FlashNotifications(r), n))
 }
 
 // SendDatabase persists n into the filago_notifications table for the notification bell drawer.
@@ -159,7 +127,7 @@ func (b *LaravelBroadcaster) SendDatabase(ctx context.Context, userID string, te
 		return fmt.Errorf("filago/notify: marshal actions: %w", err)
 	}
 	now := date.Now(ctx)
-	return db.Table("filago_notifications").Insert(ctx, db.Values{
+	return db.Table(notificationsTable).Insert(ctx, db.Values{
 		"id":         n.ID,
 		"user_id":    userID,
 		"tenant_id":  tenantID,
@@ -231,95 +199,93 @@ type notificationRow struct {
 	ReadAt     *time.Time `db:"read_at"`
 }
 
-// ListDatabase fetches recent database notifications for a user (scoped to tenantID).
+func (row notificationRow) notification() (wire.Notification, error) {
+	n := wire.Notification{
+		ID:         row.ID,
+		Status:     row.Status,
+		Title:      row.Title,
+		Body:       row.Body,
+		Icon:       row.Icon,
+		Persistent: row.Persistent,
+		ReadAt:     row.ReadAt,
+	}
+	if row.Actions == "" {
+		return n, nil
+	}
+	if err := json.Unmarshal([]byte(row.Actions), &n.Actions); err != nil {
+		return n, fmt.Errorf("filago/notify: decode actions of notification %s: %w", row.ID, err)
+	}
+	return n, nil
+}
+
+// notificationsOf returns the query for the notifications of a user. An empty tenantID selects
+// the notifications of every tenant.
+func notificationsOf(userID, tenantID string) *db.Query {
+	query := db.Table(notificationsTable).WhereEq("user_id", userID)
+	if tenantID != "" {
+		query = query.WhereEq("tenant_id", tenantID)
+	}
+	return query
+}
+
+// ListDatabase returns the newest notifications of a user, 25 when limit is zero.
 func ListDatabase(ctx context.Context, userID string, tenantID string, limit int) ([]wire.Notification, error) {
 	if limit <= 0 {
 		limit = 25
 	}
-	q := db.Table("filago_notifications").WhereEq("user_id", userID)
-	if tenantID != "" {
-		q = q.WhereEq("tenant_id", tenantID)
-	}
-	rows, err := q.OrderByDesc("created_at").Limit(limit).Get[notificationRow](ctx)
+	rows, err := notificationsOf(userID, tenantID).OrderByDesc("created_at").Limit(limit).Get[notificationRow](ctx)
 	if err != nil {
 		return nil, fmt.Errorf("filago/notify: list notifications: %w", err)
 	}
-
-	out := make([]wire.Notification, 0, len(rows))
-	for _, r := range rows {
-		var acts []wire.NotificationAction
-		if r.Actions != "" && r.Actions != "null" {
-			_ = json.Unmarshal([]byte(r.Actions), &acts)
-		}
-		out = append(out, wire.Notification{
-			ID:         r.ID,
-			Status:     r.Status,
-			Title:      r.Title,
-			Body:       r.Body,
-			Icon:       r.Icon,
-			Persistent: r.Persistent,
-			ReadAt:     r.ReadAt,
-			Actions:    acts,
-		})
+	notifications := make([]wire.Notification, len(rows))
+	for i, row := range rows {
+		n, err := row.notification()
+		report.Error(ctx, err)
+		notifications[i] = n
 	}
-	return out, nil
+	return notifications, nil
 }
 
-// CountUnread returns the number of unread database notifications for userID (scoped to tenantID).
+// CountUnread returns the number of unread notifications of a user.
 func CountUnread(ctx context.Context, userID string, tenantID string) (int, error) {
-	q := db.Table("filago_notifications").WhereEq("user_id", userID).WhereNull("read_at")
-	if tenantID != "" {
-		q = q.WhereEq("tenant_id", tenantID)
-	}
-	count, err := q.Count(ctx)
+	count, err := notificationsOf(userID, tenantID).WhereNull("read_at").Count(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("filago/notify: count unread notifications: %w", err)
 	}
 	return count, nil
 }
 
-// MarkRead marks a single database notification as read for userID.
+// MarkRead marks one notification of a user as read.
 func MarkRead(ctx context.Context, userID string, id string) error {
-	now := date.Now(ctx)
-	_, err := db.Table("filago_notifications").
-		WhereEq("id", id).
-		WhereEq("user_id", userID).
-		Update(ctx, db.Values{"read_at": now, "updated_at": now})
-	return err
+	return markRead(ctx, notificationsOf(userID, "").WhereEq("id", id))
 }
 
-// MarkAllRead marks all unread database notifications for userID (+ tenantID) as read.
+// MarkAllRead marks all notifications of a user as read.
 func MarkAllRead(ctx context.Context, userID string, tenantID string) error {
-	now := date.Now(ctx)
-	q := db.Table("filago_notifications").WhereEq("user_id", userID).WhereNull("read_at")
-	if tenantID != "" {
-		q = q.WhereEq("tenant_id", tenantID)
-	}
-	_, err := q.Update(ctx, db.Values{"read_at": now, "updated_at": now})
-	return err
+	return markRead(ctx, notificationsOf(userID, tenantID))
 }
 
-// DeleteDatabase deletes a single database notification owned by userID.
-func DeleteDatabase(ctx context.Context, userID string, id string) error {
-	_, err := db.Table("filago_notifications").
-		WhereEq("id", id).
-		WhereEq("user_id", userID).
-		Delete(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/notify: delete notification: %w", err)
+func markRead(ctx context.Context, query *db.Query) error {
+	now := date.Now(ctx)
+	if _, err := query.WhereNull("read_at").Update(ctx, db.Values{"read_at": now, "updated_at": now}); err != nil {
+		return fmt.Errorf("filago/notify: mark notifications as read: %w", err)
 	}
 	return nil
 }
 
-// ClearDatabase deletes all database notifications for userID (scoped to tenantID).
+// DeleteDatabase deletes one notification of a user.
+func DeleteDatabase(ctx context.Context, userID string, id string) error {
+	return deleteAll(ctx, notificationsOf(userID, "").WhereEq("id", id))
+}
+
+// ClearDatabase deletes all notifications of a user.
 func ClearDatabase(ctx context.Context, userID string, tenantID string) error {
-	q := db.Table("filago_notifications").WhereEq("user_id", userID)
-	if tenantID != "" {
-		q = q.WhereEq("tenant_id", tenantID)
-	}
-	_, err := q.Delete(ctx)
-	if err != nil {
-		return fmt.Errorf("filago/notify: clear notifications: %w", err)
+	return deleteAll(ctx, notificationsOf(userID, tenantID))
+}
+
+func deleteAll(ctx context.Context, query *db.Query) error {
+	if _, err := query.Delete(ctx); err != nil {
+		return fmt.Errorf("filago/notify: delete notifications: %w", err)
 	}
 	return nil
 }

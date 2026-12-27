@@ -57,7 +57,7 @@ func Migrations() []db.Migration {
 					t.String("user_id").Index()
 					t.String("tenant_id").Default("").Index()
 					t.String("exporter")
-					t.String("file_disk").Default("local")
+					t.String("file_disk").Default("")
 					t.String("file_name").Default("")
 					t.String("status").Default("queued")
 					t.BigInteger("total_rows").Default(0)
